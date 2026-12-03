@@ -27,6 +27,13 @@ export interface SettingsMessage {
   vars: Record<string, string | number>;
 }
 
+export const shellJobWords = {
+  missing: 'No such shell job in this session.',
+  ended: 'This shell job has already ended.',
+  limits: 'Use 1 to 200 lines and 1 to 65536 bytes.',
+  method: 'This request method is not supported for this shell job action.',
+} as const;
+
 export interface SettingsNotice extends SettingsMessage {
   id: string;
 }
@@ -37,6 +44,10 @@ export function settingText({ key, vars }: SettingsMessage, translate: (key: str
 
 /** Words the terminal and the page use alike. Each keeps its own words where they differ. */
 export const sharedZh: Record<string, string> = {
+  [shellJobWords.missing]: '此会话中找不到这个 shell 任务。',
+  [shellJobWords.ended]: '这个 shell 任务已结束。',
+  [shellJobWords.limits]: '行数可选 1 到 200，字节数可选 1 到 65536。',
+  [shellJobWords.method]: '此 shell 任务操作不支持这个请求方法。',
   "Binary file: {before} → {after} bytes": "二进制文件：{before} → {after} 字节",
   [settingsWords.start]: '{file} 第 {line} 行的 JSON 无效，修好前先使用默认设置。',
   [settingsWords.reload]: '{file} 第 {line} 行的 JSON 无效，继续使用原有设置。',

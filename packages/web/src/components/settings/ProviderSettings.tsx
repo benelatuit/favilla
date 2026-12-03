@@ -1,11 +1,283 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../../lib/api';
 import { actions, confirmDialog, getState, settingSaveError, toast, useStore } from '../../lib/store';
-import { count, fill, useT } from '../../lib/i18n';
+import { count, fill, resolveLang, useT } from '../../lib/i18n';
+import { relativeTime, shortTime } from '../../lib/format';
+import { hostOf, isSetUp, keyPlace, maskKey, refreshLists, stateTone } from '../../lib/providers';
 import type { ProviderView } from '../../lib/types';
-import { ArrowsClockwise, CheckCircle, Plus, Trash, Warning } from '../icons';
+import { ArrowsClockwise, Plus, Trash, Warning, WarningCircle } from '../icons';
+import { Pen } from '../Pen';
+import { ProviderState } from '../ProviderState';
 import { Select } from '../ui/Select';
 import { DetailFoot, Group, Item, Page, Row, useSettingDraft, useSettingsNav } from './Rows';
+
+/**
+ * Settings > Providers. Each provider says in its line whether it can be used and, when it cannot, why: no key, a key
+ * turned down, quota used up, no answer from its address, its list on its way. Opened, it shows what it uses one fact
+ * a line (its key by the last characters and where the key is kept, its models and when they were read, its address),
+ * each changed in place, and what to do about what is wrong above them.
+ */
+
+const useLang = () => useStore((s) => resolveLang(s.info?.config.language));
+
+/** One fact about a provider: its name, its value, and what can be done with it at the end of the line. */
+function Fact({ label, acts, children }: { label: string; acts?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="prov-fact">
+      <dt>{label}</dt>
+      <dd>
+        <span className="prov-value">{children}</span>
+        {acts && <span className="prov-acts">{acts}</span>}
+      </dd>
+    </div>
+  );
+}
+
+/** Escape in a field that edits a fact puts the fact back, and leaves the settings open. */
+const onEscape = (cancel: () => void) => (e: KeyboardEvent) => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  cancel();
+};
+
+/** What is wrong with a provider and what to do about it, over its facts. */
+function Trouble({ p }: { p: ProviderView }) {
+  const t = useT();
+  const lang = useLang();
+  const host = hostOf(p.baseUrl);
+  const text =
+    p.state === 'quota'
+      ? p.trouble
+        ? fill(t('A request was turned down for quota or credit at {n}. Save a key that has credit, or pick another model.'), shortTime(p.trouble.at, lang))
+        : t('The provider turns requests down for quota or credit. Save a key that has credit, or pick another model.')
+      : p.state === 'key-refused'
+        ? t('The provider turned this key down. Save a valid key.')
+        : p.state === 'unreachable'
+          ? fill(t('Nothing answered at {n}. Check that the server is running and the address is right.'), host)
+          : p.state === 'absent'
+            ? fill(t('Nothing is running at {n}. Start the server, then refresh.'), host)
+            : p.state === 'no-models'
+              ? t('The server lists no models. Add the ids it takes below.')
+              : p.state === 'error'
+                ? p.error
+                : p.state === 'off'
+                  ? t('Disabled: its models stay out of the model list.')
+                  : undefined;
+  if (!text) return null;
+  const tone = stateTone(p.state);
+  return (
+    <p className={`prov-note is-${tone}`} role={tone === 'failed' ? 'alert' : undefined}>
+      {tone === 'failed' ? <WarningCircle size={14} weight="bold" /> : tone === 'warn' ? <Warning size={14} weight="bold" /> : null}
+      <span>{text}</span>
+    </p>
+  );
+}
+
+/**
+ * The key: its last characters and where it is kept, replaced or removed in place; a field to paste one into when
+ * there is none. A key saved in Favilla behind one from the environment or the config file is said to be unused, since
+ * the other is the one sent.
+ */
+function KeyFact({ p }: { p: ProviderView }) {
+  const t = useT();
+  const draft = useSettingDraft('', p.basis);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const open = editing || !p.key;
+  const cancel = () => {
+    draft.clear();
+    setEditing(false);
+  };
+  const save = async (key: string) => {
+    setBusy(true);
+    try {
+      const after = await api<ProviderView>(`/providers/${p.id}/key`, { body: { key, basis: draft.basis } });
+      draft.saved();
+      setEditing(false);
+      await actions.loadProviders();
+      if (!key) toast(t('Saved'), 'info');
+      else if (after?.state === 'key-refused') toast(t('The provider turned down the API key. Check it below.'), 'error');
+      else toast(t('Saved'), 'info');
+    } catch (e) {
+      settingSaveError(e, async () => {
+        await actions.loadProviders();
+        draft.clear();
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const typed = draft.value.trim();
+  const keyless = p.local && p.auth === 'none';
+  return (
+    <>
+      <Fact
+        label={t('API key')}
+        acts={
+          !open && (
+            <>
+              <button type="button" className="link" onClick={() => setEditing(true)}>
+                {t('Replace')}
+              </button>
+              {p.key?.from === 'saved' && (
+                <button type="button" className="link" disabled={busy} onClick={() => save('')}>
+                  {t('Remove')}
+                </button>
+              )}
+            </>
+          )
+        }
+      >
+        {open ? (
+          <span className="field-row prov-edit">
+            <input
+              type="password"
+              className="set-input"
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus={editing}
+              value={draft.value}
+              aria-label={t('API key')}
+              placeholder={keyless ? t('Not needed for servers on this computer') : t('Paste the API key')}
+              onChange={(e) => draft.change(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && typed && !busy) void save(typed);
+                if (p.key) onEscape(cancel)(e);
+              }}
+            />
+            <button type="button" className="btn" disabled={!typed || busy} onClick={() => save(typed)}>
+              {t('Save')}
+            </button>
+            {p.key && (
+              <button type="button" className="btn btn-quiet" onClick={cancel}>
+                {t('Cancel')}
+              </button>
+            )}
+          </span>
+        ) : (
+          <>
+            <span className="prov-key mono">{maskKey(p.key!.tail)}</span>
+            <span className="prov-from">{keyPlace(p.key!, t)}</span>
+          </>
+        )}
+      </Fact>
+      {p.saved && !p.saved.used && p.key && (
+        <p className="prov-aside">
+          <span>{fill(t('The key saved in Favilla, {n}, is not used: the one above comes first.'), maskKey(p.saved.tail))}</span>{' '}
+          <button type="button" className="link" disabled={busy} onClick={() => save('')}>
+            {t('Remove the saved key')}
+          </button>
+        </p>
+      )}
+    </>
+  );
+}
+
+/** How many models came and when, read again on request through the server's own listing. */
+function ModelsFact({ p }: { p: ProviderView }) {
+  const t = useT();
+  const lang = useLang();
+  const [busy, setBusy] = useState(false);
+  const reading = busy || p.fetching;
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      await refreshLists([p.id]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Fact
+      label={t('Models')}
+      acts={
+        p.lists &&
+        !reading && (
+          <button type="button" className="link" onClick={refresh}>
+            <ArrowsClockwise size={14} /> {t('Refresh')}
+          </button>
+        )
+      }
+    >
+      {reading ? (
+        <span className="prov-reading">
+          <Pen width={12} /> {t('Reading models…')}
+        </span>
+      ) : (
+        <>
+          <span>{count(t, p.models.length, '{n} model', '{n} models')}</span>
+          {p.fetched ? <span className="prov-from">{fill(t('read {n}'), relativeTime(p.fetched, lang))}</span> : null}
+        </>
+      )}
+    </Fact>
+  );
+}
+
+/** The address, changed in place and asked for its models at once: a new address is checked as it is saved. */
+function AddressFact({ p }: { p: ProviderView }) {
+  const t = useT();
+  const base = useSettingDraft(p.baseUrl, p.basis);
+  const [editing, setEditing] = useState(false);
+  const url = base.value.trim();
+  const cancel = () => {
+    base.clear();
+    setEditing(false);
+  };
+  const save = () =>
+    actions
+      .setConfig({ providers: { [p.id]: { baseUrl: url } } }, base.basis)
+      .then(() => {
+        base.saved();
+        setEditing(false);
+        return refreshLists([p.id]);
+      })
+      .then(() => toast(t('Saved'), 'info'))
+      .catch((e) =>
+        settingSaveError(e, async () => {
+          await actions.loadProviders();
+          base.clear();
+        }),
+      );
+  const valid = /^https?:\/\/[^\s/]+/.test(url) && url !== base.initial;
+  return (
+    <Fact
+      label={t('Base URL')}
+      acts={
+        !editing && (
+          <button type="button" className="link" onClick={() => setEditing(true)}>
+            {t('Change')}
+          </button>
+        )
+      }
+    >
+      {editing ? (
+        <span className="field-row prov-edit">
+          <input
+            type="text"
+            className="set-input"
+            spellCheck={false}
+            autoFocus
+            value={base.value}
+            aria-label={t('Base URL')}
+            onChange={(e) => base.change(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && valid) void save();
+              onEscape(cancel)(e);
+            }}
+          />
+          <button type="button" className="btn" disabled={!valid} onClick={save}>
+            {t('Save')}
+          </button>
+          <button type="button" className="btn btn-quiet" onClick={cancel}>
+            {t('Cancel')}
+          </button>
+        </span>
+      ) : (
+        <span className="prov-address mono">{p.baseUrl}</span>
+      )}
+    </Fact>
+  );
+}
 
 /**
  * The models a provider's server does not list, added by hand under its address. What it lists comes by itself; a
@@ -77,10 +349,6 @@ function ProviderModels({ p }: { p: ProviderView }) {
   );
 }
 
-/** A model listing the server refused for the key: 401 or 403, or words to that effect. */
-const KEY_REFUSED = /\b(?:401|403)\b|unauthori[sz]ed|forbidden|invalid (?:api[ _-]?)?(?:key|token)|incorrect api key|authentication/i;
-const keyRefused = (p: ProviderView) => !!p.error && KEY_REFUSED.test(p.error);
-
 /**
  * A listed id within a letter or two of the one typed, case aside: what a misspelt name most likely meant. A model
  * added by hand under a provider that lists its own had been taken without a word, to fail only when first asked.
@@ -114,96 +382,19 @@ function editDistance(a: string, b: string, most: number): number {
 }
 
 /**
- * What to tell the user about a provider just added or given a key, from what the server made of it. A first run
- * had shown a green "Added, with 1 model" over a key the server turned down, and "no models found: list the model
- * ids" to someone who had listed one, when what was missing was the key.
+ * What to say about a provider just added, from what the server made of it, when its line does not say it already: a
+ * first run had shown a green "Added, with 1 model" over a key the server turned down. One that cannot be used opens
+ * with what is wrong written over its facts.
  */
-function reportProvider(p: ProviderView, t: (k: string) => string, typed: string[] = []): void {
-  if (p.auth === 'key' && !p.keys) return toast(t('Added. This address needs an API key: enter it below.'), 'warn');
-  // A proxy on this computer that wants a key, added without one: nothing was turned down, a key is missing.
-  if (keyRefused(p)) return p.keys ? toast(t('The provider turned down the API key. Check it below.'), 'error') : toast(t('Added. This address needs an API key: enter it below.'), 'warn');
-  if (!p.configured) return toast(p.error ? fill(t('Added, but the model list could not be read: {n}'), p.error) : t('Added, but no models were found. List the model ids, or check the address and key.'), 'error');
+function reportAdded(p: ProviderView, t: (k: string) => string, typed: string[]): void {
+  if (p.state === 'no-key') return toast(t('Added. This address needs an API key: enter it below.'), 'warn');
+  if (p.state === 'key-refused') return toast(t('The provider turned down the API key. Check it below.'), 'error');
+  if (p.state !== 'ready') return;
   // Typed ids the server's own list leaves out: a misspelt name otherwise shows up only as a failed request later.
   const listed = p.models.filter((m) => !(p.added ?? []).some((a) => a.id === m.id));
   const unlisted = listed.length ? typed.filter((id) => !listed.some((m) => m.id === id)) : [];
   if (unlisted.length) return toast(fill(t('Added. The provider does not list {n}: check the spelling.'), unlisted.join(', ')), 'warn');
   toast(fill(t('Added, with {n} models.'), p.models.length), 'info');
-}
-
-function KeyProvider({ p, onClose }: { p: ProviderView; onClose: () => void }) {
-  const t = useT();
-  const key = useSettingDraft('', p.basis);
-  const base = useSettingDraft(p.baseUrl, p.basis);
-  const reload = async () => {
-    await actions.loadProviders();
-    key.clear();
-    base.clear();
-    if (!getState().providers.some((v) => v.id === p.id)) onClose();
-  };
-  const save = async () => {
-    try {
-      const after = await api<ProviderView>(`/providers/${p.id}/key`, { body: { key: key.value, basis: key.basis } });
-      key.saved();
-      await actions.loadProviders();
-      if (after?.error && KEY_REFUSED.test(after.error)) toast(t('The provider turned down the API key. Check it below.'), 'error');
-      else toast(t('Saved'), 'info');
-    } catch (e) {
-      settingSaveError(e, reload);
-    }
-  };
-  const saveBase = () =>
-    actions
-      .setConfig({ providers: { [p.id]: { baseUrl: base.value } } }, base.basis)
-      .then(() => actions.loadProviders())
-      .then(() => { base.saved(); toast(t('Saved'), 'info'); })
-      .catch((e) => settingSaveError(e, reload));
-  return (
-    <>
-      {(p.auth === 'key' || p.local) && (
-        // A server on this computer keeps the field: a proxy there to a cloud service added without its key could not
-        // be given one afterwards, only removed and added again.
-        <div className="field-row">
-          <label className="field">
-            <span>{t('API key')}</span>
-            <input type="password" autoComplete="off" spellCheck={false} value={key.value} placeholder={p.keys ? `•••••• (${p.keys})` : p.local && !keyRefused(p) ? t('Not needed for servers on this computer') : ''} onChange={(e) => key.change(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && key.value && save()} />
-          </label>
-          <button type="button" className="btn" disabled={!key.value} onClick={save}>
-            {t('Save')}
-          </button>
-        </div>
-      )}
-      <div className="field-row">
-        <label className="field">
-          <span>{t('Base URL')}</span>
-          <input type="text" spellCheck={false} value={base.value} onChange={(e) => base.change(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && base.value !== base.initial && saveBase()} />
-        </label>
-        <button type="button" className="btn" disabled={base.value === base.initial} onClick={saveBase}>
-          {t('Save')}
-        </button>
-      </div>
-      <ProviderModels p={p} />
-      {p.local && (
-        // A server on this computer is taken to answer one request at a time; a proxy on it to a cloud service is not,
-        // and saying so lets the summary be written in the background (an address on 127.0.0.1 alone made such a proxy local).
-        <label className="check set-check">
-          <input
-            type="checkbox"
-            checked={!p.serial}
-            onChange={(e) =>
-              actions
-                .setConfig({ providers: { [p.id]: { slots: e.target.checked ? 4 : 1 } } }, p.basis)
-                .then(() => actions.loadProviders())
-                .catch((err) => settingSaveError(err, reload))
-            }
-          />
-          <span>
-            {t('Answers several requests at once')}
-            <small>{t('A proxy to a cloud service does; a model running on this computer usually does not.')}</small>
-          </span>
-        </label>
-      )}
-    </>
-  );
 }
 
 /** The request formats a provider can speak; most servers, gateways and local runners take the first. */
@@ -214,13 +405,18 @@ const API_KINDS = [
   { value: 'gemini', label: 'Gemini' },
 ];
 
-/** A provider of the user's own: any server that speaks one of the formats above. */
+const LOCAL = /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i;
+
+/**
+ * A provider of the user's own: any server that speaks one of the formats above. The address comes first, as it is
+ * what one has; the name is its host until another is typed, and a server on this computer needs no key.
+ */
 function AddProvider({ onDone }: { onDone: (id?: string) => void }) {
   const t = useT();
-  const [name, setName] = useState('');
-  const [kind, setKind] = useState('openai-chat');
   const [baseUrl, setBaseUrl] = useState('');
   const [key, setKey] = useState('');
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState('openai-chat');
   const [models, setModels] = useState('');
   const [busy, setBusy] = useState(false);
   const form = useRef<HTMLDivElement>(null);
@@ -230,14 +426,15 @@ function AddProvider({ onDone }: { onDone: (id?: string) => void }) {
     form.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, []);
   const url = baseUrl.trim();
-  const valid = !!name.trim() && /^https?:\/\/[^\s/]+/.test(url);
+  const valid = /^https?:\/\/[^\s/]+/.test(url);
+  const host = valid ? hostOf(url) : '';
   const save = async () => {
     setBusy(true);
     try {
       const typed = models.split(/[\s,]+/).filter(Boolean);
-      const p = await api<ProviderView>('/providers', { body: { name: name.trim(), api: kind, baseUrl: url, key: key.trim() || undefined, models: typed } });
+      const p = await api<ProviderView>('/providers', { body: { name: name.trim() || host, api: kind, baseUrl: url, key: key.trim() || undefined, models: typed } });
       await actions.loadProviders();
-      reportProvider(p, t, typed);
+      reportAdded(p, t, typed);
       onDone(p.id);
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -245,29 +442,30 @@ function AddProvider({ onDone }: { onDone: (id?: string) => void }) {
       setBusy(false);
     }
   };
+  const submit = (e: KeyboardEvent) => e.key === 'Enter' && valid && !busy && void save();
   return (
     <div className="set-form" ref={form}>
       <div className="field-grid">
         <label className="field">
+          <span>{t('Base URL')}</span>
+          <input type="text" spellCheck={false} autoFocus value={baseUrl} placeholder="https://openrouter.ai/api/v1" onChange={(e) => setBaseUrl(e.target.value)} onKeyDown={submit} />
+        </label>
+        <label className="field">
+          <span>{t('API key')}</span>
+          <input type="password" autoComplete="off" spellCheck={false} value={key} placeholder={LOCAL.test(url) ? t('Not needed for servers on this computer') : t('Paste the API key')} onChange={(e) => setKey(e.target.value)} onKeyDown={submit} />
+        </label>
+        <label className="field">
           <span>{t('Name')}</span>
-          <input type="text" spellCheck={false} value={name} placeholder="OpenRouter" onChange={(e) => setName(e.target.value)} />
+          <input type="text" spellCheck={false} value={name} placeholder={host || 'OpenRouter'} onChange={(e) => setName(e.target.value)} onKeyDown={submit} />
         </label>
         <div className="field">
           <span>{t('Request format')}</span>
           <Select value={kind} options={API_KINDS.map((k) => ({ value: k.value, label: k.label, hint: k.hint }))} onChange={setKind} className="is-field" />
         </div>
-        <label className="field">
-          <span>{t('Base URL')}</span>
-          <input type="text" spellCheck={false} value={baseUrl} placeholder="https://openrouter.ai/api/v1" onChange={(e) => setBaseUrl(e.target.value)} />
-        </label>
-        <label className="field">
-          <span>{t('API key')}</span>
-          <input type="password" autoComplete="off" spellCheck={false} value={key} placeholder={t('Not needed for servers on this computer')} onChange={(e) => setKey(e.target.value)} />
-        </label>
       </div>
       <label className="field">
         <span>{t('Models')}</span>
-        <input type="text" spellCheck={false} value={models} placeholder={t('Optional: model ids separated by commas, when the server does not list them')} onChange={(e) => setModels(e.target.value)} />
+        <input type="text" spellCheck={false} value={models} placeholder={t('Optional: model ids separated by commas, when the server does not list them')} onChange={(e) => setModels(e.target.value)} onKeyDown={submit} />
       </label>
       <div className="row-actions">
         <button type="button" className="btn btn-primary" disabled={!valid || busy} onClick={save}>
@@ -281,7 +479,15 @@ function AddProvider({ onDone }: { onDone: (id?: string) => void }) {
   );
 }
 
-/** One provider: its state at a glance; opened, its key and address. */
+/** The line under a provider's name: the key by its end, or the address of a server of one's own. */
+function metaOf(p: ProviderView, t: (k: string) => string): string | undefined {
+  const key = p.key ? `${t('API key')} ${maskKey(p.key.tail)}` : '';
+  // A provider added without a name is called by its host already: the host is not said twice.
+  if (p.custom || p.local) return [hostOf(p.baseUrl) === p.name ? '' : hostOf(p.baseUrl), key].filter(Boolean).join(' · ') || undefined;
+  return key ? `${key} · ${keyPlace(p.key!, t)}` : undefined;
+}
+
+/** One provider: its state at a glance; opened, what is wrong with it, then its key, models and address. */
 function ProviderItem({ p, open, onToggle, onClose }: { p: ProviderView; open: boolean; onToggle: () => void; onClose: () => void }) {
   const t = useT();
   const remove = async () => {
@@ -295,40 +501,60 @@ function ProviderItem({ p, open, onToggle, onClose }: { p: ProviderView; open: b
       settingSaveError(e, async () => { await actions.loadProviders(); onClose(); });
     }
   };
-  const refresh = async () => {
-    try {
-      await api(`/providers/${p.id}/discover`, { body: {} });
-      await actions.loadProviders();
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    }
-  };
+  const turn = (enabled: boolean) =>
+    actions
+      .setConfig({ providers: { [p.id]: { enabled } } }, p.basis)
+      .then(() => (enabled ? refreshLists([p.id]) : actions.loadProviders()))
+      .catch((e) => settingSaveError(e, () => actions.loadProviders()));
+  // A server that does not list its models, or listed none, takes them by hand; any other keeps the field folded.
+  const [byHand, setByHand] = useState(false);
+  const handList = !p.lists || !!p.added?.length || p.state === 'no-models' || byHand;
+  const keyed = p.auth === 'key' || (!!p.custom && p.local);
+  const canHand = p.enabled && !handList && p.state !== 'no-key';
+  const canOff = p.enabled && !p.custom && isSetUp(p);
   return (
     <Item
       id={`provider-${p.id}`}
       name={t(p.name)}
-      state={
-        // Models typed in by hand make a provider configured even when the server turns its key down: a green count
-        // there had stood against the red line saying so.
-        keyRefused(p) ? (
-          <span className="is-warn">
-            <Warning size={14} weight="fill" /> {p.keys ? t('Key refused') : t('Needs an API key')}
-          </span>
-        ) : p.configured ? (
-          <span className="is-ready">
-            <CheckCircle size={14} weight="fill" /> {count(t, p.models.length, '{n} model', '{n} models')}
-          </span>
-        ) : (
-          t('Not set up')
-        )
-      }
+      meta={metaOf(p, t)}
+      state={<ProviderState p={p} />}
       open={open}
       onToggle={onToggle}
     >
-      {p.description && <p className="set-note">{t(p.description)}</p>}
-      <KeyProvider p={p} onClose={onClose} />
-      {p.error && <p className="set-note is-warn">{p.error}</p>}
-      {(p.configured || p.custom) && (
+      {p.description && p.state !== 'ready' && <p className="set-note">{t(p.description)}</p>}
+      <Trouble p={p} />
+      {p.enabled && (
+        <>
+          <dl className="prov-facts">
+            {keyed && <KeyFact p={p} />}
+            {(p.state !== 'no-key' || p.custom) && <ModelsFact p={p} />}
+            <AddressFact p={p} />
+          </dl>
+          {p.local && (
+            // A server on this computer is taken to answer one request at a time; a proxy on it to a cloud service is
+            // not, and saying so lets the summary be written in the background (an address on 127.0.0.1 made a cloud
+            // proxy look local).
+            <label className="check set-check">
+              <input
+                type="checkbox"
+                checked={!p.serial}
+                onChange={(e) =>
+                  actions
+                    .setConfig({ providers: { [p.id]: { slots: e.target.checked ? 4 : 1 } } }, p.basis)
+                    .then(() => actions.loadProviders())
+                    .catch((err) => settingSaveError(err, () => actions.loadProviders()))
+                }
+              />
+              <span>
+                {t('Answers several requests at once')}
+                <small>{t('A proxy to a cloud service does; a model running on this computer usually does not.')}</small>
+              </span>
+            </label>
+          )}
+          {handList && p.state !== 'no-key' && <ProviderModels p={p} />}
+        </>
+      )}
+      {(!p.enabled || canHand || canOff || p.custom) && (
         <DetailFoot
           danger={
             p.custom ? (
@@ -338,9 +564,19 @@ function ProviderItem({ p, open, onToggle, onClose }: { p: ProviderView; open: b
             ) : undefined
           }
         >
-          {p.configured && (
-            <button type="button" className="link" onClick={refresh}>
-              <ArrowsClockwise size={14} /> {t('Refresh models')}
+          {!p.enabled && (
+            <button type="button" className="btn is-small" onClick={() => turn(true)}>
+              {t('Enable')}
+            </button>
+          )}
+          {canHand && (
+            <button type="button" className="link" onClick={() => setByHand(true)}>
+              <Plus size={14} /> {t('Add models by hand')}
+            </button>
+          )}
+          {canOff && (
+            <button type="button" className="link" onClick={() => turn(false)}>
+              {t('Disable')}
             </button>
           )}
         </DetailFoot>
@@ -350,31 +586,35 @@ function ProviderItem({ p, open, onToggle, onClose }: { p: ProviderView; open: b
 }
 
 /**
- * The providers in use first; the others fold away under one line once any is set up, and open when none is. A
- * provider of one's own is added at the end.
+ * The providers in use first; the others fold away under one line once any is set up, and show when none is. A
+ * provider keeps its place while it is open, so saving its key does not move it from under the pointer. A provider
+ * of one's own is added at the end.
  */
 function Providers() {
   const t = useT();
   const providers = useStore((s) => s.providers);
   const { found } = useSettingsNav();
   const [adding, setAdding] = useState(false);
-  // With nothing set up yet, the first provider is open: the quickest way to start.
-  const [opened, setOpened] = useState<ProviderView | null>(() => providers.some((p) => p.configured) ? null : providers[0] ?? null);
-  const shown = opened && !providers.some((p) => p.id === opened.id) ? [...providers, opened] : providers;
-  const ready = shown.filter((p) => p.id === opened?.id ? opened.configured : p.configured);
-  const rest = shown.filter((p) => !ready.includes(p));
+  const [opened, setOpened] = useState<{ id: string; setUp: boolean } | null>(null);
+  const placed = (p: ProviderView) => (p.id === opened?.id ? opened.setUp : isSetUp(p));
+  const inUse = providers.filter(placed);
+  const rest = providers.filter((p) => !placed(p));
   const [more, setMore] = useState(false);
+  const open = (p: ProviderView | undefined) => setOpened(p ? { id: p.id, setUp: isSetUp(p) } : null);
   useEffect(() => {
     if (!found?.startsWith('provider-')) return;
-    const id = found.slice('provider-'.length);
-    setOpened(providers.find((p) => p.id === id) ?? null);
-    if (rest.some((p) => p.id === id)) setMore(true);
+    const p = providers.find((v) => v.id === found.slice('provider-'.length));
+    open(p);
+    if (p && !isSetUp(p)) setMore(true);
   }, [found]);
-  const item = (p: ProviderView) => <ProviderItem key={p.id} p={p} open={opened?.id === p.id} onToggle={() => setOpened(opened?.id === p.id ? null : p)} onClose={() => setOpened(null)} />;
-  const folded = ready.length > 0 && rest.length > 0;
+  const item = (p: ProviderView) => {
+    const props = { p, open: opened?.id === p.id, onToggle: () => open(opened?.id === p.id ? undefined : p), onClose: () => open(undefined) };
+    return <ProviderItem key={p.id} {...props} />;
+  };
+  const folded = inUse.length > 0 && rest.length > 0;
   return (
     <Group>
-      {ready.map(item)}
+      {inUse.map(item)}
       {folded && <Item fold name={t('Other providers')} state={<span className="num">{rest.length}</span>} open={more} onToggle={() => setMore(!more)} />}
       {(!folded || more) && <div className="set-sublist">{rest.map(item)}</div>}
       <Item
@@ -390,11 +630,9 @@ function Providers() {
           onDone={(id) => {
             setAdding(false);
             if (!id) return;
-            const added = getState().providers.find((p) => p.id === id) ?? null;
-            setOpened(added);
-            // One not set up yet goes among the folded others: they open, and its card, where the key goes, comes into
-            // view. A first run had found it folded away under a message saying to fill the key in below.
-            if (added && !added.configured) setMore(true);
+            const added = getState().providers.find((p) => p.id === id);
+            open(added);
+            if (added && !isSetUp(added)) setMore(true);
             setTimeout(() => {
               document.getElementById(`setting-provider-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
             }, 60);
@@ -429,17 +667,17 @@ export function ProviderSettings() {
           label={t('HTTPS proxy')}
           note={t('Model servers on this computer are always reached directly.')}
           control={
-            <div>
-              <div className="field-row">
-                <input type="text" className="set-input" spellCheck={false} value={proxy.value} placeholder="http://127.0.0.1:7890" aria-label={t('HTTPS proxy')} onChange={(e) => proxy.change(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && proxy.value !== proxy.initial && save()} />
-                <button type="button" className="btn" disabled={proxy.value === proxy.initial} onClick={save}>
-                  {t('Save')}
-                </button>
-              </div>
-              {info.config.proxyPasswordSaved && <p className="set-note">{t('A proxy password is saved.')}</p>}
+            // The field row is the control itself: wrapped, it fell out of the column of fields every page shares.
+            <div className="field-row">
+              <input type="text" className="set-input" spellCheck={false} value={proxy.value} placeholder="http://127.0.0.1:7890" aria-label={t('HTTPS proxy')} onChange={(e) => proxy.change(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && proxy.value !== proxy.initial && save()} />
+              <button type="button" className="btn" disabled={proxy.value === proxy.initial} onClick={save}>
+                {t('Save')}
+              </button>
             </div>
           }
-        />
+        >
+          {info.config.proxyPasswordSaved && <p className="set-note">{t('A proxy password is saved.')}</p>}
+        </Row>
       </Group>
     </Page>
   );

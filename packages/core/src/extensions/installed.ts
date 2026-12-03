@@ -11,8 +11,15 @@ import type { Extension } from './types';
 export async function installedExtensions(): Promise<Extension[]> {
   const dir = fileURLToPath(new URL('../../extensions/', import.meta.url));
   if (!fs.existsSync(dir)) return [];
+  const excluded = new Set(
+    (process.env.FAVILLA_EXCLUDE_EXTENSIONS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
   const found: Extension[] = [];
   for (const name of fs.readdirSync(dir).sort()) {
+    if (excluded.has(name)) continue;
     const file = path.join(dir, name, 'index.ts');
     if (fs.existsSync(file)) found.push((await import(pathToFileURL(file).href)).default as Extension);
   }

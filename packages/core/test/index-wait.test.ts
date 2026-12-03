@@ -61,7 +61,7 @@ it('leaves the thread free while a writer holds the index lock and then merges b
 
 
 
-it('sees another engine replace the index even if its timestamp is unchanged', () => {
+it('sees another engine replace the index even if its timestamp is unchanged', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-index-clock-'));
   const index = path.join(root, 'index.json');
   const meta: SessionMeta = { id: 'first', title: 'Fixture', cwd: root, created: 1, updated: 1, provider: 'fixture', model: 'm', effort: 'off', mode: 'build', profile: 'favilla' };
@@ -69,12 +69,13 @@ it('sees another engine replace the index even if its timestamp is unchanged', (
   const time = new Date(1_600_000_000_000);
   try {
     first.create(meta, 'Fixture.');
-    first.flushIndex();
+    first.flushIndex(true);
     fs.utimesSync(index, time, time);
     expect(second.list().map((row) => row.id)).toEqual(['first']);
     first.create({ ...meta, id: 'second' }, 'Second session.');
-    first.flushIndex();
+    first.flushIndex(true);
     fs.utimesSync(index, time, time);
+    await delay(160);
     expect(second.list().map((row) => row.id).sort()).toEqual(['first', 'second']);
   } finally {
     fs.rmSync(root, { force: true, recursive: true, maxRetries: 8, retryDelay: 100 });

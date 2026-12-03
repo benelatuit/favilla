@@ -1,5 +1,6 @@
 import type { ToolDisplay } from '../lib/types';
-import { desktop } from '../lib/desktop';
+import { desktop, showInFolder } from '../lib/desktop';
+import { runsWhenOpened } from '../lib/fileRefs';
 import { useT } from '../lib/i18n';
 import { toast } from '../lib/store';
 import { Check } from './icons';
@@ -26,7 +27,8 @@ export function stagesOf(result?: ToolDisplay, running?: ToolDisplay): StagesDis
 export function Stages({ display, halted }: { display: StagesDisplay; halted?: boolean }) {
   const t = useT();
   const running = display.stages.some((s) => s.state !== 'done');
-  const open = (p: string) => (desktop ? desktop.openPath(p).then((e) => e && toast(e, 'error')) : toast(p, 'info'));
+  // A file the system would run is shown in its folder, never started.
+  const open = (p: string) => (!desktop ? toast(p, 'info') : void (runsWhenOpened(p) ? showInFolder(p) : desktop.openPath(p)).then((e) => e && toast(t(e), 'error')));
   const files = display.files ?? [];
   return (
     <>

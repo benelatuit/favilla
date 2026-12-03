@@ -1,7 +1,7 @@
 // Bundles the favilla command into dist/favilla.mjs with the prompts and the web UI next to it.
 // Native helpers (esbuild for syntax checks, ripgrep for search) stay as dependencies.
 // The desktop app carries the same command, built with cliBuildOptions (packages/desktop/build.mjs).
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -44,19 +44,21 @@ export function cliBuildOptions() {
 const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 // Keep chunks beside the entry: native dependencies, prompts and web assets resolve from that directory.
-// The desktop build still asks cliBuildOptions for a single embedded file.
-export function cliOutput(dist) {
-  return { splitting: true, outdir: dist, entryNames: 'favilla', chunkNames: 'part-[hash]', outExtension: { '.js': '.mjs' } };
+export function cliOutput(dist, entryNames = 'favilla') {
+  const prefix = entryNames === 'favilla' ? 'part' : entryNames;
+  return { splitting: true, outdir: dist, entryNames, chunkNames: `${prefix}-[hash]`, outExtension: { '.js': '.mjs' } };
 }
 
 if (process.argv[1] && same(path.resolve(process.argv[1]), fileURLToPath(import.meta.url))) {
   const { build } = createRequire(path.join(root, 'packages/core/package.json'))('esbuild');
   const dist = path.join(here, 'dist');
-  execSync('pnpm --filter @favilla/web build', { cwd: root, stdio: 'inherit' });
   fs.rmSync(dist, { recursive: true, force: true });
+  // Build the bundled UI straight into this package; don't replace a parallel web build's output.
+  const web = path.join(root, 'packages/web');
+  const vite = createRequire(path.join(web, 'package.json')).resolve('vite/package.json');
+  execFileSync(process.execPath, [path.join(path.dirname(vite), 'bin/vite.js'), 'build', '--configLoader', 'runner', '--outDir', path.join(dist, 'web')], { cwd: web, stdio: 'inherit' });
   await build({ ...cliBuildOptions(), ...cliOutput(dist), entryPoints: [path.join(here, 'src/main.ts')] });
   buildDpapi(dist);
   fs.cpSync(path.join(root, 'packages/core/assets'), path.join(dist, 'assets'), { recursive: true });
-  fs.cpSync(path.join(root, 'packages/web/dist'), path.join(dist, 'web'), { recursive: true });
   console.log(`built ${path.relative(root, path.join(dist, 'favilla.mjs'))}, ${buildDefinesNote()}`);
 }

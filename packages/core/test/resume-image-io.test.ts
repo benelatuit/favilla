@@ -6,10 +6,14 @@ import { expect, it, vi } from 'vitest';
 it('opens compacted text-only tool history without unpacking blobs for image hints', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-resume-image-io-'));
   vi.stubEnv('FAVILLA_HOME', dir);
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
+    model: 'fake/m1', tools: 'favilla', modelRegistry: false, languageServers: false,
+    providers: { fake: { name: 'Fake', api: 'openai-chat', baseUrl: 'http://127.0.0.1:9/v1', auth: 'none', local: true, models: { m1: { contextWindow: 100_000 } } } },
+  }));
   const { createRuntime } = await import('../src/runtime');
   const rt = createRuntime(dir);
   try {
-    const m = { id: 'old', title: 'Old run', cwd: dir, created: 1, updated: 1, provider: 'openai', model: 'gpt-5.4', mode: 'build', profile: 'favilla', effort: 'medium' } as const;
+    const m = { id: 'old', title: 'Old run', cwd: dir, created: 1, updated: 1, provider: 'fake', model: 'm1', mode: 'build', profile: 'favilla', effort: 'medium' } as const;
     rt.store.create(m, 'System');
     const blob = rt.store.blobs.put('old text output\n'.repeat(300));
     const n = process.env.FAVILLA_BENCH_RESUME === '1' ? 999 : 1;

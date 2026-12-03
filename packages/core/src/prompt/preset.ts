@@ -116,7 +116,13 @@ export function parseTavernPreset(raw: unknown, name: string): { preset: Preset;
   const prefill = typeof src.assistant_prefill === 'string' && src.assistant_prefill.trim() ? src.assistant_prefill : undefined;
   const named = [...new Set(entries.flatMap((e) => macroNames(e.content)).concat(prefill ? macroNames(prefill) : []))];
   return {
-    preset: { name, format: 'sillytavern', entries, ...(prefill ? { prefill } : {}), imported: Date.now() },
+    preset: {
+      name,
+      format: 'sillytavern',
+      entries,
+      ...(prefill ? { prefill } : {}),
+      imported: Date.now(),
+    },
     report: {
       entries: entries.length,
       off: entries.filter((e) => !e.enabled).length,
@@ -138,6 +144,8 @@ export interface MacroContext {
   model?: string;
   lastUser?: string;
   lastChar?: string;
+  personaText?: string;
+  userPersonaText?: string;
 }
 
 function hash(s: string): number {
@@ -161,6 +169,8 @@ export function renderMacros(text: string, c: MacroContext): string {
     const m = /^([a-zA-Z_]+)(?:\s*(::|:)\s*|\s+|$)([\s\S]*)$/.exec(body.trim());
     if (!m) return whole;
     const name = m[1].toLowerCase();
+    if (name === 'persona') return c.userPersonaText ?? '';
+    if (name === 'description' || name === 'charprompt') return c.personaText ?? '';
     if (BLANK_MACROS.has(name)) return '';
     const rest = m[3] ?? '';
     const args = m[2] === '::' ? rest.split('::') : rest.split(',').map((x) => x.trim());
@@ -248,21 +258,35 @@ export function renderMacros(text: string, c: MacroContext): string {
 
 const text = (m: Message) => m.parts.filter((p) => p.type === 'text' && !(p as { synthetic?: boolean }).synthetic).map((p) => (p as { text: string }).text).join('\n');
 
+export interface MacroPersonaBinding {
+  persona?: { name: string; text: string };
+  userPersona?: { name: string; text: string };
+}
+
 /** The context macros render in, from the conversation as it stands. */
-export function macroContext(preset: Preset, seed: string, now: number, model: string, messages: Message[]): MacroContext {
+export function macroContext(
+  preset: Preset,
+  seed: string,
+  now: number,
+  model: string,
+  messages: Message[],
+  personas?: MacroPersonaBinding,
+): MacroContext {
   const lastOf = (want: (m: Message) => boolean) => {
     for (let i = messages.length - 1; i >= 0; i--) if (want(messages[i]) && text(messages[i])) return text(messages[i]);
     return undefined;
   };
   return {
-    user: preset.user?.trim() || 'User',
-    char: preset.char?.trim() || 'Assistant',
+    user: preset.user?.trim() || personas?.userPersona?.name?.trim() || 'User',
+    char: preset.char?.trim() || personas?.persona?.name?.trim() || 'Assistant',
     seed,
     now,
     vars: new Map(),
     model,
     lastUser: lastOf((m) => m.role === 'user' && m.origin === 'user'),
     lastChar: lastOf((m) => m.role === 'assistant'),
+    ...(personas?.persona?.text ? { personaText: personas.persona.text } : {}),
+    ...(personas?.userPersona?.text ? { userPersonaText: personas.userPersona.text } : {}),
   };
 }
 
@@ -273,6 +297,20 @@ function leading(p: Preset): PresetEntry[] {
   const list = ahead(p);
   const stop = list.findIndex((e) => e.role !== 'system');
   return stop < 0 ? list : list.slice(0, stop);
+}
+
+/**
+ * Whether the preset writes the character's or the user's persona itself, through {{description}} / {{charprompt}}
+ * or {{persona}}, so the system prompt does not say it a second time.
+ */
+export function presetEmbedsPersonaSlots(preset: Preset): { char: boolean; user: boolean } {
+  const used = new Set(
+    preset.entries
+      .filter((e) => e.enabled)
+      .flatMap((e) => macroNames(e.content))
+      .concat(preset.prefill ? macroNames(preset.prefill) : []),
+  );
+  return { char: used.has('description') || used.has('charprompt'), user: used.has('persona') };
 }
 
 /** What the preset adds to the system prompt. */
@@ -304,6 +342,8 @@ export interface PlaceOptions {
   continues: boolean;
   /** The provider refuses system messages inside the conversation: they go as user messages. */
   flatSystem?: boolean;
+  /** Frozen session-start macro context for `place: 'before'` entries so volatile time/message macros never bust prefix KV cache. */
+  headMacro?: MacroContext;
 }
 
 export interface Placed {
@@ -323,13 +363,13 @@ export interface Placed {
  */
 export function placePreset(messages: Message[], preset: Preset, c: MacroContext, o: PlaceOptions): Placed {
   const on = preset.entries.filter((e) => e.enabled);
-  const system = new Set(leading(preset));
   let n = 0;
   const make = (role: PresetRole, content: string) => injected(role === 'system' && o.flatSystem ? 'user' : role, content, n++);
-  const render = (e: PresetEntry) => renderMacros(e.content, c).trim();
-  const each = (list: PresetEntry[]) =>
+  const render = (e: PresetEntry, ctx: MacroContext = c) => renderMacros(e.content, ctx).trim();
+  const system = new Set(leading(preset));
+  const each = (list: PresetEntry[], ctx: MacroContext = c) =>
     list.flatMap((e) => {
-      const text = render(e);
+      const text = render(e, ctx);
       return text ? [make(e.role, text)] : [];
     });
 
@@ -345,7 +385,7 @@ export function placePreset(messages: Message[], preset: Preset, c: MacroContext
     const group: Message[] = [];
     for (const order of orders) {
       for (const role of ['assistant', 'user', 'system'] as const) {
-        const joined = here.filter((e) => (e.order ?? 100) === order && e.role === role).map(render).filter(Boolean).join('\n');
+        const joined = here.filter((e) => (e.order ?? 100) === order && e.role === role).map((e) => render(e)).filter(Boolean).join('\n');
         if (joined) group.push(make(role, joined));
       }
     }
@@ -364,7 +404,7 @@ export function placePreset(messages: Message[], preset: Preset, c: MacroContext
 
   const out: Message[] = [...(slots.get(-1) ?? [])];
   messages.forEach((m, i) => out.push(m, ...(slots.get(i) ?? [])));
-  const head = each(ahead(preset).filter((e) => !system.has(e)));
+  const head = each(ahead(preset).filter((e) => !system.has(e)), o.headMacro ?? c);
   if (head[0]?.role === 'assistant') head.unshift(make('user', 'Start.'));
   const continued = prefill && o.continues && !started ? prefill : undefined;
   if (continued) out.push(make('assistant', continued));

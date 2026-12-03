@@ -21,6 +21,23 @@ describe.runIf(!!exe)('mouse strokes on a local canvas', () => {
   beforeAll(() => browser.start(), 30_000);
   afterAll(() => browser.close());
 
+  it('resolves refs on a newly opened or reloaded document before acting', async () => {
+    const actions = [{ js: 'document.querySelector("canvas").tabIndex = 0' }, { click: { selector: 'e1' } }];
+    for (const nav of [{ url: fixture.href, actions }, { actions: [{ reload: true }, ...actions] }]) {
+      const r = await run(nav);
+      expect(r.isError, r.content).toBeFalsy();
+      expect(await browser.evaluate('strokes.length')).toBe(1);
+    }
+  });
+
+  it('returns script results and waits without a screenshot', async () => {
+    await open('pointer');
+    const r = await run({ actions: [{ wait: 1 }, { js: '6 * 7' }], observe: false });
+    expect(r.isError, r.content).toBeFalsy();
+    expect(r.content).toContain('42');
+    expect(r.images).toBeUndefined();
+  });
+
   it('checks its own headless browser and clicks at main screenshot pixels without a DOM target', async () => {
     await browser.verifyPrivateHeadless();
     await open('pointer', 2);
@@ -87,10 +104,18 @@ describe.runIf(!!exe)('mouse strokes on a local canvas', () => {
       const actions = [{ stroke: anchors }, { click: [240, 124] }];
       const incompatible = await run({ actions, observe: false, scale: 2 });
       expect(incompatible.content).toContain('No actions were sent');
+      const zoomRejected = await run({ actions: [{ zoom: [0, 0, 20, 20] }], observe: false });
+      expect(zoomRejected.content).toContain('No actions were sent');
       expect(await browser.evaluate('strokes.length')).toBe(0);
       const ack = await run({ actions, observe: false });
       expect(ack.content).toContain('Acknowledged 2');
       expect(ack.images).toBeUndefined();
+      const inspectAck = await run({ width: 390, actions: [{ js: 'strokes.length' }, { read: true }], observe: false });
+      expect(inspectAck.content).toContain('Acknowledged 2');
+      expect(inspectAck.content).toContain('ran the script: 2');
+      expect(inspectAck.content).toContain('Text:');
+      expect(inspectAck.images).toBeUndefined();
+      await run({ width: 400, height: 240, actions: [{ js: '1' }], observe: false });
       expect(snapshot).not.toHaveBeenCalled();
       expect(shot).not.toHaveBeenCalled();
       const failed = await run({ actions: [{ stroke: anchors }, { click: [-4, 8] }], observe: false });

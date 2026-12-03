@@ -168,6 +168,11 @@ beforeAll(async () => {
       tools: 'favilla',
       languageServers: false,
       providers: {
+        chatgpt: { enabled: false },
+        pg: {
+          api: 'gemini', baseUrl: `http://127.0.0.1:${port}`, auth: 'none',
+          models: { 'gemini-configured': { maxOutput: 48_000 } },
+        },
         strict: {
           name: 'Strict128k',
           api: 'openai-chat',
@@ -175,7 +180,9 @@ beforeAll(async () => {
           auth: 'none',
           slots: 4,
           models: {
-            'deepseek-v4.1-flash': { contextWindow: WINDOW },
+            // This server scripts prompt usage independently of the text and simulates a 32k output model.
+            'deepseek-v4.1-flash': { contextWindow: WINDOW, maxOutput: 32_768 },
+            'deepseek-flash': { contextWindow: WINDOW },
           },
         },
       },
@@ -191,6 +198,26 @@ afterAll(async () => {
 });
 
 describe('128k compaction runway, dynamic max_tokens clamping, and stale-draft guard', () => {
+  it('leaves a 256k Gemini session uncapped until the model output no longer fits', async () => {
+    const signal = new AbortController().signal;
+    const s = await rt.start({ cwd: project, model: 'pg/gemini-4-neon', effort: 'xhigh' });
+    const call = () => s['providerCall']([], signal);
+    expect(call().effort).toBe('xhigh');
+    expect(call().maxOutputTokens).toBeUndefined();
+    s['anchorTokens'] = 210_000;
+    expect(call().maxOutputTokens).toBe(256_000 - 210_000 - 5120);
+    s['anchorTokens'] = 255_999;
+    expect(call().maxOutputTokens).toBe(1);
+    s['anchorTokens']++;
+    expect(call).toThrow(expect.objectContaining({ kind: 'context_overflow' }));
+
+    const configured = await rt.start({ cwd: project, model: 'pg/gemini-configured' });
+    const limit = (maxOutputTokens?: number) => configured['providerCall']([], signal, { maxOutputTokens }).maxOutputTokens;
+    expect(limit()).toBe(48_000);
+    expect(limit(64_000)).toBe(48_000);
+    expect(limit(2000)).toBe(2000);
+  });
+
   it('clamps max_tokens near compactAt and survives a sudden 30k-token output spike with zero 400 overflows', async () => {
     overflow400Count = 0;
     recorded.length = 0;
@@ -207,8 +234,8 @@ describe('128k compaction runway, dynamic max_tokens clamping, and stale-draft g
       { prompt: 42_500, tool: { name: 'read', args: { paths: ['seed3.log'] } } },
       { prompt: 54_000, tool: { name: 'read', args: { paths: ['seed4.log'] } } },
       { prompt: 65_500, tool: { name: 'read', args: { paths: ['seed5.log'] } } },
-      { prompt: 93_000, tool: { name: 'read', args: { paths: ['seed6.log'] } } },
-      // Even with a +3k tokenizer surprise (server sees 107,000 prompt tokens!), clamped max_tokens keeps 107,000 + max_tokens <= 128,000;
+      { prompt: 91_500, tool: { name: 'read', args: { paths: ['seed6.log'] } } },
+      // Even with a +5k tokenizer surprise (server sees 107,000 prompt tokens!), clamped max_tokens keeps 107,000 + max_tokens <= 128,000;
       // AND this step emits a sudden ~30k-token reply pushing active context to ~137k!
       { prompt: 107_000, completion: 30_000, replyText: suddenLongReply, tool: { name: 'read', args: { paths: ['mod0.ts'] } } },
       { prompt: 36_000, completion: 180, replyText: 'Finished cleanly after sudden long output.' },
@@ -263,7 +290,7 @@ describe('128k compaction runway, dynamic max_tokens clamping, and stale-draft g
         { prompt: 0, completion: 120, replyText: 'Verified dense paste and recalled middle canary cleanly.' },
       ];
 
-      const s = await rt.start({ cwd: project });
+      const s = await rt.start({ cwd: project, model: 'strict/deepseek-flash' });
       const phases: string[] = [];
       s.on((e) => e.type === 'compaction' && phases.push(e.phase));
 
@@ -277,6 +304,7 @@ describe('128k compaction runway, dynamic max_tokens clamping, and stale-draft g
       expect(mainReqs[0].promptTokens).toBeLessThan(88_000);
       expect(mainReqs[2].promptTokens).toBeLessThan(97_500);
       expect(mainReqs[0].promptTokens + mainReqs[0].maxTokens).toBeLessThanOrEqual(WINDOW);
+      expect(mainReqs[0].maxTokens).toBeGreaterThan(32_768);
 
       const recallResult = s.messages
         .flatMap((m) => m.parts)

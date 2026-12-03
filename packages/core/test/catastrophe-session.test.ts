@@ -21,9 +21,9 @@ type UnderTest = Pick<SessionType, keyof SessionType> & {
   controller: AbortController;
 };
 
-function session(opts: { interactive?: boolean; mode?: string; guard?: Record<string, unknown>; parent?: UnderTest } = {}) {
+function session(opts: { interactive?: boolean; confine?: boolean; mode?: string; guard?: Record<string, unknown>; parent?: UnderTest } = {}) {
   const cwd = path.join(home, 'project');
-  const config = { guard: { mode: 'off', ...opts.guard }, languageServers: false, checkpoints: false };
+  const config = { confine: opts.confine, guard: { mode: 'off', ...opts.guard }, languageServers: false, checkpoints: false };
   const deps = { config, catalog: { provider: () => ({ serial: true }) }, store: { dataDir: () => home, blobs: {} } };
   const s = Reflect.construct(Session, [deps, { id: 'test', cwd, mode: opts.mode ?? 'build' }, { ...opts, role: opts.parent ? 'general' : 'main' }]) as UnderTest;
   const execute = vi.fn(async (input: { command?: string }): Promise<ToolOutput> => ({ content: 'executed', display: { kind: 'terminal', command: input.command ?? '', output: '', exitCode: 0, durationMs: 0, cwd } }));
@@ -47,6 +47,15 @@ function session(opts: { interactive?: boolean; mode?: string; guard?: Record<st
 }
 
 describe('catastrophe decisions in the session', () => {
+  it('confines tools to this session’s artifact folders and names the allowed scratch folder', async () => {
+    const t = session({ confine: true });
+    for (const dir of ['jobs', 'outputs', 'downloads']) {
+      const result = await t.file('write', { path: path.join(home, dir, 'sample.txt'), content: 'test' });
+      expect(result.isError, String(result.content)).not.toBe(true);
+    }
+    expect((await t.file('write', { path: path.join(home, 'other-session', 'jobs', 'sample.txt') })).isError).toBe(true);
+    expect((await t.file('write', { path: '/tmp/study.txt' })).content).toContain('scratch');
+  });
   it('asks with approvals off, allow/deny lists and old session answers; an allow_session answer still covers only one action', async () => {
     const t = session({ interactive: true, guard: { allow: ['.*'], deny: ['.*'] } });
     t.s.sessionAllows.add('catastrophe');

@@ -1,5 +1,8 @@
 /** The backstop's card and refusal text, kept together for the front ends. */
+export const substitutionText = 'Cannot parse the command substitution in {target}. Check its quotes and closing delimiter.';
+export const escapeText = 'Cannot parse the quoting or escape at the end of a shell line.';
 export const catastropheText = {
+  syntax: 'Cannot parse the quoting or escapes in {target}.',
   folder: 'This would erase the folder {target}.',
   git: 'This would destroy repository history at {target}.',
   disk: 'This would overwrite or repartition the disk {target}.',
@@ -10,6 +13,8 @@ export const catastropheText = {
 };
 
 export const catastropheZh: Record<string, string> = {
+  [substitutionText]: '无法解析 {target} 命令替换，请检查引号和结束符是否配对。',
+  'Cannot parse the quoting or escapes in {target}.': '无法解析 {target} 命令中的引号或转义符。',
   'This would erase the folder {target}.': '会清空文件夹 {target}。',
   'This would destroy repository history at {target}.': '会破坏 {target} 的仓库历史。',
   'This would overwrite or repartition the disk {target}.': '会覆盖磁盘 {target} 或重新分区。',
@@ -25,6 +30,7 @@ export const catastropheZh: Record<string, string> = {
  * once for the window and the terminal alike.
  */
 export const guardZh: Record<string, string> = {
+  [escapeText]: '无法解析命令行末的引号或转义符。',
   'Partitions or formats a disk.': '会对磁盘分区或格式化。',
   'Formats a drive.': '会格式化驱动器。',
   'Shuts down or restarts the machine.': '会关机或重启电脑。',
@@ -68,6 +74,10 @@ export const guardZh: Record<string, string> = {
   'it targets the system folder {a}': '目标是系统目录 {a}',
   'it targets {a}, which holds keys and app data': '目标是存放密钥与应用数据的 {a}',
   '"{a}" depends on a variable that may be empty': '“{a}”依赖的变量可能为空',
+  'The path {a} targets private credentials or application state.': '路径 {a} 指向私密凭据或应用本地数据。',
+  'A recursive scan of {a} reaches beyond the workspace.': '对 {a} 的递归扫描超出了当前工作区。',
+  'A scan of {a} reaches beyond the workspace.': '对 {a} 的扫描超出了当前工作区。',
+  '{a} is outside the workspace ({b}) and was not named by the user.': '{a} 位于工作区 {b} 之外，且未在对话中指定。',
 };
 
 /**
@@ -86,6 +96,10 @@ const PATTERNS: [RegExp, string][] = [
   [/^it targets the system folder (.+)$/, 'it targets the system folder {a}'],
   [/^it targets (.+), which holds keys and app data$/, 'it targets {a}, which holds keys and app data'],
   [/^"(.+)" depends on a variable that may be empty$/, '"{a}" depends on a variable that may be empty'],
+  [/^The path (.+) targets private credentials or application state\.$/, 'The path {a} targets private credentials or application state.'],
+  [/^A recursive scan of (.+) reaches beyond the workspace\.$/, 'A recursive scan of {a} reaches beyond the workspace.'],
+  [/^A scan of (.+) reaches beyond the workspace\.$/, 'A scan of {a} reaches beyond the workspace.'],
+  [/^(.+) is outside the workspace \((.+)\) and was not named by the user\.$/, '{a} is outside the workspace ({b}) and was not named by the user.'],
 ];
 
 export function guardReason(t: (key: string) => string, reason: string): string {
@@ -100,7 +114,7 @@ export function guardReason(t: (key: string) => string, reason: string): string 
 
 export function translateCatastropheReason(reason: string, t: (key: string) => string): string | null {
   const lines = reason.split('\n').map((line) => {
-    for (const template of Object.values(catastropheText)) {
+    for (const template of [substitutionText, ...Object.values(catastropheText)]) {
       const [before, after] = template.split('{target}');
       if (line.startsWith(before) && line.endsWith(after)) return t(template).replace('{target}', line.slice(before.length, -after.length));
     }

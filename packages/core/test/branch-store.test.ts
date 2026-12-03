@@ -17,7 +17,7 @@ const meta = (id: string, cwd: string, more: Partial<SessionMeta> = {}): Session
   cwd,
   created: 1,
   updated: 1,
-  provider: 'openai',
+  provider: 'chatgpt',
   model: 'gpt-6-luna',
   effort: 'medium',
   mode: 'build',
@@ -134,7 +134,7 @@ describe('branch storage', () => {
       const store = new SessionStore(root);
       const src = source(store, 's', path.join(root, 'p'), 3);
       const b = branch(store, src, 'b', 3);
-      const reasoning = (enc: string) => ({ type: 'reasoning' as const, text: 'thinking', provider: 'openai', model: 'gpt-6-luna', encrypted: enc });
+      const reasoning = (enc: string) => ({ type: 'reasoning' as const, text: 'thinking', provider: 'chatgpt', model: 'gpt-6-luna', encrypted: enc });
       store.saveMessage(b, { id: 'b3', role: 'assistant', parts: [reasoning('OWN-OLD'), { type: 'text', text: 'first' }], time: 1 });
       store.saveMessage(b, { id: 'sum', role: 'user', origin: 'compaction', parts: [{ type: 'text', text: 'summary' }], time: 1 });
       store.saveCompaction(b, 4);
@@ -171,6 +171,7 @@ describe('branch storage', () => {
       expect(ids(store.load('b2')!.messages)).toEqual(['m0', 'm1', 'c2']);
       // The mark is in their own files too: an index rebuilt from the files leaves them out.
       fs.rmSync(path.join(root, 'index.json'), { force: true });
+      fs.rmSync(path.join(root, 'index.journal.jsonl'), { force: true });
       const rebuilt = new SessionStore(root);
       expect(await rebuilt.recoverOrphans()).toBe(3);
       expect(rebuilt.list().map((m) => m.id)).toEqual(['b2']);

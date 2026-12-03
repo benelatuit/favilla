@@ -437,7 +437,7 @@ export const PICTURE_FLOOR = 400_000;
 
 /**
  * What each provider took no more than, learned from a body it refused for its size (HTTP 413), for every session of
- * this process: a relay in front of a hosted model turned away a session that had taken many screenshots (2026-11-05).
+ * this process: a relay in front of one provider turned away a session that had taken many screenshots.
  */
 const learned = new Map<string, number>();
 

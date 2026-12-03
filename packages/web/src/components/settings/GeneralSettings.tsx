@@ -2,7 +2,7 @@ import { useStore } from '../../lib/store';
 import { useT } from '../../lib/i18n';
 import { LANGUAGES, LANGUAGE_NAMES } from '@favilla/core/i18n';
 import { Select } from '../ui/Select';
-import { Group, Page, Row, Segmented, useSetConfig } from './Rows';
+import { Group, Page, Row, Segmented, useSetConfig, useSettingsNav } from './Rows';
 import { UpdateGroup } from './UpdateGroup';
 
 /** The memory mode this window started with (it changes only at the next start). */
@@ -13,6 +13,7 @@ export function GeneralSettings() {
   const t = useT();
   const info = useStore((s) => s.info);
   const set = useSetConfig();
+  const nav = useSettingsNav();
   if (!info) return null;
   startedLowMemory ??= info.config.lowMemory;
   const guard = info.config.guard;
@@ -57,18 +58,12 @@ export function GeneralSettings() {
       <Group title={t('Answers')}>
         <Row
           id="answer-format"
-          label={t('Answer format')}
-          note={info.config.answerFormat === 'plain' ? t('Short paragraphs only, no tables or headings. Applies to new conversations.') : t('Headings, lists and tables where the content calls for them. Applies to new conversations.')}
+          label={t('Writing style')}
+          note={t('Speaking voice, paragraph layout, custom voices, and persona conflict rules now live in Writing style.')}
           control={
-            <Segmented
-              value={info.config.answerFormat ?? 'structured'}
-              options={[
-                ['structured', t('Structured')],
-                ['plain', t('Plain')],
-              ]}
-              onChange={(v) => set({ answerFormat: v })}
-              label={t('Answer format')}
-            />
+            <button type="button" className="btn" onClick={() => nav.go('style')}>
+              {t('Manage writing style')}
+            </button>
           }
         />
       </Group>

@@ -4,31 +4,17 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Command, Option } from 'commander';
-import {
-  createRuntime as makeRuntime,
-  startServer,
-  openInBrowser,
-  updateGlobalConfig,
-  globalConfigPath,
-  keyPath,
-  loadConfig,
-  appPath,
-  displayPath,
-  exitProcess,
-  MAX_RAW_INPUT_BYTES,
-  normalizeIngressImage,
-  sniffImageMediaType,
-  VERSION,
-  type Effort,
-  type ImagePart,
-  type Mode,
-} from '@favilla/core';
-import { runHeadless } from './headless';
+import type { Effort, ImagePart, Mode } from '@favilla/core';
+import { VERSION } from '@favilla/core/version';
+import { appPath, displayPath } from '@favilla/core/util/paths';
+import { exitProcess } from '@favilla/core/util/proc';
+import { updateGlobalConfig, globalConfigPath, keyPath, loadConfig } from '@favilla/core/config/config';
 import { promptWordsLast } from './args';
 import { SettingsError } from '@favilla/core/config/document';
 import { printSettingError, printSettingNotice, setLanguage } from './tui/i18n';
 
-function createRuntime(...args: Parameters<typeof makeRuntime>) {
+async function createRuntime(...args: Parameters<typeof import('@favilla/core/runtime').createRuntime>) {
+  const { createRuntime: makeRuntime } = await import('@favilla/core/runtime');
   const rt = makeRuntime(...args);
   setLanguage(rt.config.language);
   for (const notice of rt.settingsNotices) printSettingNotice(notice);
@@ -47,6 +33,7 @@ const IMAGE_TYPES: Record<string, ImagePart['mediaType']> = {
 };
 
 async function loadCliImage(raw: string, cwd: string): Promise<ImagePart> {
+  const { MAX_RAW_INPUT_BYTES, normalizeIngressImage, sniffImageMediaType } = await import('@favilla/core/tools/image');
   const abs = path.resolve(cwd, raw);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new Error(`Image file not found: ${raw}`);
   const st = fs.statSync(abs);
@@ -135,6 +122,7 @@ program
   .option('--summary-file <path>', 'write a JSON summary of the run to this file')
   .option('--mcp-only <url>', 'with --print: use only the tools of this loopback MCP server')
   .option('--token-limit <count>', 'with --print: stop when reported cumulative input plus output exceeds this limit')
+  .option('--max-time <seconds>', 'with --print: reserve time for final verification before this deadline')
   .option('--wait-jobs', 'with --print: after the turn, wait for background commands the agent started and carry on when they end')
   .option('--wait-jobs-limit <minutes>', 'most minutes --wait-jobs waits in all', '480')
   .action(async (words: string[], o) => {
@@ -146,9 +134,12 @@ program
         throw new Error('--mcp-only requires --print and a local HTTP address without inline credentials.');
     }
     const tokenLimit = o.tokenLimit === undefined ? undefined : Number(o.tokenLimit);
+    const maxTimeSeconds = o.maxTime === undefined ? undefined : Number(o.maxTime);
+    if (maxTimeSeconds !== undefined && (!o.print || !Number.isFinite(maxTimeSeconds) || maxTimeSeconds <= 0))
+      throw new Error('--max-time requires --print and a positive number of seconds.');
     if (tokenLimit !== undefined && (!o.print || !Number.isSafeInteger(tokenLimit) || tokenLimit <= 0))
       throw new Error('--token-limit requires --print and a positive integer.');
-    const rt = createRuntime(cwd, o.mcpOnly ? { exclusiveMcp: o.mcpOnly } : {});
+    const rt = await createRuntime(cwd, o.mcpOnly ? { exclusiveMcp: o.mcpOnly } : {});
     if (o.yolo) rt.config.guard = { ...(rt.config.guard ?? {}), mode: 'off' };
     let resume: string | undefined = o.resume;
     if (o.continue) resume = rt.store.list({ cwd, limit: 1 })[0]?.id;
@@ -173,7 +164,8 @@ program
         exitProcess(2);
         return;
       }
-      const code = await runHeadless(rt, { prompt, images: images.length ? images : undefined, cwd, model: o.model, effort: o.effort as Effort, mode: o.mode as Mode, output: o.output, resume, quiet: o.quiet, summaryFile: o.summaryFile, waitJobsMinutes: waitJobs, tokenLimit });
+      const { runHeadless } = await import('./headless');
+      const code = await runHeadless(rt, { prompt, images: images.length ? images : undefined, cwd, model: o.model, effort: o.effort as Effort, mode: o.mode as Mode, output: o.output, resume, quiet: o.quiet, summaryFile: o.summaryFile, waitJobsMinutes: waitJobs, tokenLimit, maxTimeSeconds });
       await rt.shutdown();
       exitProcess(code);
       return;
@@ -196,7 +188,7 @@ program
   .argument('[provider]', 'only this provider')
   .option('--refresh', 'ask providers again instead of using the cache')
   .action(async (provider: string | undefined, o) => {
-    const rt = createRuntime();
+    const rt = await createRuntime();
     let listed = 0;
     for (const p of rt.catalog.providers()) {
       if (provider && p.id !== provider) continue;
@@ -216,7 +208,7 @@ program
   .command('mcp')
   .description('connect the MCP servers in the config and list their tools')
   .action(async () => {
-    const rt = createRuntime();
+    const rt = await createRuntime();
     if (!rt.mcp.configured) {
       console.log(`No MCP servers configured. Add them under "mcpServers" in ${globalConfigPath()}.`);
       return;
@@ -235,8 +227,8 @@ program
   .command('sessions')
   .description('list saved sessions')
   .option('-a, --all', 'all folders')
-  .action((o) => {
-    const rt = createRuntime();
+  .action(async (o) => {
+    const rt = await createRuntime();
     const list = rt.store.list({ cwd: o.all ? undefined : process.cwd(), limit: 40 });
     if (!list.length) return console.log(o.all ? 'No saved sessions.' : 'No saved sessions in this folder. `favilla sessions -a` lists every folder.');
     for (const m of list) console.log(`${m.id}  ${new Date(m.updated).toLocaleString()}  ${m.model.padEnd(24)} ${m.title || 'untitled'}`);
@@ -250,12 +242,13 @@ program
   .option('--no-open', 'do not open a browser')
   .option('--token <token>', 'access token (default: random)')
   .action(async (o) => {
-    const rt = createRuntime(process.cwd(), { interactive: true });
+    const rt = await createRuntime(process.cwd(), { interactive: true });
+    const { startServer } = await import('@favilla/core/server/server');
     const server = await startServer({ runtime: rt, port: Number(o.port), host: o.host, webDir: webDir(), version: VERSION, token: o.token ?? process.env.FAVILLA_TOKEN });
     rt.housekeeping({ evictAfterMs: 15 * 60_000 });
     const url = `${server.url}?token=${server.token}`;
     console.log(`Favilla is running at ${url}`);
-    if (o.open) openInBrowser(url);
+    if (o.open) (await import('@favilla/core/auth/browser')).openInBrowser(url);
     const stop = async () => {
       await server.close();
       await rt.shutdown();
@@ -270,10 +263,10 @@ program
   .description('read or change settings in config.json')
   .argument('[key]', 'dotted key, e.g. model or providers.local.baseUrl; quote a new key with dots: models."gpt-6.1-sol"')
   .argument('[value]', 'new value (JSON or text)')
-  .action((key?: string, value?: string) => {
+  .action(async (key?: string, value?: string) => {
     if (!key) return console.log(globalConfigPath());
     if (value === undefined) {
-      const cfg = createRuntime().config as Record<string, unknown>;
+      const cfg = (await createRuntime()).config as Record<string, unknown>;
       const v = keyPath(cfg, key).reduce<unknown>((o, k) => (o as Record<string, unknown> | undefined)?.[k], cfg);
       return console.log(JSON.stringify(v, null, 2));
     }

@@ -1,6 +1,9 @@
 import { ATTACHED } from './messages';
 import type { Message } from './types';
 
+/** Carries an element pointed at in the preview to the composer, which sends it with the next message. */
+export const POINTED = 'favilla:pointed';
+
 /** An element the user pointed at in a preview, as the page's point-and-tell script describes it (assets/preview/point.js). */
 export interface Pointed {
   page: string;
@@ -64,8 +67,12 @@ export function pointedBlock(p: Pointed): string {
 
 /** The elements a user's message pointed at, by their labels. */
 export function pointedIn(m: Message): { label: string; selector: string }[] {
-  const text = m.parts.map((p) => (p.type === 'text' && !p.synthetic ? p.text : '')).join('\n');
-  const block = text.split(ATTACHED)[1] ?? '';
+  return pointsOf(m.parts.map((p) => (p.type === 'text' && !p.synthetic ? p.text : '')).join('\n'));
+}
+
+/** The same of a message given as one text (messages.ts wordsOf). */
+export function pointsOf(raw: string): { label: string; selector: string }[] {
+  const block = raw.split(ATTACHED)[1] ?? '';
   const unattr = (s: string) => s.replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
   return [...block.matchAll(/<element page="[^"]*" selector="([^"]*)" label="([^"]*)">/g)].map((x) => ({ selector: unattr(x[1]), label: unattr(x[2]) }));
 }

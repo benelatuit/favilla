@@ -1,5 +1,7 @@
 import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { absolutePath } from '../../lib/desktop';
+import { fullPath } from '../../lib/paths';
+import { WholePath } from './PathTarget';
 import { diffRows } from '../../lib/diff';
 import { useT } from '../../lib/i18n';
 import { diffOp } from '../../lib/format';
@@ -21,10 +23,12 @@ export function PatchBody({ file, children, all }: { file: DiffFile; children: R
 
 /**
  * The files a step changed. One file is named by the step's own line already, so only several, or a move, get a
- * name above each. `all` draws every row at once, for Find.
+ * name above each. `all` draws every row at once, for Find. `whole` names each by its whole path, for a step whose
+ * line names them short.
  */
-export function DiffView({ files, cwd, bare, all }: { files: DiffFile[]; cwd?: string; bare?: boolean; all?: boolean }) {
+export function DiffView({ files, cwd, bare, all, whole }: { files: DiffFile[]; cwd?: string; bare?: boolean; all?: boolean; whole?: boolean }) {
   const named = !bare && (files.length > 1 || !!files[0]?.movedTo);
+  const shown = (p: string) => (whole && cwd ? <WholePath path={fullPath(cwd, p)} /> : p);
   return (
     <div className="diff">
       {files.map((f) => (
@@ -32,7 +36,9 @@ export function DiffView({ files, cwd, bare, all }: { files: DiffFile[]; cwd?: s
           {(named || f.binary) && (
             <div className="diff-name" {...(cwd ? { 'data-ctx': 'file', 'data-path': absolutePath(cwd, f.movedTo ?? f.path) } : {})}>
               <span className={`diff-op is-${f.op}`}>{diffOp(f.op)}</span>
-              <span className="mono diff-path">{f.movedTo ? `${f.path} → ${f.movedTo}` : f.path}</span>
+              <span className={`mono diff-path ${whole ? 'is-whole' : ''}`}>
+                {f.movedTo ? <>{shown(f.path)} → {shown(f.movedTo)}</> : shown(f.path)}
+              </span>
               {!f.binary && <span className="step-meta num">
                 <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
               </span>}

@@ -8,14 +8,38 @@ import { remoteMode } from './remote';
  */
 export type Layout = 'simple' | 'full';
 
-const KEY = 'favilla.layout';
+/**
+ * Where this device keeps the choice. It was kept under the key the store keeps the docked columns' open state under
+ * (store.ts), and each wrote over the other: a choice made here was lost once a wide window opened or shut a docked
+ * column, and the columns' state once a choice was made. A choice found there is moved here once.
+ */
+const KEY = 'favilla.narrow-layout';
+const SHARED = 'favilla.layout';
 /** Below this the sidebar is a drawer (App.tsx), and the simple layout can take over. */
 export const NARROW = '(max-width: 859px)';
+/** Docked sidebar and panel need room; below these widths they open as drawers over the page. */
+export const WIDE_SIDEBAR = '(min-width: 860px)';
+export const WIDE_PANEL = '(min-width: 1180px)';
+
+const lists = new Map<string, MediaQueryList>();
+/** Whether a media query holds now. Its list is made once: made for each question, the query is parsed each time. */
+export function matches(query: string): boolean {
+  let list = lists.get(query);
+  if (!list) lists.set(query, (list = window.matchMedia(query)));
+  return list.matches;
+}
+
+const isLayout = (v: string | null): v is Layout => v === 'simple' || v === 'full';
 
 function stored(): Layout | null {
   try {
-    const v = localStorage.getItem(KEY);
-    return v === 'simple' || v === 'full' ? v : null;
+    const own = localStorage.getItem(KEY);
+    if (isLayout(own)) return own;
+    const shared = localStorage.getItem(SHARED);
+    if (!isLayout(shared)) return null;
+    localStorage.setItem(KEY, shared);
+    localStorage.removeItem(SHARED);
+    return shared;
   } catch {
     return null;
   }
@@ -33,7 +57,7 @@ const subscribe = (f: () => void) => {
 
 /** Until one is picked here, a phone (a paired remote, or any touch screen) gets the simple layout. */
 export function layoutChoice(): Layout {
-  return chosen ?? (remoteMode || window.matchMedia('(pointer: coarse)').matches ? 'simple' : 'full');
+  return chosen ?? (remoteMode || matches('(pointer: coarse)') ? 'simple' : 'full');
 }
 
 export function setLayout(layout: Layout): void {
@@ -62,6 +86,11 @@ export function useMedia(query: string): boolean {
   return match;
 }
 
+/** Whether the simple layout is in force now, outside React. */
+export function simpleNow(): boolean {
+  return matches(NARROW) && layoutChoice() === 'simple';
+}
+
 /** Whether the simple layout is in force: chosen for this device, on a narrow screen. */
 export function useSimple(): boolean {
   const narrow = useMedia(NARROW);
@@ -81,6 +110,6 @@ export function setComposing(on: boolean): void {
 
 /**
  * A screen without hover, read once: a message there takes a touch as focus (tabIndex -1), so its actions, shown under
- * the latest message alone, show under an earlier one once it is touched (timeline.css).
+ * the latest message alone, show under an earlier one once it is touched (styles/timeline/turns.css).
  */
 export const TOUCH = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches;

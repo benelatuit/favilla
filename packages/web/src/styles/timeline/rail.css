@@ -1,0 +1,1031 @@
+/* The process rail: one axis for every step. A step's mark sits in a 28 px slot whose centre (13.5 px) the rail runs
+   through, its verb at 36 px; a turn's fold, a run of steps, a look and a thought all draw on that one axis. */
+
+:root {
+  /* The rail's line: the middle of a step's 28 px mark slot. */
+  --rail-x: 13.5px;
+  /* Where a step's words start, and what it opens into: the slot and the 8 px after it. */
+  --step-indent: 36px;
+}
+
+/* A turn's line: how long it took and how many steps it ran, the files it changed and how its checks came out, in one
+   quiet row above its answer (under it in a sub-agent's sheet, which draws its turns open). No rule and no icons in
+   front: the answer is what stands out, and the line reads as its caption. */
+.turn-line {
+  display: flex;
+  align-items: center;
+  gap: 0 18px;
+  min-height: 30px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.turn-toggle,
+.turn-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--fast) var(--ease);
+}
+
+.turn-toggle:hover,
+.turn-files:hover {
+  color: var(--ink);
+}
+
+/* The line gives way from its words, so the figures beside it stay whole on a phone. */
+.turn-toggle {
+  gap: 8px;
+  min-width: 0;
+}
+
+.turn-toggle > :not(.turn-sum),
+.turn-line > .turn-part {
+  flex: none;
+}
+
+.turn-sum {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* On a phone the turn's words keep the first row and its figures take a second, under the words: beside them, the
+   figures had left the words a few characters. A failure named in the row gives way before the words do. */
+@media (max-width: 560px) {
+  .turn-line {
+    flex-wrap: wrap;
+  }
+
+  .turn-toggle {
+    flex: 1 1 100%;
+  }
+
+  .turn-toggle > .turn-sum {
+    flex: 0 1 auto;
+  }
+
+  .turn-toggle > .process-failed {
+    flex: 0 4 auto;
+    min-width: 5em;
+  }
+
+  .turn-toggle + .turn-part {
+    margin-left: var(--step-indent);
+  }
+}
+
+/* A turn's fold is a mark on the rail its steps open onto: the caret in their 28 px mark column, the words at 36 px
+   where theirs start, so the opened steps hang straight down from it. */
+.turn-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+}
+
+.turn-toggle:hover .turn-caret {
+  color: var(--ink-3);
+}
+
+/* A failure still standing in the turn: the caret takes the fault ink, quietly, as its note beside the words does. */
+.turn-line.has-fault .turn-caret {
+  color: var(--fault);
+  opacity: 0.75;
+}
+
+.turn-toggle:focus-visible,
+.turn-files:focus-visible {
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+.turn-caret {
+  flex: none;
+  color: var(--ink-4);
+  transition: transform var(--fast) var(--ease);
+}
+
+.turn-toggle[aria-expanded='true'] .turn-caret {
+  transform: rotate(90deg);
+}
+
+.turn-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.turn-check svg {
+  color: var(--ink-4);
+}
+
+.turn-check.is-ok svg {
+  color: var(--add);
+}
+
+.turn-check.is-bad,
+.turn-check.is-bad svg {
+  color: var(--fault);
+}
+
+.turn-ledger {
+  margin-top: 10px;
+}
+
+/* ── the process rail ─────────────────────────────────────────────────── */
+
+.process {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0;
+}
+
+.process-steps {
+  margin: 0;
+}
+
+/* One thin line through the marks of a run of steps. */
+.process:has(> :is(.step, .look-run, .thought-run) + :is(.step, .look-run, .thought-run))::before {
+  content: '';
+  position: absolute;
+  left: var(--rail-x);
+  top: 16px;
+  bottom: 16px;
+  width: 1px;
+  background: var(--rule);
+}
+
+.step {
+  position: relative;
+}
+
+.step-head {
+  display: grid;
+  grid-template-columns: 28px auto minmax(0, 1fr) auto 12px;
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 2px 3px 0;
+  text-align: left;
+  color: var(--ink-2);
+}
+
+.step-head:disabled {
+  cursor: default;
+}
+
+.step-head:focus-visible,
+.changed-open:focus-visible {
+  outline-offset: -1px;
+  border-radius: var(--r-sm);
+}
+
+.step-icon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  color: var(--ink-3);
+}
+
+/* A patch of vellum behind each mark, so the rail stops at the mark. */
+.step-icon::before {
+  content: '';
+  position: absolute;
+  inset: 2px 4px;
+  z-index: -1;
+  border-radius: var(--r-sm);
+  background: var(--paper);
+}
+
+.step-verb {
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.step-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+  color: var(--ink);
+}
+
+.step-target.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.step-target.is-thought {
+  color: var(--ink-3);
+  font-style: italic;
+}
+
+.thought-headline {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.thought-headline-in {
+  display: inline-block;
+  animation: thought-glide 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes thought-glide {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A step's file or search: the name in ink, then what is faint after it, the folder last, all one run of text that a
+   short line cuts from its end, so the folder gives way first and the name last. */
+.step-path > .find-glob,
+.step-path > .path {
+  margin-left: 1ch;
+}
+
+/* Several files: the names in ink, each its own target for the right-click menu, the lines read faint after each;
+   then the count of the rest and the folder they are in, faint. The names take the room they need before the folder
+   has any, so on a short line the folder gives way first, then the names from the end; the count stays whole. */
+.step-target.step-paths {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr);
+  align-items: baseline;
+}
+
+.path-names {
+  grid-column: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.path-more {
+  grid-column: 2;
+  margin-left: 1ch;
+  font-size: var(--fs-xs);
+}
+
+.path-dir {
+  margin-left: 2ch;
+}
+
+.copy-sep {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+}
+
+.step-paths > .path-dir {
+  grid-column: 3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.path-range,
+.path-in,
+.path-more,
+.path-dir,
+.find-glob {
+  color: var(--ink-3);
+}
+
+/* One selector to each class, not :is(), so each is checked only against elements of its class. */
+.step-head:hover:not(:disabled) .path-range,
+.step-head:hover:not(:disabled) .path-in,
+.step-head:hover:not(:disabled) .path-more,
+.step-head:hover:not(:disabled) .path-dir,
+.step-head:hover:not(:disabled) .find-glob {
+  color: var(--ink-2);
+}
+
+/* The whole path of each file, at the top of the step's output: the folders faint, the name a step stronger. */
+.step-fullpaths {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.whole-dir {
+  color: var(--ink-3);
+}
+
+.step-meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.add {
+  color: var(--add);
+}
+
+.del {
+  color: var(--del);
+}
+
+/* A failure's figures on a step's line (exit 1, 2 failed): the fault ink, quieter than a removal count. */
+.step-meta.is-fault {
+  color: var(--fault);
+}
+
+.step-caret {
+  grid-column: 5;
+  color: var(--ink-4);
+  opacity: 0;
+  transition:
+    transform var(--fast) var(--ease),
+    opacity var(--fast) var(--ease);
+}
+
+.step-head:hover:not(:disabled) .step-caret,
+.step.is-open > .step-head .step-caret {
+  opacity: 1;
+}
+
+.step.is-open > .step-head .step-caret {
+  transform: rotate(90deg);
+}
+
+.step-head:hover:not(:disabled) .step-verb,
+.step-head:hover:not(:disabled) .step-target:not(.is-thought) {
+  color: var(--ink);
+}
+
+.step-head:hover:not(:disabled) .step-icon {
+  color: var(--ink-2);
+}
+
+.step.is-running .step-icon,
+.step.is-running .step-head:hover .step-icon {
+  color: var(--accent);
+}
+
+.step.is-waiting .step-icon,
+.step.is-waiting .step-meta {
+  color: var(--warn);
+}
+
+/* A step that failed: its mark and verb in the fault ink, its target left in the line's own ink, so a failure reads
+   as one step that went wrong, not a line lit up. */
+.step.is-error .step-icon,
+.step.is-error .step-verb,
+.step.is-error > .step-head:hover:not(:disabled) .step-icon {
+  color: var(--fault);
+}
+
+.step.is-denied .step-icon,
+.step.is-denied .step-verb {
+  color: var(--warn);
+}
+
+.step.is-cancelled .step-icon,
+.step.is-cancelled .step-verb {
+  color: var(--ink-3);
+}
+
+.step.is-pending {
+  opacity: 0.72;
+}
+
+/* A run of looking steps as one line: what was looked at in a quieter ink than a change; opened, its steps under it. */
+.look-head .step-target {
+  color: var(--ink-3);
+}
+
+.look-head.is-open .step-caret {
+  opacity: 1;
+  transform: rotate(90deg);
+}
+
+/* Opened, a look's steps lie on the rail it stands on, their marks in its column and their words in its words'
+   column: no second rail and no indent (a sub-rail had pushed them 27.5 px right beside a line of their own). A
+   little room after them closes the group. */
+.look-steps {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 4px;
+}
+
+/* What a fold opens to (ui/Reveal.tsx): its room opens and closes as grid rows, 0fr to 1fr, with a short fade and the
+   caret turning in step, rather than in one frame. A user's own toggle, one fold at a time, so the layout it costs
+   is one box's for 220 ms (Reveal.tsx says the same); a fold taller than the window, or reduced motion, opens at once,
+   and a closed fold holds nothing. Open and settled, what it holds may stand out of it again (a focus ring). */
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 160ms var(--ease);
+}
+
+.reveal.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+/* No wider than its column, open and settled alike: settled, it lets what it holds stand out, and a grid item that
+   overflows visibly takes its content's width as its least, so a long output line had pushed a phone's opened turn
+   past the screen. */
+.reveal-clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.reveal.is-settled > .reveal-clip {
+  overflow: visible;
+}
+
+/* The caret turns with the room it opens: a little longer than a hover's change, on the same curve. */
+.step-caret,
+.turn-caret {
+  transition-duration: 220ms;
+}
+
+/* A run's rhythm on its folded line (StepRhythm.tsx): a tick a step, its height the sort of step, a failure left
+   standing in the fault ink, the step at work a stylus at its nib. Ink tones only, the accent for what changed files. */
+.rhythm {
+  flex: none;
+  display: inline-block;
+  vertical-align: -1px;
+  overflow: visible;
+}
+
+.rhythm .rt {
+  fill: var(--ink-4);
+}
+
+.rhythm .rt.is-change {
+  fill: var(--accent-line);
+}
+
+.rhythm .rt.is-run,
+.rhythm .rt.is-agent {
+  fill: var(--ink-3);
+}
+
+.rhythm .rt.is-media {
+  fill: var(--ink-3);
+  opacity: 0.7;
+}
+
+.rhythm .rt.is-fault {
+  fill: var(--fault);
+  opacity: 1;
+}
+
+/* The step at work, as a seismograph's stylus draws: the column in the accent let down toward the ink, capped by its
+   nib, both at full strength the whole time. On the pen's beat (motions.ts, BEAT_MS) the column is drawn up from the
+   baseline in four strokes, a quarter of its height each, and the nib rides its top; the last stroke is the column as
+   it stands still, so the loop passes through the still tick once a beat. Transform only, never opacity. Without
+   motion the column and its nib stand still, the nib telling it from the finished ticks. */
+.rhythm .rt.is-live,
+.rhythm .rt-nib {
+  fill: color-mix(in srgb, var(--accent) 76%, var(--ink-2));
+  opacity: 1;
+}
+
+.rhythm .rt.is-live {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rhythm .rt.is-live {
+    animation: rhythm-nib 1.8s steps(4, end) infinite;
+  }
+
+  .rhythm .rt-nib {
+    animation: rhythm-nib-cap 1.8s steps(4, end) infinite;
+  }
+}
+
+/* steps(4, end) over a range a quarter past full: 0.25, 0.5, 0.75, then 1, the still column. */
+@keyframes rhythm-nib {
+  from {
+    transform: scaleY(0.25);
+  }
+  to {
+    transform: scaleY(1.25);
+  }
+}
+
+/* The nib at the column's top: down three quarters of the column's height, then a half, a quarter, and home. */
+@keyframes rhythm-nib-cap {
+  from {
+    transform: translateY(calc(var(--rt-h) * 0.75));
+  }
+  to {
+    transform: translateY(calc(var(--rt-h) * -0.25));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rhythm .rt.is-live,
+  .rhythm .rt-nib {
+    animation: none;
+  }
+}
+
+/* A run's figures on its line: the rhythm, the count while it works, the lines it changed, what failed. */
+.process-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.process-meta > .process-failed,
+.process-meta > .process-denied,
+.process-meta > .process-cancelled {
+  margin-left: 0;
+}
+
+.process-lines {
+  white-space: nowrap;
+}
+
+/* On a narrow column the words come first: the rhythm gives way. */
+@media (max-width: 640px) {
+  .process-meta .rhythm,
+  .turn-toggle .rhythm {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    transition: none;
+  }
+}
+
+/* A finished turn's work, folded to its line. Opened, the steps and the notes between them hang under the line on a
+   rail of their own, spaced as the conversation is. */
+.work-fold {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A turn that has just ended: its steps, as they stood, close up into its line, which comes in where the last run's
+   line was. One arc of 360 ms (WorkFold.tsx says the same): the rows fade and lift a little while the room they took
+   closes. The room closes as a height, grid rows from 1fr to 0fr, the one layout animation in the conversation: once
+   a turn, and measured (evals/perf/shots.ts, motion). Under reduced motion the line is drawn at once. */
+.work-fold.is-gathering {
+  position: relative;
+}
+
+.work-gather {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 360ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.work-gather-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+  transition:
+    opacity 200ms var(--ease),
+    transform 360ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.work-fold.is-closing .work-gather {
+  grid-template-rows: 0fr;
+}
+
+.work-fold.is-closing .work-gather-inner {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.work-fold.is-gathering > .turn-line {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  animation: enter 200ms var(--ease) 140ms backwards;
+}
+
+/* What was already on screen does not come in again. */
+.work-gather .process-swap,
+.work-gather .step-target.mono {
+  animation: none;
+}
+
+/* Opened, the turn's steps lie on the one rail they had while they ran: their marks in the same column, each run's
+   thin line through them where it was, and no rail or indent of the fold's own beside it (a second line had stood
+   there, parallel to each run's, as if the steps were boxed in once more). The notes said between the runs read in
+   the column of the steps' words. */
+.work-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 8px;
+}
+
+/* One rail through the whole opened turn: from under the fold's caret, down every run and the notes between them, to
+   the middle of the last line. The runs draw no line of their own in here, so there is only ever one. Each mark
+   keeps a patch of paper behind it, so the rail stops at the mark. */
+.work-body::before {
+  content: '';
+  position: absolute;
+  left: var(--rail-x);
+  top: -4px;
+  bottom: 14px;
+  width: 1px;
+  background: var(--rule);
+  pointer-events: none;
+}
+
+/* The same selector as a run's line, under the opened turn, so it outweighs that one. */
+.work-body .process:has(> :is(.step, .look-run, .thought-run) + :is(.step, .look-run, .thought-run))::before {
+  content: none;
+}
+
+/* The notes between the runs read in the column of the steps' words, each a small open mark on the rail at its first
+   line, so the turn reads as one account: what was looked at, what was made of it, what was changed. */
+.work-body > .answer {
+  padding-left: var(--step-indent);
+}
+
+.work-body > .answer::before {
+  content: '';
+  position: absolute;
+  top: calc(0.875em - 2.5px);
+  left: calc(var(--rail-x) - 2.5px);
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+  background: var(--paper);
+}
+
+/* What else an opened turn holds (a message sent while it worked, its facts at the end) keeps off the rail too. */
+.work-body > :not(.process, .answer) {
+  margin-left: var(--step-indent);
+}
+
+/* A run of steps always marks genuine failures, in the fault ink after a small mark, so a folded batch never hides an
+   error and never shouts one either. */
+.process-failed {
+  display: inline-block;
+  max-width: 16em;
+  margin-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  /* The removal ink where a page has no fault scale (a sheet drawn without base.css). */
+  color: var(--fault, var(--del));
+}
+
+.process-failed::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 6px 1px 0;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+
+.process-denied {
+  margin-left: 8px;
+  color: var(--warn);
+}
+
+.process-cancelled {
+  margin-left: 8px;
+  color: var(--ink-3);
+}
+
+/* On a phone the line's own words come first: the step that failed is a few characters, the rest a tap away. */
+@media (max-width: 640px) {
+  .process-failed {
+    max-width: 7.5em;
+  }
+}
+
+/* A run of steps folded to one line: while it works, the step at work slides in as each one starts; done, what
+   the steps did. Opened, its steps hang under it on the same rail. */
+.process-swap {
+  display: inline-flex;
+  align-items: center;
+  animation: process-swap var(--slow) var(--ease);
+}
+
+.process-now {
+  grid-column: 2 / 4;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.process-summary {
+  grid-column: 2 / 4;
+  color: var(--ink-2);
+}
+
+@keyframes process-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .process-swap,
+  .thought-headline-in,
+  .thought-stream,
+  .step-body,
+  .work-body,
+  .turn-facts,
+  .process-tail,
+  .jump {
+    animation: none;
+  }
+
+  .step-caret,
+  .turn-caret,
+  .thought-stream {
+    transition: none;
+  }
+}
+
+.step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 2px 0 10px var(--step-indent);
+}
+
+.step-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 4px var(--step-indent);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* The card of long work: its stages with their counts while it runs, what came of it in figures, the files it wrote. */
+.stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 6px var(--step-indent);
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.stages li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.stages li + li::before {
+  content: '';
+  width: 14px;
+  height: 1px;
+  margin-right: 4px;
+  background: var(--rule-strong);
+}
+
+.stages li.is-done {
+  color: var(--ink-3);
+}
+
+.stages li.is-on {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* The stage under way: the pen draws the line that leads to it, in place of the line between the others. */
+.stages li.is-on::before {
+  display: none;
+}
+
+.stages li.is-on > .pen {
+  margin-right: 4px;
+}
+
+/* Where work that no longer goes on had got to. */
+.stages li.is-halted {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.stages-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0 0 6px var(--step-indent);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.stages-line .is-good {
+  color: var(--add);
+}
+
+.step-tail {
+  margin: 0 0 6px var(--step-indent);
+  max-height: 4.6em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--fs-xs) / 1.5 var(--font-mono);
+  color: var(--ink-3);
+}
+
+/*
+ * The last lines of a run that failed, under its folded line: the edge a failure has, and text to be read. Lines
+ * too long for the room are cut at the top, a whole row at a time, so the last line always shows.
+ */
+.step-tail.is-failure {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 7.5em;
+  padding-left: 10px;
+  border-left: 2px solid var(--fault-line);
+  color: var(--ink-2);
+}
+
+/* The first words of a failure under its folded line: a diagnosis in the mono face, on a thin rule in the fault's
+   line colour, the words a step toward the ink. */
+.step-error {
+  margin: 0 0 6px var(--step-indent);
+  padding: 1px 0 1px 10px;
+  border-left: 2px solid var(--fault-line);
+  font: var(--fs-xs) / 1.55 var(--font-mono);
+  color: var(--fault-ink);
+  overflow-wrap: anywhere;
+}
+
+.step-note {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.step > .step-note {
+  margin: 0 0 6px var(--step-indent);
+}
+
+.step-note.is-denied {
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.thought-text {
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--rule);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: 1.6;
+}
+
+/* The last two lines of the command at work, under its run's folded line: one row each, cut at the edge, quiet
+   as a thought's stream beside it, gone when the command ends. */
+.process-tail {
+  margin: 0 0 6px var(--step-indent);
+  padding-left: 10px;
+  border-left: 2px solid var(--rule);
+  font: var(--fs-xs) / 1.55 var(--font-mono);
+  color: var(--ink-3);
+  cursor: pointer;
+  animation: thought-glide 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.process-tail-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* Smooth-scrolling 3-line live CoT preview under a collapsed running thought or folded thinking process line. */
+.thought-stream {
+  margin: 2px 0 8px var(--step-indent);
+  padding: 2px 0 0 12px;
+  max-height: 4.95em;
+  overflow: hidden;
+  border-left: 2px solid var(--rule);
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  cursor: pointer;
+  animation: thought-glide 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.thought-stream:hover {
+  border-left-color: var(--rule-strong);
+  color: var(--ink-2);
+}
+
+.thought-stream:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+.thought-stream.is-overflow {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 100%);
+}
+
+.thought-stream-inner {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+}
+
+/* The pictures a step looked at, small on its line; a press opens the viewer. */
+.step-thumbs {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+.step-thumbs img {
+  height: 22px;
+  width: auto;
+  max-width: 44px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid var(--rule-strong);
+  cursor: zoom-in;
+  transition: transform var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.step-thumbs img:hover {
+  transform: scale(1.1);
+  border-color: var(--accent-line);
+}
+
+.step-thumbs .num {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.step-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.step-end .step-thumbs {
+  margin-left: 0;
+}

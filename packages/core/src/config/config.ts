@@ -13,6 +13,7 @@ import { appPath } from '../util/paths';
 export type ApiKind = 'anthropic' | 'openai-responses' | 'openai-chat' | 'gemini';
 export type DiscoverKind = 'anthropic' | 'openai' | 'gemini' | 'llamacpp' | 'ollama' | false;
 export type ToolProfileName = 'claude' | 'codex' | 'favilla';
+export type SubagentPolicy = 'explicit' | 'auto' | 'off';
 
 export interface Quirks {
   /** Where a compatible API puts reasoning text in responses. */
@@ -77,6 +78,8 @@ export interface ProviderSettings {
   proxy?: string | false;
   auth?: 'key' | 'none';
   discover?: DiscoverKind;
+  /** Case-sensitive model ID patterns. A model's explicit hidden setting takes precedence. */
+  hideModels?: string[];
   models?: Record<string, ModelSettings>;
   quirks?: Quirks;
   local?: boolean;
@@ -96,6 +99,8 @@ export interface FavillaConfig {
   effort?: Effort;
   /** Cheaper model for titles and web-page extraction. */
   smallModel?: string;
+  /** When the main agent may spawn sub-agents: only when explicitly asked in the message (`explicit`, default), guarded automatic (`auto`), or never (`off`). */
+  subagents?: SubagentPolicy;
   subagentModel?: string;
   /**
    * Shadow tests: for a fix in a Go project, a model of another family writes tests of the request from the request
@@ -112,10 +117,12 @@ export interface FavillaConfig {
   instructions?: string[] | string;
   language?: 'auto' | Language;
   theme?: string;
-  /** How Favilla writes its answers: a file in assets/prompts/voices (favilla unless set). */
+  /** Speaking voice preset or custom voice name (`conversational`, `favilla`, `none`, or a saved voice in `voices/`). */
   voice?: string;
-  /** How answers are laid out: labelled parts, lists and tables where they help (structured, the default), or short paragraphs only (plain). */
-  answerFormat?: 'structured' | 'plain';
+  /** How answers are laid out: airy exploratory paragraphs (`natural`, default), structured sections/tables (`structured`), or short paragraphs only (`plain`). */
+  answerFormat?: 'natural' | 'structured' | 'plain';
+  /** How built-in speaking voice behaves when an AI persona is active: yield to the character (`yield`, default), keep layout/voice blended (`blend`), or omit style rules completely (`off`). */
+  voiceWithPersona?: 'yield' | 'blend' | 'off';
   maxSteps?: number;
   bashTimeoutMs?: number;
   autoCompact?: boolean;
@@ -127,10 +134,11 @@ export interface FavillaConfig {
   /** Web search for the model: the provider's own where it has one, a built-in search elsewhere. */
   webSearch?: boolean | 'provider' | 'builtin';
   /**
-   * Favilla's own search: which engines to ask (duckduckgo and bing need nothing; brave needs braveKey, searxng
-   * a SearXNG address), sites never shown (added to the built-in list of copy sites) and sites ranked first.
+   * Favilla's own search: which engines to ask (duckduckgo and bing need nothing; brave, tavily, exa and
+   * serper use their API keys, searxng a SearXNG address), sites never shown (added to the built-in list of
+   * copy sites) and sites ranked first.
    */
-  search?: { engines?: string[]; braveKey?: string; searxng?: string; blocked?: string[]; preferred?: string[] };
+  search?: { engines?: string[]; braveKey?: string; tavilyKey?: string; exaKey?: string; serperKey?: string; searxng?: string; blocked?: string[]; preferred?: string[] };
   /**
    * Read models.dev (refreshed every few days) for the thinking levels and context windows of models whose
    * provider does not report them. Off: the built-in family guesses only.
@@ -151,7 +159,7 @@ export interface FavillaConfig {
   confine?: boolean;
   /** Stop a command Favilla runs when the computer runs short of memory while it runs (default on). Global only: a cloned repository cannot turn it off. */
   memoryGuard?: boolean;
-  /** Let the model see and use this computer's desktop (screenshots, mouse, keyboard). Off unless the user turns it on. */
+  /** Computer control: let the model see and use this computer's desktop (screenshots, mouse, keyboard). Off unless the user turns it on. */
   computer?: boolean;
   /** MCP servers whose tools the model gets: a command (stdio) or a url (streamable HTTP or SSE). */
   mcpServers?: Record<string, McpServerConfig>;
@@ -163,9 +171,8 @@ export interface FavillaConfig {
    */
   desktop?: { hardwareAcceleration?: boolean };
   /**
-   * Sessions and their pictures, outputs and snapshots are sealed at rest under this account's key (`encrypt`, on
-   * unless false). `otherHomes`: other Favilla folders (a FAVILLA_HOME a headless run or an eval uses) whose sessions are listed here
-   * and open only to be read. Only their sessions, blobs and the keys that open them are read; nothing is written.
+   * Set `encrypt` to true to seal new session data under this account's key. The default is false.
+   * `otherHomes` lists other Favilla folders whose sessions, blobs and keys may be opened read-only.
    */
   storage?: { encrypt?: boolean; otherHomes?: string[] };
   /**
@@ -179,15 +186,19 @@ export interface FavillaConfig {
   updates?: { check?: boolean };
 }
 
-export const DEFAULTS: Required<Pick<FavillaConfig, 'effort' | 'maxSteps' | 'bashTimeoutMs' | 'autoCompact' | 'checkpoints' | 'instructions' | 'tools'>> & {
+export const DEFAULTS: Required<Pick<FavillaConfig, 'effort' | 'maxSteps' | 'bashTimeoutMs' | 'autoCompact' | 'checkpoints' | 'instructions' | 'tools' | 'subagents'>> & {
+  storage: { encrypt: boolean };
   context: Required<NonNullable<FavillaConfig['context']>>;
 } = {
+  storage: { encrypt: false },
   effort: 'high',
   maxSteps: 400,
   bashTimeoutMs: 120_000,
   autoCompact: true,
   checkpoints: true,
-  // Favilla's own surface: on gpt-6-luna it solved as much as the shell-and-patch one with fewer tokens and steps.
+  // Models over-delegate and re-read ~46% of sub-agent files when allowed unasked; keep sub-agents explicit-only unless switched to auto.
+  subagents: 'explicit',
+  // Favilla's own surface: on gpt-6-luna it solved as much as the Codex-style one with fewer tokens and steps (docs/eval.md).
   tools: 'favilla',
   instructions: ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md'],
   // 256k sweet spot on 1M-window models: matches 400k task delivery while saving ~15% billed tokens and ~18% wall time,
@@ -266,12 +277,12 @@ export function loadGlobalConfigRaw(): FavillaConfig {
 }
 
 /**
- * What a project's .favilla/config.json may set: the models and efforts it wants and how the agent works in it.
+ * What a project's .favilla/config.json may set: its effort and local workflow preferences.
  * A repository someone else wrote cannot send this user's keys or conversation elsewhere (providers, proxy,
  * search), run programs (mcpServers, shell, browserPath), reach the desktop or the browser's logins, or turn
  * approvals off (guard); those stay in the user's own ~/.favilla/config.json.
  */
-const PROJECT_KEYS = new Set(['model', 'effort', 'smallModel', 'subagentModel', 'shadowTests', 'context', 'instructions', 'language', 'theme', 'voice', 'answerFormat', 'maxSteps', 'bashTimeoutMs', 'autoCompact', 'checkpoints', 'skills', 'webSearch', 'tools', 'languageServers', 'beforeTests', 'systemAppend']);
+const PROJECT_KEYS = new Set(['effort', 'context', 'language', 'theme', 'maxSteps', 'bashTimeoutMs', 'autoCompact', 'checkpoints', 'webSearch', 'languageServers', 'beforeTests']);
 
 function projectPart(p: FavillaConfig): FavillaConfig {
   return Object.fromEntries(Object.entries(p).filter(([k]) => PROJECT_KEYS.has(k))) as FavillaConfig;
@@ -305,14 +316,16 @@ export function loadConfig(cwd?: string, options?: ConfigRead): FavillaConfig {
   const cfg = project ? deepMerge(global.config, projectPart(project.config)) : { ...global.config };
   const envModel = process.env.FAVILLA_MODEL;
   const envSubagent = process.env.FAVILLA_SUBAGENT_MODEL;
+  const envSubagents = process.env.FAVILLA_SUBAGENTS;
   const envSmall = process.env.FAVILLA_SMALL_MODEL;
   const envProxy = process.env.FAVILLA_PROXY;
   if (options) {
     options.global = global.raw;
-    options.modelSource = envModel ? undefined : project?.config.model ? project.source : global.source;
+    options.modelSource = envModel ? undefined : global.source;
   }
   if (envModel) cfg.model = envModel;
   if (envSubagent) cfg.subagentModel = envSubagent === '0' ? undefined : envSubagent;
+  if (envSubagents === 'explicit' || envSubagents === 'auto' || envSubagents === 'off') cfg.subagents = envSubagents;
   if (envSmall) cfg.smallModel = envSmall === '0' ? undefined : envSmall;
   if (envProxy) cfg.proxy = envProxy;
   if (process.env.FAVILLA_CONFINE === '1') cfg.confine = true;

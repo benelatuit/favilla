@@ -2,18 +2,19 @@ import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import { Socket, type AddressInfo } from 'node:net';
+import { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { settingText, settingsWords, type SettingsNotice } from '../src/i18n';
 import { DEFAULT_THEME } from '../src/config/theme';
+import { listenForBrowser } from '../src/net/browser-port';
 
 /*
  * Startup reads, in order of use:
  * - User and project config.json: providers, themes, MCP, tools, shell, guard and extensions' settings.
- * - auth.json and provider dotenv files, then cache/models-*.json,
+ * - auth.json, optional Codex auth.json and provider dotenv files, then cache/models-*.json,
  *   models-dev.json, efforts-learned.json and windows-learned.json.
  * - sessions/index.json and the selected session's JSONL or archive, locks, keys/ and running-jobs/.
  * - Global and project AGENTS.md and alternate rule files, their includes, memory.md, and SKILL.md
@@ -28,6 +29,7 @@ const credential = 'invented-credential-never-echo';
 const expectedAnswer = 'Startup fixture answered.';
 vi.stubEnv('HOME', root);
 vi.stubEnv('USERPROFILE', root);
+vi.stubEnv('CODEX_HOME', path.join(root, 'codex'));
 vi.stubEnv('FAVILLA_HOME', undefined);
 vi.stubEnv('FAVILLA_HOME', root);
 vi.stubEnv('FAVILLA_SEAL', undefined);
@@ -73,18 +75,21 @@ let endpoint = '';
 let fixtureNumber = 0;
 const children = new Set<ChildProcess>();
 const connect = Socket.prototype.connect;
-const loopback = (host: unknown) => typeof host !== 'string' || /^(?:127\.0\.0\.1|localhost|::1|\[::1\])$/i.test(host);
+// A test server can be assigned the same port as a default model server.
+const fixturePorts = new Set<number>();
+const fixtureSocket = (host: unknown, port: number, ports: ReadonlySet<number>) => host === '127.0.0.1' && ports.has(port);
 
 beforeAll(async () => {
   vi.spyOn(Socket.prototype, 'connect').mockImplementation(function (this: Socket, ...args: unknown[]) {
     const first = Array.isArray(args[0]) ? args[0][0] : args[0];
     const address = first as { host?: string; port?: number } | undefined;
     const host = typeof first === 'number' ? args[1] : address?.host;
-    if (!loopback(host) || [8080, 11434].includes(Number(typeof first === 'number' ? first : address?.port))) throw new Error('Non-fixture connection refused');
+    if (!fixtureSocket(host, Number(typeof first === 'number' ? first : address?.port), fixturePorts)) throw new Error('Non-fixture connection refused');
     return Reflect.apply(connect, this, args);
   } as typeof connect);
-  await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', resolve));
-  endpoint = `http://127.0.0.1:${(fake.address() as AddressInfo).port}/v1`;
+  const port = await listenForBrowser(fake);
+  fixturePorts.add(port);
+  endpoint = `http://127.0.0.1:${port}/v1`;
 });
 
 afterAll(async () => {
@@ -92,6 +97,7 @@ afterAll(async () => {
     child.once('close', () => resolve());
     child.kill();
   })));
+  fixturePorts.clear();
   await new Promise<void>((resolve) => {
     fake.close(() => resolve());
     fake.closeAllConnections();
@@ -125,6 +131,17 @@ function fixture() {
 }
 type Fixture = ReturnType<typeof fixture>;
 
+it.each([8080, 11434])('allows model port %i only for an active fixture on its own host', port => {
+  const listening = new Set<number>();
+  expect(fixtureSocket('127.0.0.1', port, listening)).toBe(false);
+  listening.add(port);
+  expect(fixtureSocket('127.0.0.1', port, listening)).toBe(true);
+  expect(fixtureSocket('127.0.0.2', port, listening)).toBe(false);
+  expect(fixtureSocket('127.0.0.1', port + 1, listening)).toBe(false);
+  listening.delete(port);
+  expect(fixtureSocket('127.0.0.1', port, listening)).toBe(false);
+});
+
 const checks = ['starts', 'diagnoses', 'preserves', 'agrees', 'private'] as const;
 type Check = typeof checks[number];
 type Outcome = Record<Check, boolean>;
@@ -149,6 +166,7 @@ const encode = (text: string, encoding: 'utf8' | 'bom' | 'le' | 'be') =>
 
 async function web(rt: Runtime, run: (request: (route: string, method?: string, body?: unknown) => Promise<{ ok: boolean; status: number; text: string; value: any }>) => Promise<void>) {
   const server = await startServer({ runtime: rt, host: '127.0.0.1', token: 'fixture' });
+  fixturePorts.add(server.port);
   try {
     await run(async (route, method = 'GET', body) => {
       const res = await fetch(new URL(`api/${route}`, server.url), {
@@ -158,7 +176,7 @@ async function web(rt: Runtime, run: (request: (route: string, method?: string, 
       const text = await res.text();
       return { ok: res.ok, status: res.status, text, value: JSON.parse(text) };
     });
-  } finally { await server.close(); }
+  } finally { fixturePorts.delete(server.port); await server.close(); }
 }
 
 type Startup = {
@@ -617,8 +635,8 @@ const socketFence = `
     const host = typeof first === 'number' ? args[1] : first?.host;
     const port = Number(typeof first === 'number' ? first : first?.port);
     if (host && !/^(127\\.0\\.0\\.1|localhost|::1|\\[::1\\])$/i.test(host)) throw new Error('Non-loopback fixture connection refused');
-    if (port === 8080 || port === 11434) {
-      const local = Number(process.env.FAVILLA_FIXTURE_PORT);
+    const local = Number(process.env.FAVILLA_FIXTURE_PORT);
+    if (port !== local) {
       if (!local || port !== 8080) throw new Error('Non-fixture model port refused');
       if (Array.isArray(args[0])) args[0][0] = { ...first, port: local };
       else args[0] = typeof first === 'number' ? local : { ...first, port: local };
@@ -636,7 +654,7 @@ function childIn(f: Fixture, file: string, args: string[], preload = '') {
   const data = `data:text/javascript;base64,${Buffer.from(socketFence + preload).toString('base64')}`;
   const child = fork(file, args, {
     cwd: f.project, silent: true, windowsHide: true, execArgv: ['--import', import.meta.resolve('tsx'), '--import', data],
-    env: { ...process.env, FAVILLA_HOME: f.home, FAVILLA_PORT: '0', FAVILLA_TOKEN: 'fixture', FAVILLA_FIXTURE_PORT: new URL(endpoint).port, TERM: 'xterm', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', CI: undefined },
+    env: { ...process.env, FAVILLA_HOME: f.home, CODEX_HOME: path.join(f.dir, 'codex'), FAVILLA_PORT: '0', FAVILLA_TOKEN: 'fixture', FAVILLA_FIXTURE_PORT: new URL(endpoint).port, TERM: 'xterm', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', CI: undefined },
   });
   children.add(child);
   let output = '';
@@ -676,16 +694,20 @@ async function surface(f: Fixture, mode: 'print' | 'models' | 'tui' | 'web' | 'd
     : mode === 'web' ? ['web', '--no-open', '--token', 'fixture'] : ['models', broken ? 'local' : 'relay'];
   const { child, closed } = childIn(f, mode === 'desktop' ? desktop : cli, args, mode in surfaceSetup ? surfaceSetup[mode as keyof typeof surfaceSetup] : '');
   let ping: Promise<boolean> | undefined;
+  let pingError = '';
   let windowNotices: SettingsNotice[] = [];
   const serve = (url: string, stop: string | object) => {
-    ping ??= fetch(new URL('/api/info', url), { headers: { authorization: 'Bearer fixture' }, signal: AbortSignal.timeout(4000) })
+    if (ping) return;
+    const port = Number(new URL(url).port);
+    fixturePorts.add(port);
+    ping = fetch(new URL('/api/info', url), { headers: { authorization: 'Bearer fixture' }, signal: AbortSignal.timeout(4000) })
       .then(async (r) => {
         if (!r.ok) return false;
         const info = await r.json() as { config: { model?: string }; settingsNotices: SettingsNotice[] };
         windowNotices = info.settingsNotices;
         return info.config.model === (broken ? undefined : 'relay/fixture');
-      }, () => false)
-      .finally(() => { if (child.connected) child.send(stop); });
+      }, (error) => { pingError = message(error.cause ?? error); return false; })
+      .finally(() => { fixturePorts.delete(port); if (child.connected) child.send(stop); });
   };
   if (mode === 'desktop') child.on('message', (m: { type?: string; url?: string }) => { if (m.type === 'ready' && m.url) serve(m.url, { type: 'shutdown' }); });
   if (mode === 'web') child.stdout?.on('data', (chunk) => {
@@ -711,7 +733,7 @@ async function surface(f: Fixture, mode: 'print' | 'models' | 'tui' | 'web' | 'd
   }
   if (mode !== 'tui') child.stdin?.end();
   const r = await closed;
-  const text = r.output + (mode === 'desktop' ? readLog(f) : '');
+  const text = r.output + pingError + (mode === 'desktop' ? readLog(f) : '');
   const observed = mode === 'print' ? r.output.includes(expectedAnswer) : mode === 'tui' ? r.output.includes('/help')
     : mode === 'models' ? r.output.includes(broken ? 'local/fixture' : 'relay/fixture') : !!(await ping);
   return { starts: r.code === 0 && observed, text, windowNotices };
@@ -935,23 +957,23 @@ it.skipIf(process.platform !== 'win32')('Windows denies access to a settings fil
 const layouts: { name: string; before: string; edits: [string[], unknown][]; after: string }[] = [
   {
     name: 'two-space siblings and a nested provider',
-    before: '{\n  "providers": {\n    "alpha": { "baseUrl": "http://a" }\n  },\n  "untouched": [ 1, 2 ]\n}\n',
-    edits: [[['providers', 'beta'], { baseUrl: 'http://b', models: { fixture: { contextWindow: 48000 } } }], [['theme'], 'kiln']],
-    after: '{\n  "providers": {\n    "alpha": { "baseUrl": "http://a" },\n    "beta": {\n      "baseUrl": "http://b",\n      "models": {\n        "fixture": {\n          "contextWindow": 48000\n        }\n      }\n    }\n  },\n  "untouched": [ 1, 2 ],\n  "theme": "kiln"\n}\n',
+    before: '{\n  "providers": {\n    "acme": { "baseUrl": "http://a" }\n  },\n  "untouched": [ 1, 2 ]\n}\n',
+    edits: [[['providers', 'proxy'], { baseUrl: 'http://b', models: { fixture: { contextWindow: 48000 } } }], [['theme'], 'kiln']],
+    after: '{\n  "providers": {\n    "acme": { "baseUrl": "http://a" },\n    "proxy": {\n      "baseUrl": "http://b",\n      "models": {\n        "fixture": {\n          "contextWindow": 48000\n        }\n      }\n    }\n  },\n  "untouched": [ 1, 2 ],\n  "theme": "kiln"\n}\n',
   },
   {
     name: 'tab indentation with CRLF and a trailing comma',
-    before: '{\r\n\t"providers": {\r\n\t\t"alpha": { "baseUrl": "http://a" },\r\n\t},\r\n}\r\n',
-    edits: [[['providers', 'beta'], { baseUrl: 'http://b' }]],
-    after: '{\r\n\t"providers": {\r\n\t\t"alpha": { "baseUrl": "http://a" },\r\n\t\t"beta": {\r\n\t\t\t"baseUrl": "http://b"\r\n\t\t},\r\n\t},\r\n}\r\n',
+    before: '{\r\n\t"providers": {\r\n\t\t"acme": { "baseUrl": "http://a" },\r\n\t},\r\n}\r\n',
+    edits: [[['providers', 'proxy'], { baseUrl: 'http://b' }]],
+    after: '{\r\n\t"providers": {\r\n\t\t"acme": { "baseUrl": "http://a" },\r\n\t\t"proxy": {\r\n\t\t\t"baseUrl": "http://b"\r\n\t\t},\r\n\t},\r\n}\r\n',
   },
   { name: 'empty one-line document', before: '{}', edits: [[['theme'], 'kiln']], after: '{\n  "theme": "kiln"\n}' },
   { name: 'nonempty one-line document', before: '{ "a": 1 }', edits: [[['theme'], 'kiln']], after: '{ "a": 1,\n  "theme": "kiln"\n}' },
   {
     name: 'empty nested parent keeps the file indent unit',
     before: '{\n    "providers": {},\n    "other": 1\n}\n',
-    edits: [[['providers', 'beta'], { baseUrl: 'http://b' }]],
-    after: '{\n    "providers": {\n        "beta": {\n            "baseUrl": "http://b"\n        }\n    },\n    "other": 1\n}\n',
+    edits: [[['providers', 'proxy'], { baseUrl: 'http://b' }]],
+    after: '{\n    "providers": {\n        "proxy": {\n            "baseUrl": "http://b"\n        }\n    },\n    "other": 1\n}\n',
   },
   {
     name: 'comment after the last key',
@@ -1046,7 +1068,7 @@ it('a torn auth reload keeps the previous credentials and refuses a save without
   const f = fixture();
   f.put('home/auth.json', JSON.stringify({ keys: { relay: credential, kept: 'still saved' } }));
   const rt = createRuntime(f.project);
-  const torn = f.put('home/auth.json', '{\n  "keys": {"relay": "' + credential + '"},\n  "mail":');
+  const torn = f.put('home/auth.json', '{\n  "keys": {"relay": "' + credential + '"},\n  "chatgpt":');
   const before = digest(torn);
   try {
     const notices: SettingsNotice[] = [];
@@ -1113,7 +1135,7 @@ it('settings answers project provider, account and MCP secrets out of their view
   const server = { host: 'fixture.example', port: 993, secure: true, token: credential };
   const account = { address: 'fixture@example.test', imap: server, smtp: server, password: credential };
   f.put('home/config.json', JSON.stringify({
-    ...f.config, providers: { ...f.config.providers, relay: { ...f.config.providers.relay, baseUrl: url, auth: 'key', apiKey: credential, headers: { Authorization: 'Bearer ' + credential } } },
+    ...f.config, providers: { ...f.config.providers, relay: { ...f.config.providers.relay, baseUrl: url, auth: 'key', apiKey: credential, headers: { Authorization: 'Bearer ' + credential } }, chatgpt: { enabled: false } },
     mcpServers: { remote: { url, headers: { Authorization: 'Bearer ' + credential }, enabled: false }, stdio: { command: 'fixture', env: { TOKEN: credential }, enabled: false } },
     mail: { accounts: [account] },
   }));

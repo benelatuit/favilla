@@ -1,16 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { setUi, useStore, type SettingsPage } from '../lib/store';
+import { getState, setUi, useStore, type SettingsPage } from '../lib/store';
 import { useT } from '../lib/i18n';
 import { paintTitleBar } from '../lib/titlebar';
 import { CaretLeft, CaretRight, MagnifyingGlass, X } from './icons';
 import { NavContext, type SettingsNav } from './settings/Rows';
+// The settings' own styles come with their code: the first screen does without them.
+import '../styles/settings.css';
 import { FINDABLE, PAGES, pageOf, type Findable } from './settings/pages';
 import { GeneralSettings } from './settings/GeneralSettings';
 import { AppearanceSettings } from './settings/AppearanceSettings';
 import { ProviderSettings } from './settings/ProviderSettings';
 import { ModelSettings } from './settings/ModelSettings';
 import { RulesSettings } from './settings/RulesSettings';
+import { StyleSettings } from './settings/StyleSettings';
 import { PersonaSettings } from './settings/PersonaSettings';
 import { PresetSettings } from './settings/PresetSettings';
 import { ToolSettings } from './settings/ToolSettings';
@@ -19,6 +22,7 @@ import { MailSettings } from './settings/MailSettings';
 import { RemoteSettings } from './settings/RemoteSettings';
 import { StorageSettings } from './settings/StorageSettings';
 import { UsageSettings } from './settings/UsageSettings';
+import { useReturnFocus } from '../lib/focus';
 
 const CONTENT: Record<SettingsPage, ComponentType> = {
   general: GeneralSettings,
@@ -26,6 +30,7 @@ const CONTENT: Record<SettingsPage, ComponentType> = {
   providers: ProviderSettings,
   models: ModelSettings,
   rules: RulesSettings,
+  style: StyleSettings,
   personas: PersonaSettings,
   presets: PresetSettings,
   tools: ToolSettings,
@@ -48,6 +53,7 @@ const NARROW = '(max-width: 720px)';
  */
 export function Settings() {
   const t = useT();
+  useReturnFocus();
   const info = useStore((s) => s.info);
   const asked = useStore((s) => s.ui.settings);
   const providers = useStore((s) => s.providers);
@@ -58,6 +64,9 @@ export function Settings() {
   const [opened, setOpened] = useState<SettingsPage[]>(() => [page]);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  // A result is lit only while the search has the keys: once Enter takes them to the setting, its control is the one
+  // focus and the list beside it goes dark.
+  const [searching, setSearching] = useState(false);
   const [found, setFound] = useState<{ id: string; focus: boolean } | null>(null);
   // Settings is loaded when first opened (61ddfd8), so the repaint App asks for a frame after it opens can come
   // before its veil is in the page, and the window buttons stayed lit over a dimmed window. It asks once it is there.
@@ -81,8 +90,8 @@ export function Settings() {
   // A link elsewhere (the model list, the welcome page) names a page: go there, and let the next link do the same.
   useEffect(() => {
     if (typeof asked !== 'string') return;
-    go(asked);
-    setUi({ settings: true });
+    go(asked, getState().ui.settingsAt ?? undefined);
+    setUi({ settings: true, settingsAt: null });
   }, [asked]);
 
   useEffect(() => {
@@ -180,7 +189,6 @@ export function Settings() {
             <input
               ref={search}
               type="text"
-              role="searchbox"
               enterKeyHint="search"
               value={query}
               placeholder={t('Search settings')}
@@ -191,6 +199,12 @@ export function Settings() {
                 setActive(0);
               }}
               onKeyDown={onSearchKey}
+              onFocus={() => setSearching(true)}
+              onBlur={() => setSearching(false)}
+              role="combobox"
+              aria-expanded={!!query}
+              aria-controls={query ? 'set-results' : undefined}
+              aria-activedescendant={query && searching && results[active] ? `set-result-${active}` : undefined}
             />
             {query && (
               <button type="button" className="icon-btn is-small" aria-label={t('Clear')} onClick={() => (setQuery(''), search.current?.focus())}>
@@ -199,15 +213,16 @@ export function Settings() {
             )}
           </label>
           {query ? (
-            <div className="set-results" role="listbox" aria-label={t('Search settings')}>
+            <div className="set-results" id="set-results" role="listbox" aria-label={t('Search settings')}>
               {results.length === 0 && <p className="set-results-empty">{t('No setting matches.')}</p>}
               {results.map((r, i) => (
                 <button
                   key={r.id}
+                  id={`set-result-${i}`}
                   type="button"
                   role="option"
                   aria-selected={i === active}
-                  className={i === active ? 'is-active' : ''}
+                  className={i === active && searching ? 'is-active' : ''}
                   onPointerMove={() => i !== active && setActive(i)}
                   onClick={() => go(r.page, r.id)}
                 >

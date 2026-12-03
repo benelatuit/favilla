@@ -14,7 +14,31 @@ const other = path.join(home, 'other');
 fs.mkdirSync(project, { recursive: true });
 fs.mkdirSync(other, { recursive: true });
 
-const { activePersona, deletePersona, folderChoice, globalChoice, importPersona, listPersonas, parseCharacterCard, personaAvatar, personaText, readPersona, setFolderChoice, setGlobalChoice, writePersona } = await import('../src/prompt/persona');
+const {
+  activePersona,
+  activeUserPersona,
+  deletePersona,
+  duplicatePersona,
+  exportPersonaCard,
+  folderChoice,
+  folderUserChoice,
+  globalChoice,
+  globalUserChoice,
+  importPersona,
+  listPersonas,
+  parseCharacterCard,
+  personaAvatar,
+  personaRole,
+  personaText,
+  personasView,
+  readPersona,
+  setFolderChoice,
+  setFolderUserChoice,
+  setGlobalChoice,
+  setGlobalUserChoice,
+  userPersonaText,
+  writePersona,
+} = await import('../src/prompt/persona');
 const { createRuntime } = await import('../src/runtime');
 
 const v2 = {
@@ -123,6 +147,67 @@ describe('the library', () => {
     const text = personaText({ name: 'Ada', description: 'A careful reviewer.', personality: 'Blunt.', created: 0 });
     expect(text).toBe('Name: Ada\n\nWho Ada is:\nA careful reviewer.\n\nTemper and way of talking:\nBlunt.');
   });
+
+  it('keeps AI and user personas distinct, supports duplicate and export round-trip, and resolves {{user}} dynamically', () => {
+    const ai = writePersona(null, {
+      name: 'Alex',
+      role: 'ai',
+      description: 'Elder brother looking after {{user}} in a quiet Tokyo neighborhood.',
+      personality: 'Warm, steady, observant.',
+    });
+    const user = writePersona(null, {
+      name: 'Takeo',
+      role: 'user',
+      description: 'Younger brother living with {{char}}.',
+      personality: 'Casual, candid, helpful when it counts.',
+    });
+    expect(personaRole(ai)).toBe('ai');
+    expect(personaRole(user)).toBe('user');
+
+    // Independent global + folder selection per role.
+    setGlobalChoice('Alex');
+    setGlobalUserChoice('Takeo');
+    expect(activePersona(project)?.name).toBe('Alex');
+    expect(activeUserPersona(project)?.name).toBe('Takeo');
+
+    // Folder override for user role does not disturb AI role.
+    setFolderUserChoice(other, { use: 'none' });
+    expect(activePersona(other)?.name).toBe('Alex');
+    expect(activeUserPersona(other)).toBeNull();
+    expect(folderUserChoice(other)).toEqual({ use: 'none' });
+
+    // Dynamic {{user}} and {{char}} rendering.
+    expect(personaText(ai, user.name)).toContain('looking after Takeo');
+    expect(userPersonaText(user, ai.name)).toContain('living with Alex');
+
+    // Duplicate + JSON export round-trip preserves user role.
+    const dup = duplicatePersona('Takeo');
+    expect(dup.name).toBe('Takeo (2)');
+    expect(personaRole(dup)).toBe('user');
+    const exported = exportPersonaCard('Takeo');
+    const parsed = parseCharacterCard(Buffer.from(JSON.stringify(exported)), 'takeo.json');
+    expect(personaRole(parsed.persona)).toBe('user');
+    expect(parsed.persona.name).toBe('Takeo');
+
+    // Flipping a card's role clears stale selection on its previous role.
+    writePersona('Takeo (2)', { role: 'ai' });
+    expect(personaRole(readPersona('Takeo (2)')!)).toBe('ai');
+
+    const view = personasView(project);
+    expect(view.active).toBe('Alex');
+    expect(view.userActive).toBe('Takeo');
+    expect(view.use).toBe('Alex');
+    expect(view.userUse).toBe('Takeo');
+
+    // Clean up for subsequent tests.
+    setGlobalChoice(null);
+    setGlobalUserChoice(null);
+    setFolderUserChoice(other, { use: 'global' });
+    deletePersona('Alex');
+    deletePersona('Takeo');
+    deletePersona('Takeo (2)');
+    expect(globalUserChoice()).toBeNull();
+  });
 });
 
 describe('a session', () => {
@@ -152,13 +237,13 @@ describe('a session', () => {
     const s = await rt.start({ cwd: project });
     const system = (x: unknown) => (x as { system: string }).system;
     expect(s.meta.persona?.name).toBe('Rook');
-    expect(system(s)).toContain('# Who you are: Rook');
+    expect(system(s)).toContain('# Persona: Rook');
     expect(system(s)).toContain('Calm, short answers.');
     // The how-to-write rules come first, so the character's way of talking is read after them.
-    expect(system(s).indexOf('# Who you are')).toBeGreaterThan(system(s).indexOf('how to write answers'));
+    expect(system(s).indexOf('# Persona')).toBeGreaterThan(system(s).indexOf('how to write answers'));
     const child = await rt.start({ cwd: project, role: 'general', parent: s });
     expect(child.meta.persona).toBeUndefined();
-    expect(system(child)).not.toContain('Who you are');
+    expect(system(child)).not.toContain('# Persona:');
     // The session keeps its words when the library changes.
     writePersona('Rook', { personality: 'Loud.' });
     expect(s.meta.persona?.text).toContain('Calm, short answers.');
@@ -166,5 +251,42 @@ describe('a session', () => {
     const branch = await rt.fork(s, 'question', 'before');
     expect(branch.meta.persona).toEqual(s.meta.persona);
     expect(system(branch)).toContain('Calm, short answers.');
+  });
+
+  it('injects both AI and user personas into main sessions, resolves {{user}}, isolates sub-agents, and preserves both across fork', async () => {
+    writePersona(null, { name: 'Elder', role: 'ai', description: 'Always checks in on {{user}}.', personality: 'Gentle and grounded.' });
+    writePersona(null, { name: 'Kid', role: 'user', description: 'Younger sibling of {{char}}.', personality: 'Relaxed and quick to joke.' });
+    setGlobalChoice('Elder');
+    setGlobalUserChoice('Kid');
+    const s = await rt.start({ cwd: project });
+    const system = (x: unknown) => (x as { system: string }).system;
+
+    expect(s.meta.persona?.name).toBe('Elder');
+    expect(s.meta.userPersona?.name).toBe('Kid');
+    expect(system(s)).toContain('# Persona: Elder');
+    expect(system(s)).toContain('You play Elder.');
+    expect(system(s)).toContain('Always checks in on Kid.');
+    expect(system(s)).toContain('# User Persona: Kid');
+    expect(system(s)).toContain('The user is playing Kid.');
+    expect(system(s)).toContain('Younger sibling of Elder.');
+
+    // Sub-agents never inherit either persona.
+    const child = await rt.start({ cwd: project, role: 'general', parent: s });
+    expect(child.meta.persona).toBeUndefined();
+    expect(child.meta.userPersona).toBeUndefined();
+    expect(system(child)).not.toContain('# Persona:');
+    expect(system(child)).not.toContain('# User Persona:');
+
+    // Fork preserves both personas verbatim.
+    s.messages.push({ id: 'q2', role: 'user', parts: [{ type: 'text', text: 'Hey!' }], time: 0 });
+    const branch = await rt.fork(s, 'q2', 'before');
+    expect(branch.meta.persona).toEqual(s.meta.persona);
+    expect(branch.meta.userPersona).toEqual(s.meta.userPersona);
+    expect(system(branch)).toContain('# User Persona: Kid');
+
+    setGlobalChoice(null);
+    setGlobalUserChoice(null);
+    deletePersona('Elder');
+    deletePersona('Kid');
   });
 });

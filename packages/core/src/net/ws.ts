@@ -243,9 +243,9 @@ export class WsConnection {
     this.heartbeat = undefined;
   }
 
-  sendText(text: string): void {
+  sendText(text: string, sent?: () => void): void {
     if (this.closed) throw new Error(`the WebSocket is closed (${this.closeReason})`);
-    this.write(0x1, Buffer.from(text, 'utf8'));
+    this.write(0x1, Buffer.from(text, 'utf8'), sent);
   }
 
   /** The next text message, or null once the connection has closed and nothing is left. */
@@ -286,7 +286,7 @@ export class WsConnection {
   }
 
   /** Client frames are masked; messages go out uncompressed (permessage-deflate allows that per message). */
-  private write(op: number, payload: Buffer): void {
+  private write(op: number, payload: Buffer, sent?: () => void): void {
     const len = payload.length;
     const head = Buffer.alloc(len < 126 ? 2 : len < 65536 ? 4 : 10);
     head[0] = 0x80 | op;
@@ -301,7 +301,7 @@ export class WsConnection {
     const mask = crypto.randomBytes(4);
     const body = Buffer.allocUnsafe(len);
     for (let i = 0; i < len; i++) body[i] = payload[i] ^ mask[i & 3];
-    this.socket.write(Buffer.concat([head, mask, body]));
+    this.socket.write(Buffer.concat([head, mask, body]), sent && (err => { if (!err) sent(); }));
   }
 
   private onData(d: Buffer): void {

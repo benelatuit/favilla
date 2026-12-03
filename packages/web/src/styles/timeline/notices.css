@@ -1,0 +1,504 @@
+/* What the conversation says about itself: a wake, a compaction, notices, the working line, find. */
+
+/* ── the session going on by itself ──────────────────────────────────── */
+
+/* Work left in the background came back and the session went on from it: one row on the page itself, no ground,
+   no edge and nothing that moves, read in the steps' own measure so it sits in the column as a step does. Its mark
+   stands in the steps' column, what came back reads in the ink of a step's verb and target, and a hairline in the
+   rule's ink runs from the words to the right edge, where how long it ran and that the agent went on stand in the
+   faint ink of a step's meta. The hairline is what marks one stretch ending and the next starting, as the
+   compaction's rule does; the space above keeps the room a user's message would. While the turn it started runs,
+   only the mark and "carrying on now" take the accent, still: the working line at the bottom is the one that moves.
+   A command that failed puts its mark and its exit code in the fault ink. No colour here eases: a theme switch
+   repaints it at once. */
+.turn-wake {
+  display: flex;
+  flex-direction: column;
+  margin: 16px 0 4px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.wake-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+}
+
+.wake-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  color: var(--ink-3);
+}
+
+.wake-title {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.wake-job {
+  flex: none;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.wake-what {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+/* The hairline: it takes the room the words leave and gives it back first when the column is narrow. */
+.wake-rule {
+  flex: 1 1 24px;
+  min-width: 16px;
+  height: 1px;
+  background: var(--rule);
+}
+
+.wake-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.wake-fault {
+  font-weight: 500;
+  color: var(--fault);
+}
+
+.wake-still {
+  min-width: 0;
+  padding-left: 36px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.turn-wake.is-fault .wake-mark {
+  color: var(--fault);
+}
+
+.turn-wake.is-live .wake-mark,
+.turn-wake.is-live .wake-on {
+  color: color-mix(in srgb, var(--accent) 72%, var(--ink-3));
+}
+
+/* Branch before the wake: a quiet button at the row's end, shown on hover or focus where there is a pointer. */
+.wake-branch {
+  flex: none;
+  margin-left: -4px;
+}
+
+@media (hover: hover) {
+  .wake-branch {
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease);
+  }
+
+  .turn-wake:hover .wake-branch,
+  .wake-branch:focus-visible,
+  .wake-branch[aria-busy='true'] {
+    opacity: 1;
+  }
+}
+
+/* A phone's column: what came back on the first row, how it went and that the agent went on on the second, under
+   the words, so neither row runs past the edge. The hairline gives way: on two rows it would only cut between them. */
+@media (max-width: 560px) {
+  .wake-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .wake-rule {
+    display: none;
+  }
+
+  /* On a phone the stats stay on the first row's right edge, and the description wraps cleanly underneath. */
+  .wake-end {
+    margin-left: auto;
+  }
+
+  .wake-what {
+    order: 2;
+    flex-basis: calc(100% - 36px);
+    margin-left: 36px;
+  }
+}
+
+/* ── compaction, notices ──────────────────────────────────────────────── */
+
+.compaction {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+/* What the compaction did, in numbers beside its label: the size before and after, the rounds kept word for word. */
+.compaction-figures {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.compaction .rule-label > span:first-child,
+.compaction .rule-label > .link {
+  white-space: nowrap;
+}
+
+/* On a phone the label and its button keep one line, and the figures take the next one; the side rules give way. */
+@media (max-width: 560px) {
+  .compaction .rule-label {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 2px;
+  }
+
+  .compaction .rule-label::before,
+  .compaction .rule-label::after {
+    display: none;
+  }
+
+  .compaction-figures {
+    order: 3;
+    flex-basis: 100%;
+    text-align: center;
+  }
+}
+
+.compaction-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compaction-record-head {
+  margin-bottom: 4px;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.compaction-record pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--ink-2);
+  background: var(--code-bg);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rule-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.rule-label::before,
+.rule-label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+/* A warning or a failure: a line down the left in its colour, the words on no ground. */
+.notice.is-warn,
+.notice.is-error {
+  padding: 2px 0 2px 14px;
+  box-shadow: inset 2px 0 0 var(--warn);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  overflow-wrap: anywhere;
+}
+
+.notice.is-error {
+  box-shadow: inset 2px 0 0 var(--fault-line);
+}
+
+.turn-failed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.turn-failed p {
+  margin: 0;
+}
+
+/* The provider's own words, kept for whoever has to look into it, quieter than what to do about them. */
+.turn-failed-detail {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.turn-failed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* A turn stopped by hand: noted where its reply would have gone, as quietly as a step's meta. */
+.turn-stopped {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* ── the agent at work ────────────────────────────────────────────────── */
+
+.working {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 6px 0 0 6px;
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+}
+
+/* The pen of the turn as a whole, longer than a step's and in the accent. */
+.working .pen {
+  color: var(--accent);
+}
+
+.working-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.jump-anchor {
+  position: sticky;
+  bottom: 12px;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  height: 0;
+  margin-top: -10px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Back to the newest entries (ui/LatestButton.tsx): in the conversation, and in a sub-agent's sheet. */
+.jump {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  box-shadow: var(--highlight), var(--shadow-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  animation: enter var(--fast) var(--ease);
+}
+
+.jump:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 720px) {
+  .timeline {
+    padding: 16px 14px 28px;
+  }
+
+  .user-card {
+    max-width: 94%;
+  }
+
+  .answer .md {
+    line-height: 1.68;
+  }
+
+  /* On narrow phone screens (~22 CJK chars/line), text-wrap: pretty and balance break lines prematurely at 60–75% width. */
+  .answer .md p,
+  .answer .md li,
+  .answer .md blockquote,
+  .answer .md :is(h1, h2, h3, h4),
+  .user-text {
+    text-wrap: wrap;
+    line-break: auto;
+  }
+
+  .answer .md ul,
+  .answer .md ol {
+    padding-left: 1.15em;
+  }
+
+  .answer .md blockquote {
+    padding-left: 10px;
+  }
+
+  .answer .md :is(p, li, blockquote) code {
+    padding: 0.04em 0.28em;
+    font-size: 0.85em;
+  }
+
+  .answer .md pre.code {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .step-body,
+  .step-sub,
+  .step-tail,
+  .thought-stream,
+  .step-error,
+  .step > .step-note {
+    margin-left: 0;
+  }
+
+  .step-head {
+    grid-template-columns: 28px auto minmax(0, 1fr) auto 12px;
+  }
+
+  .working-hint {
+    display: none;
+  }
+}
+
+/* ── find in the conversation (Ctrl+F) ─────────────────────────────────── */
+
+/* A plate at the top right of the conversation, as an editor's find sits over its text. */
+.findbar {
+  position: absolute;
+  top: 10px;
+  right: 24px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: min(380px, calc(100% - 28px));
+  height: 38px;
+  padding: 0 5px 0 11px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  background: var(--sheet);
+  box-shadow: var(--highlight), var(--shadow-2);
+  animation: enter var(--fast) var(--ease);
+}
+
+.findbar-icon {
+  flex: none;
+  margin-right: 6px;
+  color: var(--ink-3);
+}
+
+.findbar input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+}
+
+.findbar input::placeholder {
+  color: var(--ink-4);
+}
+
+.findbar-count {
+  flex: none;
+  padding: 0 6px;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+.findbar-count.is-none {
+  color: var(--del);
+}
+
+/* The matches, marked without touching the page's nodes: a highlighter's wash, the current one firmer. */
+::highlight(favilla-find) {
+  background-color: var(--find-hit);
+  color: inherit;
+}
+
+::highlight(favilla-find-now) {
+  background-color: var(--find-now);
+  color: var(--ink);
+}
+
+@media (max-width: 720px) {
+  .findbar {
+    top: 8px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+  }
+}
+
+/* What came after a stretch drawn from far back: one click, or a scroll, away. */
+.timeline > .later {
+  align-self: center;
+  margin: 6px 0 0;
+}
+
+/* A message the outline jumped to: its card is ringed a moment, so the eye lands on it. */
+.turn-user.is-shown .user-card {
+  animation: shown var(--linger) var(--ease);
+}
+
+@keyframes shown {
+  0%,
+  45% {
+    outline: 2px solid var(--accent-line);
+    outline-offset: 3px;
+  }
+  100% {
+    outline: 2px solid transparent;
+    outline-offset: 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .findbar,
+  .turn-user.is-shown .user-card {
+    animation: none;
+  }
+}

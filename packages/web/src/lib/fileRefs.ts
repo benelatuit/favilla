@@ -1,11 +1,38 @@
+import { extensionOf, MEDIA, type MediaKind } from '@favilla/core/util/file-kinds';
+
+export { RUNS_WHEN_OPENED, runsWhenOpened } from '@favilla/core/util/file-kinds';
+
 /**
- * Files an answer names, told apart from everything else with a dot in it: the name ends in a known source or text
- * extension, and outside code a folder comes before it (C:\work\app\main.go, src/store.ts:42, ./x.py), so that
- * `Session.fork`, a version or a domain stays as it is written. A line follows where the answer gives one: `:42`,
- * `:42-60`, `:42:7` (line and column) or `#L42-L60`.
+ * Files an answer names, told apart from everything else with a dot in it: the name ends in a known extension (source
+ * and text, the media the page shows, files of other kinds), and outside code a folder comes before it
+ * (C:\work\app\main.go, src/store.ts:42, ./x.py), so that `Session.fork`, a version or a domain stays as it is
+ * written. A line follows where the answer gives one: `:42`, `:42-60`, `:42:7` (line and column) or `#L42-L60`.
  */
-const EXTENSIONS =
+const TEXT =
   'ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|json5|md|mdx|py|pyi|ipynb|rs|go|java|kt|kts|scala|swift|mm|c|h|cc|cpp|cxx|hpp|hh|cs|fs|vb|rb|php|pl|lua|dart|ex|exs|erl|hs|ml|clj|jl|sql|graphql|gql|proto|html|htm|css|scss|sass|less|vue|svelte|astro|xml|yml|yaml|toml|ini|cfg|conf|properties|env|sh|bash|zsh|fish|ps1|psm1|bat|cmd|txt|log|csv|tsv|gradle|lock|tf|hcl|nix|zig|sol|wgsl|glsl|hlsl';
+
+/**
+ * Files of kinds the page neither shows as text nor plays: archives, programs, documents, fonts, models. Each is an
+ * extension nothing else ends in: `this.db`, `plt.fig` or `obj.a` in code is no file, so .db, .fig and .a are not here.
+ */
+const BINARY =
+  'zip|tar|tgz|gz|bz2|xz|7z|rar|zst|exe|dll|msi|msix|dmg|iso|deb|rpm|apk|ipa|aab|jar|war|wasm|class|pyc|sqlite|sqlite3|parquet|npy|npz|onnx|safetensors|gguf|ckpt|pth|pkl|h5|docx|xlsx|pptx|doc|xls|ppt|odt|ods|odp|epub|psd|sketch|blend|fbx|glb|gltf|stl|ttf|otf|woff|woff2|eot|tif|tiff|heic|heif|dng|cr2|nef|lnk';
+const EXTENSIONS = `${TEXT}|${Object.keys(MEDIA).join('|')}|${BINARY}`;
+const TEXT_SET = new Set(TEXT.split('|'));
+const BINARY_SET = new Set(BINARY.split('|'));
+
+/**
+ * What the page does with a file, by its name: `text` opens in the file view, a medium in the media view, and a file
+ * of another kind (`binary`, or `other` for an extension the page does not know) is described there. A name with no
+ * extension (Makefile, LICENSE) is taken for text.
+ */
+export type RefKind = 'text' | MediaKind | 'binary' | 'other';
+
+export function refKind(path: string): RefKind {
+  const ext = extensionOf(path);
+  if (!ext || TEXT_SET.has(ext)) return 'text';
+  return MEDIA[ext]?.kind ?? (BINARY_SET.has(ext) ? 'binary' : 'other');
+}
 
 export interface FileRef {
   /** As the answer wrote it, without the line: relative to the session's project unless absolute. */
@@ -72,7 +99,8 @@ export function fileInLink(href: string, label: string): FileRef | null {
   const hash = /#L(\d+)(?:-L?(\d+))?$/i.exec(target);
   const path = hash ? target.slice(0, hash.index) : target;
   const ref = fileInCode(path);
-  if (!ref) return null;
+  // A link to a picture, a video or any file that is no text keeps the words the answer gave it (localTarget).
+  if (!ref || refKind(ref.path) !== 'text') return null;
   return hash ? { path: ref.path, line: Number(hash[1]), ...(hash[2] && Number(hash[2]) > Number(hash[1]) ? { end: Number(hash[2]) } : {}) } : ref;
 }
 
@@ -101,12 +129,16 @@ export function localTarget(href: string): string | null {
   return path;
 }
 
-/** Files a click must not start: the folder they are in is shown instead. */
-export const RUNS_WHEN_OPENED = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|pif|cpl|hta|jar|lnk|url|reg|sh|app|command|desktop|appimage)$/i;
-/** Pictures the server reads for the page (its /api/image). */
-export const PICTURE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
-
 /** The name a reference shows: the file's own, without its folders. */
 export function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/**
+ * The folder a file the server found is shown in: its folder in the project, or the whole folder when it is outside
+ * it (a file this session's tools used elsewhere, found by its name alone), where the project-relative path would
+ * climb out with `..` or name another drive.
+ */
+export function shownFolder(path: string, relative: string): string {
+  return /^\.\.(?:[\\/]|$)|^[a-z]:|^[\\/]/i.test(relative) ? path.replace(/[\\/]+[^\\/]*$/, '') : relative.split('/').slice(0, -1).join('/');
 }

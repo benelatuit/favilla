@@ -1,5 +1,8 @@
 import fs from 'node:fs';
+import { isUtf8 } from 'node:buffer';
+import { structuredPatch } from 'diff';
 import { createHash } from 'node:crypto';
+import { isProbablyBinary } from '../util/text';
 import type { ReadEvidence } from '../types';
 import { normalizeForCompare } from '../util/paths';
 
@@ -7,6 +10,7 @@ interface Seen {
   mtimeMs: number;
   size: number;
   at: number;
+  order: number;
   /** Written by the agent itself, so its content is known. */
   written: boolean;
   digest?: string;
@@ -14,6 +18,8 @@ interface Seen {
 
 /** Lines of one version of a file that a read showed the model, and which call showed them. */
 interface Shown {
+  /** Literal parts only when the remaining lines referenced an older call. */
+  literal?: [number, number][];
   callId: string;
   start: number;
   end: number;
@@ -37,27 +43,123 @@ interface Coverage {
  * the output still in context, and a compaction can say how much of each file was read.
  */
 /** The latest write of each file by any session's tools in this process, to say whose change an edit had not seen. */
-const lastWrite = new Map<string, { by: FileTracker; at: number }>();
+const lastWrite = new Map<string, { by: FileTracker; at: number; order: number }>();
+let touchOrder = 0; // Two sessions can touch the same file within a clock tick.
+const maxWholeBytes = 131_072;
+function textLines(bytes: Buffer): string[] {
+  const lines = bytes.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
 
 export class FileTracker {
+  private touched = new Set<string>();
+
+  hasTouched(filePath: string): boolean {
+    return this.touched.has(normalizeForCompare(filePath));
+  }
+
   private seen = new Map<string, Seen>();
+  private restored = new Set<string>();
   private order: string[] = [];
   private covered = new Map<string, Coverage>();
+  private snapshots = new Map<string, (Shown & { lines: string[]; chars: number })[]>();
+
+  private wholeFiles = new Map<string, { digest: string; lines: string[]; bytes: number }>();
+  private syncedInBatch?: Set<string>;
+
+  /** Calls already queued together have not seen the first call's delta yet. */
+  deferDeltaRetries(): () => void {
+    this.syncedInBatch = new Set();
+    return () => { this.syncedInBatch = undefined; };
+  }
+
+  private rememberWhole(k: string, raw: Buffer, lines?: string[]): void {
+    this.wholeFiles.delete(k);
+    if (raw.length > maxWholeBytes || raw.includes(0) || !isUtf8(raw) || isProbablyBinary(raw)) return;
+    const digest = createHash('sha256').update(raw).digest('hex');
+    if (digest !== this.seen.get(k)?.digest) return;
+    this.wholeFiles.set(k, { digest, lines: lines ?? textLines(raw), bytes: raw.length });
+    let bytes = [...this.wholeFiles.values()].reduce((sum, f) => sum + f.bytes, 0);
+    while (bytes > 1_500_000 || this.wholeFiles.size > 24) {
+      const [key, file] = this.wholeFiles.entries().next().value!;
+      bytes -= file.bytes; this.wholeFiles.delete(key);
+    }
+  }
+
+  recordSnapshot(p: string, callId: string, start: number, end: number, lines: string[], baseline?: Buffer, folded = false): void {
+    // The diff baseline covers the disk version; only the supplied slice was actually shown.
+    if (baseline) this.rememberWhole(this.key(p), baseline);
+    if (folded || lines.length < 20 || end - start + 1 !== lines.length) return;
+    const chars = lines.reduce((n, s) => n + s.length + 1, 0);
+    if (chars > 1_500_000) return;
+    const key = this.key(p);
+    const old = this.snapshots.get(key) ?? [];
+    this.snapshots.delete(key);
+    this.snapshots.set(key, [...old.slice(-3), { callId, start, end, lines: lines.slice(), chars }]);
+    let size = [...this.snapshots.values()].flat().reduce((n, s) => n + s.chars, 0);
+    while (size > 1_500_000 || this.snapshots.size > 24) {
+      const [first, snaps] = this.snapshots.entries().next().value!;
+      size -= snaps.shift()!.chars;
+      if (!snaps.length) this.snapshots.delete(first);
+    }
+  }
+
+  foldAgainstSnapshot(p: string, start: number, slice: string[], total: number, visible: (id: string) => boolean): { content: string; literal: [number, number][] } | undefined {
+    const wholeFile = start === 1 && slice.length === total;
+    if (slice.length < (wholeFile ? 36 : 60)) return;
+    const snap = this.snapshots.get(this.key(p))?.findLast(s => visible(s.callId));
+    if (!snap) return;
+    const unique = new Map<string, number>();
+    snap.lines.forEach((s, i) => unique.set(s, unique.has(s) ? -1 : i));
+    const rows: string[] = [], literal: [number, number][] = [];
+    let from = 0, folded = 0, next = start - snap.start;
+    const minSpan = wholeFile && slice.length < 100 ? 14 : 28;
+    const minFolded = wholeFile && slice.length < 100 ? Math.max(18, Math.ceil(slice.length * .35)) : Math.max(40, Math.ceil(slice.length * .35));
+    const verbatim = (end: number) => {
+      if (end > from) literal.push([start + from, start + end - 1]);
+      while (from < end) rows.push(`${String(start + from).padStart(6)}\t${slice[from++]}`);
+    };
+    for (let i = 0; i < slice.length;) {
+      let j = next >= 0 && snap.lines[next] === slice[i] ? next : unique.get(slice[i]) ?? -1;
+      if (j < 0) { i++; next++; continue; }
+      let left = i;
+      while (left > from && j > 0 && slice[left - 1] === snap.lines[j - 1]) { left--; j--; }
+      let end = i + 1;
+      while (end < slice.length && slice[end] === snap.lines[j + end - left]) end++;
+      const a = left + (left === 0 ? 3 : 5), b = end - (end === slice.length ? 3 : 5);
+      if (b - a >= minSpan) {
+        verbatim(a);
+        rows.push(`     …\t[lines ${start+a}-${start+b-1} unchanged since read ${snap.callId} (lines ${snap.start+j+a-left}-${snap.start+j+b-left-1}); pass full: true to expand]`);
+        folded += b - a;
+        from = b;
+      }
+      next = j + end - left;
+      i = end;
+    }
+    if (folded < minFolded) return;
+    verbatim(slice.length);
+    const end = start + slice.length - 1;
+    if (start > 1 || end < total) rows.push(`\n[Showing lines ${start}-${end} of ${total}. Read further with a range, e.g. "src/app.ts:START-END".]`);
+    return { content: rows.join('\n'), literal };
+  }
 
   private key(p: string): string {
     return normalizeForCompare(p);
   }
 
-  private touch(p: string, written: boolean): void {
+  private touch(p: string, written: boolean, observed?: { st: fs.Stats; digest: string }): void {
     const k = this.key(p);
+    const order = ++touchOrder;
+    this.touched.add(k);
     if (written) {
       lastWrite.delete(k);
-      lastWrite.set(k, { by: this, at: Date.now() });
+      lastWrite.set(k, { by: this, at: Date.now(), order });
       if (lastWrite.size > 5000) lastWrite.delete(lastWrite.keys().next().value!);
     }
     try {
-      const st = fs.statSync(p);
-      this.seen.set(k, { mtimeMs: st.mtimeMs, size: st.size, at: Date.now(), written, digest: fileDigest(p) ?? undefined });
+      const st = observed?.st ?? fs.statSync(p);
+      this.seen.set(k, { mtimeMs: st.mtimeMs, size: st.size, at: Date.now(), order, written, digest: observed?.digest ?? fileDigest(p) ?? undefined });
     } catch {
       this.seen.delete(k);
     }
@@ -74,6 +176,17 @@ export class FileTracker {
 
   recordRead(p: string): void {
     this.touch(p, false);
+    this.restored.delete(this.key(p));
+  }
+
+  afterRestore(p: string): void {
+    this.forget(p);
+    this.clearCoverage(p);
+    this.restored.add(this.key(p));
+  }
+
+  restoreGuard(p: string): string | null {
+    return this.restored.size && this.restored.has(this.key(p)) && fs.existsSync(p) ? 'This file was restored. Read it again before editing.' : null;
   }
 
   /** Track touch recency (`recent()`) without marking the file's text as currently shown or editable. */
@@ -88,8 +201,9 @@ export class FileTracker {
     this.covered.delete(this.key(p));
   }
 
-  recordWrite(p: string): void {
+  recordWrite(p: string, bytes?: Buffer): void {
     this.touch(p, true);
+    if (bytes) this.rememberWhole(this.key(p), bytes);
     // What was read before describes the old content.
     this.covered.delete(this.key(p));
   }
@@ -115,11 +229,12 @@ export class FileTracker {
    * When `preservePreEdit` is true, read ranges strictly above `firstChangedLine` (`1 .. firstChangedLine - 1`)
    * remain byte-for-byte identical at the same line numbers and stay eligible for `earlierRead`.
    */
-  recordEdit(p: string, firstChangedLine: number, totalLines: number, preservePreEdit: boolean): void {
+  recordEdit(p: string, firstChangedLine: number, totalLines: number, preservePreEdit: boolean, bytes?: Buffer): void {
     const k = this.key(p);
     const maxUnchanged = firstChangedLine - 1;
     const prev = preservePreEdit && maxUnchanged >= 1 ? this.covered.get(k) : undefined;
     this.touch(p, true);
+    if (bytes) this.rememberWhole(k, bytes);
     if (!prev) {
       this.covered.delete(k);
       return;
@@ -148,7 +263,7 @@ export class FileTracker {
   }
 
   /** Lines `start`-`end` of a text file of `total` lines, shown to the model by call `callId`. */
-  recordShown(p: string, callId: string, start: number, end: number, total: number): void {
+  recordShown(p: string, callId: string, start: number, end: number, total: number, literal?: [number, number][]): void {
     let st: fs.Stats;
     try {
       st = fs.statSync(p);
@@ -160,11 +275,13 @@ export class FileTracker {
     const digest = fileDigest(p) ?? undefined;
     if (!c || !same(c, st) || c.digest !== digest) {
       c = { path: p, mtimeMs: st.mtimeMs, size: st.size, total, ranges: [], shown: [], digest };
-      this.covered.set(k, c);
+    } else {
+      this.covered.delete(k);
     }
+    this.covered.set(k, c);
     c.total = total;
     c.ranges = merge([...c.ranges, [start, end]]);
-    c.shown.push({ callId, start, end });
+    c.shown.push({ callId, start, end, literal });
     if (c.shown.length > 40) c.shown.shift();
   }
 
@@ -182,7 +299,7 @@ export class FileTracker {
     }
     for (let i = c.shown.length - 1; i >= 0; i--) {
       const s = c.shown[i];
-      if (s.start <= start && s.end >= end && visible(s.callId)) return s.callId;
+      if (s.start <= start && s.end >= end && (!s.literal || s.literal.some(([a,b]) => a <= start && b >= end)) && visible(s.callId)) return s.callId;
     }
     return undefined;
   }
@@ -195,6 +312,14 @@ export class FileTracker {
   readWhole(p: string): boolean {
     const c = this.covered.get(this.key(p));
     return !!c && c.total > 0 && c.ranges.length === 1 && c.ranges[0][0] === 1 && c.ranges[0][1] >= c.total;
+  }
+
+  /** Historical ranges survive compaction. Only ranges still shown can authorize a fresh edit on reopen. */
+  shownWhole(p: string): boolean {
+    const c = this.covered.get(this.key(p));
+    if (!c || c.total < 1) return false;
+    const ranges = merge(c.shown.map(s => [s.start, s.end]));
+    return ranges[0]?.[0] === 1 && ranges[0][1] >= c.total;
   }
 
   /** Files read and not changed since, with the line ranges the model has seen of each. */
@@ -214,7 +339,7 @@ export class FileTracker {
   shownBy(callId: string): ReadEvidence[] {
     return [...this.covered.values()].filter((c) => c.digest && c.shown.some((s) => s.callId === callId)).map((c) => ({
       path: c.path, digest: c.digest!, total: c.total,
-      ranges: merge(c.shown.filter((s) => s.callId === callId).map((s) => [s.start, s.end])),
+      ranges: merge(c.shown.filter((s) => s.callId === callId).flatMap((s) => s.literal ?? [[s.start, s.end]])),
     }));
   }
 
@@ -246,6 +371,8 @@ export class FileTracker {
 
   /** After a compaction: the model has no file's text any more (see keepShown for what it keeps). */
   forgetAll(): void {
+    this.wholeFiles.clear();
+    this.snapshots.clear();
     this.seen.clear();
     for (const c of this.covered.values()) c.shown = [];
   }
@@ -253,6 +380,8 @@ export class FileTracker {
   /** The model no longer has the file's text: edits need a new read, and repeated reads are served again. */
   forget(p: string): void {
     const k = this.key(p);
+    this.snapshots.delete(k);
+    this.wholeFiles.delete(k);
     this.seen.delete(k);
     const c = this.covered.get(k);
     if (c) c.shown = [];
@@ -260,6 +389,7 @@ export class FileTracker {
 
   /** null when the file may be edited, otherwise the reason it may not. */
   checkEditable(p: string): string | null {
+    if (this.syncedInBatch?.has(this.key(p))) return 'Review the external delta from the earlier call in this batch before editing this file.';
     let st: fs.Stats;
     try {
       st = fs.statSync(p);
@@ -271,16 +401,65 @@ export class FileTracker {
     if (!same(s, st) || (s.digest !== undefined && fileDigest(p) !== s.digest)) {
       // Whose change it was, when it was another session's in this process (the app runs them all in one engine).
       const w = lastWrite.get(this.key(p));
-      if (w && w.by !== this && w.at > s.at) return `Another Favilla session in this folder changed this file ${Math.max(1, Math.round((Date.now() - w.at) / 1000))} s ago, after you last read it. Read it again and build on its change rather than write over it.`;
+      if (w && w.by !== this && w.order > s.order) return `Another Favilla session in this folder changed this file ${Math.max(1, Math.round((Date.now() - w.at) / 1000))} s ago, after you last read it. Read it again and build on its change rather than write over it.`;
       return 'File was modified since it was last read (by the user, a formatter or a command). Read it again before editing.';
     }
     return null;
+  }
+
+  syncExternalDelta(p: string, displayName = p): string | null {
+    const k = this.key(p), prev = this.wholeFiles.get(k), s = this.seen.get(k), w = lastWrite.get(k);
+    if (!prev || !s || prev.digest !== s.digest || (w && w.by !== this && w.order > s.order)) return null;
+    let st: fs.Stats, raw: Buffer;
+    try {
+      st = fs.statSync(p);
+      if (!st.isFile() || st.size > maxWholeBytes) return null;
+      raw = fs.readFileSync(p);
+    } catch { return null; }
+    if (raw.length !== st.size || raw.includes(0) || !isUtf8(raw) || isProbablyBinary(raw)) return null;
+    const digest = createHash('sha256').update(raw).digest('hex');
+    if (s.digest === digest) return null;
+    const lines = textLines(raw);
+    const body = (rows: string[]) => rows.length ? rows.join('\n') + '\n' : '';
+    const patch = structuredPatch(displayName, displayName, body(prev.lines), body(lines), undefined, undefined, { context: 2, maxEditLength: 45 });
+    if (!patch?.hunks.length || patch.hunks.length > 8) return null;
+    const chunks: string[] = [];
+    let added = 0, removed = 0;
+    for (const h of patch.hunks) {
+      chunks.push(`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`);
+      let n = h.newStart;
+      for (const row of h.lines) {
+        if (row[0] === '-') { removed++; chunks.push(`-:\t${row.slice(1)}`); }
+        else {
+          if (row[0] === '+') added++;
+          chunks.push(`${row[0]}${n++}:\t${row.slice(1)}`);
+        }
+      }
+    }
+    const delta = chunks.join('\n');
+    // Never authorize a retry against changes that didn't fit in the message.
+    if (!added && !removed || added + removed > 45 || delta.length > 2200) return null;
+    const wasWhole = this.covered.get(k)?.digest === prev.digest && this.readWhole(p);
+    const ranges: [number, number][] = wasWhole && lines.length ? [[1, lines.length]] :
+      merge(patch.hunks.filter(h => h.newLines > 0).map(h => [h.newStart, h.newStart + h.newLines - 1]));
+    this.touch(p, false, { st, digest });
+    this.syncedInBatch?.add(k);
+    this.rememberWhole(k, raw, lines);
+    this.covered.set(k, { path: p, size: raw.length, mtimeMs: st.mtimeMs, digest, total: lines.length, ranges, shown: [] });
+    return `File was modified since it was last read (by the user, a formatter or a command). Synced external delta (+${added}/-${removed} lines; now ${lines.length} lines) — re-apply your edit against these current lines without re-reading the whole file:\n${delta}`;
   }
 
   /** Files this agent wrote, as absolute paths. */
   written(): string[] {
     return this.order.filter((p) => this.seen.get(this.key(p))?.written);
   }
+
+  /** Re-reading an edited file changes its last touch, but it is still a candidate for pivot diagnostics. */
+  writtenFiles(): string[] {
+    return this.order.filter(p => lastWrite.get(this.key(p))?.by === this);
+  }
+
+  hasRead(p: string): boolean { return this.hasTouched(p); }
 
   /** Most recently touched files, newest last. */
   recent(limit = 12): string[] {

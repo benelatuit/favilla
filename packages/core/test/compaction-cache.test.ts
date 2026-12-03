@@ -107,6 +107,7 @@ beforeAll(async () => {
       languageServers: false,
       skills: false,
       providers: {
+        chatgpt: { enabled: false },
         relay: {
           name: 'Relay',
           api: 'openai-chat',
@@ -117,8 +118,8 @@ beforeAll(async () => {
             'deepseek-v4.1-flash': { contextWindow: 100_000 },
             'deepseek-chat': { contextWindow: 100_000 },
             'qwen-plus': { contextWindow: 100_000 },
-            'plain-2': { contextWindow: 100_000 },
-            'plain-2-measured': { contextWindow: 100_000, quirks: { toolChoiceBreaksCache: true } },
+            'model-plain': { contextWindow: 100_000 },
+            'model-measured': { contextWindow: 100_000, quirks: { toolChoiceBreaksCache: true } },
             'gpt-5': { contextWindow: 100_000 },
             'gemini-2.5-pro': { contextWindow: 100_000 },
           },
@@ -169,12 +170,12 @@ describe('summary request prompt-cache reuse and fallback', () => {
     expect(rt.catalog.resolve('relay/deepseek-v4.1-flash').quirks.toolChoiceBreaksCache).toBe(true);
     expect(rt.catalog.resolve('relay/deepseek-chat').quirks.toolChoiceBreaksCache).toBe(true);
     expect(rt.catalog.resolve('relay/qwen-plus').quirks.toolChoiceBreaksCache).toBeUndefined();
-    expect(rt.catalog.resolve('relay/plain-2').quirks.toolChoiceBreaksCache).toBeUndefined();
+    expect(rt.catalog.resolve('relay/model-plain').quirks.toolChoiceBreaksCache).toBeUndefined();
     expect(rt.catalog.resolve('anth/claude-sonnet-4-5').quirks.toolChoiceBreaksCache).toBeUndefined();
     expect(rt.catalog.resolve('anth/claude-opus-5-5').quirks.toolChoiceBreaksCache).toBeUndefined();
     expect(rt.catalog.resolve('relay/gpt-5').quirks.toolChoiceBreaksCache).toBeUndefined();
     expect(rt.catalog.resolve('relay/gemini-2.5-pro').quirks.toolChoiceBreaksCache).toBeUndefined();
-    expect(rt.catalog.resolve('relay/plain-2-measured').quirks.toolChoiceBreaksCache).toBe(true);
+    expect(rt.catalog.resolve('relay/model-measured').quirks.toolChoiceBreaksCache).toBe(true);
   });
 
   it('discards a tool-calling summary reply without executing the tool, logs fallback, and falls back once to tool_choice: none', async () => {

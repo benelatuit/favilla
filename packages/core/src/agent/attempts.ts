@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { appPath, isInside } from '../util/paths';
 import type { CheckResult } from '../types';
 import { detectChecks } from '../tools/check';
 import { agentEnv, runShell, type ShellInfo } from '../tools/shell';
@@ -66,9 +68,20 @@ export interface Copy {
 }
 
 /** A copy of the working tree at `dir`: the current commit, the uncommitted changes, the untracked files, shared dependencies. */
-export async function makeCopyAsync(root: string, dir: string): Promise<Copy> {
+export async function makeCopyAsync(root: string, dir: string): Promise<Copy & { owner: string }> {
+  const records = appPath('running-worktrees');
+  await fs.mkdir(records, { recursive: true });
   await fs.mkdir(path.dirname(dir), { recursive: true });
-  await git(root, ['worktree', 'add', '--detach', '--quiet', dir, 'HEAD']);
+  await fs.mkdir(dir); // Reserve an unused destination. Git also accepts an existing empty directory.
+  const owner = path.join(records, randomUUID() + '.json');
+  try {
+    await fs.writeFile(owner, JSON.stringify({ pid: process.pid, root, dir }), { flag: 'wx' });
+    await git(root, ['worktree', 'add', '--detach', '--quiet', dir, 'HEAD']);
+  } catch (error) {
+    await fs.rmdir(dir).catch(() => {});
+    if (!await exists(dir)) await fs.rm(owner, { force: true });
+    throw error;
+  }
   const links: string[] = [];
   try {
     const changes = await git(root, ['diff', 'HEAD', '--binary']);
@@ -96,10 +109,52 @@ export async function makeCopyAsync(root: string, dir: string): Promise<Copy> {
     // The starting point, committed in the copy, so the attempt's change is exactly what it did.
     await git(dir, ['add', '-A', '--', '.', ...await exclusions(dir, links)]);
     await git(dir, ['-c', 'user.name=favilla', '-c', 'user.email=favilla@localhost', 'commit', '--quiet', '--no-verify', '--allow-empty', '-m', 'start']);
-    return { dir, links };
+    return { dir, links, owner };
   } catch (error) {
-    await removeCopyAsync(root, { dir, links });
+    await removeCopyAsync(root, { dir, links, owner });
     throw error;
+  }
+}
+
+async function dropRegisteredCopy(root: string, dir: string): Promise<void> {
+  const registered = (await git(root, ['worktree', 'list', '--porcelain', '-z'])).split('\0\0');
+  if (!registered.slice(1).some(record => {
+    const [location, ...fields] = record.split('\0');
+    return fields.includes('detached') && location.startsWith('worktree ') && path.relative(location.slice(9), dir) === '';
+  }))
+    throw new Error('Worktree no longer registered');
+  // Git for Windows can descend into dependency junctions during forced removal. A crash can
+  // leave a partially prepared tree, so discover its links without ever walking through one.
+  const unlink = async (folder: string) => {
+    for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+      const name = path.join(folder, entry.name);
+      if (entry.isSymbolicLink()) await fs.unlink(name);
+      else if (entry.isDirectory()) await unlink(name);
+    }
+  };
+  await unlink(dir);
+  await git(root, ['worktree', 'remove', '--force', dir]);
+}
+
+/** Only an explicit ESRCH proves the owning process dead. Reused or inaccessible PIDs are left alone. */
+export async function reapWorktrees(): Promise<void> {
+  const records = appPath('running-worktrees');
+  if (!await exists(records)) return;
+  const sessions = appPath('sessions');
+  for (const name of await fs.readdir(records)) {
+    if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+    const file = path.join(records, name);
+    try {
+      const { pid, root, dir } = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (!Number.isSafeInteger(pid) || pid <= 0 || !isInside(sessions, dir) || !['attempts', 'shadow'].includes(path.basename(path.dirname(dir)))) continue;
+      try { process.kill(pid, 0); continue; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+      const entry = await fs.lstat(dir).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'ENOENT') throw e; });
+      if (entry) {
+        if (!entry.isDirectory() || !isInside(await fs.realpath(sessions), await fs.realpath(dir))) continue;
+        await dropRegisteredCopy(root, dir);
+      }
+      await fs.rm(file, { force: true });
+    } catch { /* Partial records, busy trees and concurrent cleanup can wait. */ }
   }
 }
 
@@ -134,7 +189,7 @@ export async function copyChangesAsync(copy: Copy): Promise<{ patch: string; fil
 }
 
 /** Remove a copy: its dependency links first (unlinked, so nothing is deleted through them), then the worktree. */
-export async function removeCopyAsync(root: string, copy: Copy): Promise<void> {
+export async function removeCopyAsync(root: string, copy: Copy & { owner?: string }): Promise<void> {
   for (const rel of copy.links) {
     try {
       await fs.unlink(path.join(copy.dir, rel));
@@ -152,6 +207,7 @@ export async function removeCopyAsync(root: string, copy: Copy): Promise<void> {
       // Nothing to prune.
     }
   }
+  if (copy.owner) await fs.rm(copy.owner, { force: true });
 }
 
 /** Apply a patch to the working tree; throws with git's reason when it does not apply. */

@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { checkCommand, outsideArgs, outsidePath, type GuardContext } from '../src/guard/guard';
 
@@ -75,6 +75,17 @@ describe('guard: ordinary work runs without asking', () => {
 
   it('honours user allow rules', () => {
     expect(checkCommand('git push --force', { ...ctx, allow: ['^git push --force$'] }).action).toBe('allow');
+  });
+
+  it('checks the complete logical command even when the first line matches an allow rule', () => {
+    for (const [shell, command, pattern] of [
+      ['posix', 'git push \\\n --force', '^git push'],
+      ['powershell', 'Remove-Item -Recurse dist `\r\n C:/', '^Remove-Item'],
+      ['cmd', 'rd /s temp ^\r\n C:/', '^rd /s temp'],
+    ] as const) expect(checkCommand(command, { ...ctx, shell, allow: [pattern] }).action).toBe('confirm');
+    expect(checkCommand('git pu\\\nsh --force', { ...ctx, shell: 'posix' }).action).toBe('confirm');
+    expect(checkCommand('git push \\\n origin feature', { ...ctx, shell: 'posix' }).action).toBe('allow');
+    expect(checkCommand('git st\\\natus', { ...ctx, shell: 'posix', deny: ['^git status$'] }).action).toBe('confirm');
   });
 });
 
@@ -188,6 +199,17 @@ describe('a confined run stays in its folder', () => {
   const out = (cmd: string) => outsidePath(cmd, work, work);
   afterAll(() => fs.rmSync(top, { recursive: true, force: true }));
 
+  it('follows a successful cd into an existing project directory in a POSIX chain', () => {
+    const check = (line: string) => outsidePath(line, work, work, [], 'posix');
+    expect(check('cd ./frames && ls -la ..')).toBeNull();
+    expect(check('cd ./frames && ls ../..')).toBe('../..');
+    expect(check('cd ./missing && ls ..')).toBe('..');
+    expect(check('cd ./frames || ls ..')).toBe('..');
+    expect(check('cd ./frames; ls ..')).toBe('..');
+    fs.symlinkSync(path.join(top, 'repo'), path.join(work, 'linked'), 'junction');
+    expect(check('cd ./linked && ls .')).toBe('./linked');
+  });
+
   it('names the first path a command reaches outside the folder', () => {
     expect(out('ls -la; ls -la ..')).toBe('..');
     expect(out('cat ../wish.txt; echo ---')).toBe('../wish.txt');
@@ -196,6 +218,42 @@ describe('a confined run stays in its folder', () => {
     expect(out(`ls -R "${path.join(top, 'repo', 'skills')}"`)).toBe(path.join(top, 'repo', 'skills'));
     expect(out('bash -c "cat ../wish.txt"')).toBe('../wish.txt');
     expect(out('cp frames/a.png --target-directory=../')).toBe('../');
+  });
+
+  it('keeps verified directory changes across child processes, but not across shell builtins', () => {
+    const check = (line: string) => outsidePath(line, work, work, [], 'posix');
+    for (const prefix of ['MODE=test', 'git status', 'mkdir -p frames']) {
+      expect(check(`${prefix} && cd frames && go test . && cd ..`)).toBeNull();
+      expect(check(`${prefix} && cd frames && node --version && cd ../..`)).toBe('../..');
+    }
+    expect(check('mkdir -p fresh && cd fresh && python -V && cd ..')).toBeNull();
+    expect(check('cd frames && popd && ls ..')).toBe('..');
+  });
+
+  it('recognizes regex escapes without querying the filesystem for network paths', () => {
+    const exists = vi.spyOn(fs, 'existsSync');
+    try {
+      for (const shell of ['posix', undefined] as const) {
+        for (const arg of [String.raw`\\r`, String.raw`\\\\`, String.raw`\\:`])
+          expect(outsidePath(`grep '${arg}' frames`, work, work, [], shell)).toBeNull();
+        const unc = String.raw`\\server\share`;
+        expect(outsidePath(`ls '${unc}'`, work, work, [], shell)).toBe(unc);
+      }
+      expect(exists.mock.calls.some(([p]) => String(p).startsWith('\\\\'))).toBe(false);
+    } finally { exists.mockRestore(); }
+  });
+
+  it.skipIf(process.platform !== 'win32')('accepts a verified drive alias, not an unrelated physical path', () => {
+    const drive = path.parse(work).root;
+    const alias = `${drive[0].toUpperCase() === 'X' ? 'Y' : 'X'}:\\`;
+    const logical = path.join(alias, path.relative(drive, work));
+    const native = fs.realpathSync.native;
+    const spy = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: string) =>
+      native(p.startsWith(alias) ? path.join(drive, p.slice(alias.length)) : p)) as typeof native);
+    try {
+      expect(outsidePath(`cd "${work.replaceAll('\\', '/')}" && pwd`, logical, logical, [], 'posix')).toBeNull();
+      expect(outsidePath(`cd "${top.replaceAll('\\', '/')}"`, logical, logical, [], 'posix')).not.toBeNull();
+    } finally { spy.mockRestore(); }
   });
 
   it('lets the work inside the folder, URLs, devices and search patterns through', () => {

@@ -7,13 +7,147 @@
   background: var(--paper);
 }
 
-/* The mark shows only for a start slow enough to need it: a quick one goes from the blank sheet to the window. A
-   hairline keeps its dark tile from sinking into a dark sheet, as in the title bar. */
-.boot img {
-  width: 44px;
-  border-radius: 10px;
-  box-shadow: 0 0 0 1px var(--rule);
-  animation: fade var(--slow) var(--ease) 400ms both;
+/* The mark stands in the middle of the sheet, where the launch's sheet has it too; a slow start sees it assemble itself
+   there, with nothing under it. */
+.boot-stack {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+/* ── the launch (components/LaunchIntro.tsx) ───────────────────────────── */
+
+/* The launch's mark, on the boot screen and the sheet: the starburst bare on the paper, in the sheet's ink, with no
+   tile behind it. Smaller on a phone. */
+.launch-mark {
+  display: block;
+  color: var(--ink);
+}
+
+@media (max-width: 640px) {
+  .launch-mark {
+    width: 52px;
+    height: 52px;
+  }
+}
+
+/* The mark's ignition (FavillaMark; LaunchIntro.tsx gives each part its start and its length from the brand's beats,
+   IGNITE in @favilla/core/brand/mark). The spark sits in the starburst's empty heart from the first frame; the core
+   snaps on round it, then the inner ring, then the outer beams; then the spark leaps up and to the right in five steps
+   of one cell each to where it stands, and the mote past it shows. The offsets are in the mark's own grid units, so
+   they scale with it. Steps, no easing, no glow: every part plays once and holds. Only transform and opacity move. */
+.favilla-mark.is-igniting .fm-spark {
+  animation-name: fm-leap;
+  animation-timing-function: steps(5, end);
+  animation-fill-mode: both;
+}
+
+.favilla-mark.is-igniting .fm-core,
+.favilla-mark.is-igniting .fm-mote {
+  animation-name: fm-snap;
+  animation-timing-function: steps(2, end);
+  animation-fill-mode: both;
+}
+
+.favilla-mark.is-igniting .fm-inner,
+.favilla-mark.is-igniting .fm-outer {
+  animation-name: fm-snap;
+  animation-timing-function: steps(3, end);
+  animation-fill-mode: both;
+}
+
+/* The spark starts exactly in the heart, five cells left and five down, and steps one cell at a time to its place. */
+@keyframes fm-leap {
+  from {
+    opacity: 1;
+    transform: translate(-5px, 5px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes fm-snap {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .favilla-mark.is-igniting * {
+    animation: none;
+  }
+}
+
+/* The sheet over the window's first frame, the mark where the boot screen had it. It takes no input: the window
+   under it has the keys and the pointer from its first frame. It lifts away once, then is gone from the page. */
+.launch-veil {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-tooltip) + 10);
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  pointer-events: none;
+}
+
+.launch-veil.is-lifting {
+  animation: launch-lift 280ms var(--ease) both;
+}
+
+.launch-veil.is-lifting.is-quick {
+  animation-duration: 120ms;
+}
+
+@keyframes launch-lift {
+  to {
+    opacity: 0;
+    transform: scale(0.988);
+  }
+}
+
+/* Under the lifting sheet the window settles: the docked sidebar in from its edge, the vellum down onto the board.
+   The title bar stays still, flush with the system's window buttons. While the mark still strikes the settle waits
+   at its start under the sheet; it is gone with the launch, so no transform is left on the window. The sidebar keeps
+   its own opening (dock-left) first in its list, so that animation is not started again when the launch ends. */
+.app.is-launching.dock-sidebar.has-sidebar .sidebar {
+  animation:
+    dock-left var(--slow) var(--ease),
+    launch-side 280ms var(--ease) both;
+}
+
+.app.is-launching .main {
+  animation: launch-main 320ms var(--ease) both;
+}
+
+.app.is-launch-held.dock-sidebar.has-sidebar .sidebar {
+  animation-play-state: running, paused;
+}
+
+.app.is-launch-held .main {
+  animation-play-state: paused;
+}
+
+.app.is-launch-quick.dock-sidebar.has-sidebar .sidebar {
+  animation-duration: var(--slow), 120ms;
+}
+
+.app.is-launch-quick .main {
+  animation-duration: 120ms;
+}
+
+@keyframes launch-side {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+
+@keyframes launch-main {
+  from {
+    transform: translateY(8px) scale(0.995);
+  }
 }
 
 .app {
@@ -91,12 +225,10 @@
   display: block;
 }
 
-/* A hairline keeps the dark mark from sinking into a dark board. */
+/* The mark bare in the bar's ink, its cursor and ember in the accent: no tile of its own on any theme. */
 .titlebar-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  box-shadow: 0 0 0 1px var(--rule);
+  flex: none;
+  color: var(--ink);
 }
 
 .crumbs {
@@ -158,17 +290,31 @@ button.crumb-title:hover {
   height: 26px;
   padding: 0 7px;
   border-radius: var(--r-sm);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-line);
   background: var(--sheet);
   font-size: var(--fs-ui);
   font-weight: 600;
-  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+
+/* A name being written is a field: its accent edge is its focus, without the page's ring round it as well. */
+.crumb-input:focus-visible,
+.side-rename:focus-visible {
+  outline: none;
 }
 
 .titlebar-fill {
   flex: 1;
   align-self: stretch;
   min-width: 12px;
+}
+
+/* What rides the left end of the tools while the panel's edge glides is moved by its offset from where it stands
+   (lib/glide.ts), and stands at an offset of 0, where the motion ends: letting the motion go restyles nothing. */
+.titlebar-status,
+.titlebar-update,
+.titlebar-search-label {
+  position: relative;
+  left: 0;
 }
 
 .titlebar-status {
@@ -243,27 +389,92 @@ button.crumb-title:hover {
   width: auto;
 }
 
-/* A field, pressed into the board like every other one. */
+/* A field, pressed into the board like every other one. While the panel's edge glides its frame is drawn under it in
+   two pieces instead, so that the field is laid out once, at the width it will have, and only its left end moves,
+   with its glass and words (lib/glide.ts). The edge's colour eases on the field, which a theme switch stops
+   (base.css), and the pieces take it. */
+@property --search-edge {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
 .titlebar-search {
+  --search-edge: var(--rule);
+  --search-start: 10px;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 28px;
   width: clamp(150px, 22vw, 260px);
   min-width: 0;
-  padding: 0 8px 0 10px;
+  padding: 0 8px 0 var(--search-start);
   border-radius: var(--r-md);
-  border: 1px solid var(--rule);
+  border: 1px solid var(--search-edge);
   background: var(--sheet);
   box-shadow: var(--inset);
   color: var(--ink-3);
   font-size: var(--fs-sm);
   transition:
-    border-color var(--fast) var(--ease),
+    --search-edge var(--fast) var(--ease),
     color var(--fast) var(--ease);
 }
 
-.titlebar-search > span:not(.keys) {
+/* The long piece ends at the field's right end and reaches a window's width to its left, shown from where the left
+   end's curve stops. The left end is a short box of its own under the label, drawn over the long piece a pixel past
+   the curve, its own right end cut off so that nothing marks where it stops. A glide slides the label and the long
+   piece's left end in step with it, and the cut goes with that end: the glass, the words and the left end move as one. */
+.titlebar-search::before,
+.titlebar-search-label::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: -1px;
+  bottom: -1px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--search-edge);
+  background: var(--sheet);
+  box-shadow: var(--inset);
+  visibility: hidden;
+}
+
+/* At rest the frame is the field's own: its words keep their subpixel smoothing in whatever layer the title bar's
+   right end is drawn, which over the pieces alone they lost whenever that layer was not opaque. */
+.app[data-glide] .titlebar-search {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+.app[data-glide] .titlebar-search::before,
+.app[data-glide] .titlebar-search-label::before {
+  visibility: visible;
+}
+
+.titlebar-search::before {
+  right: -1px;
+  left: calc(-1px - 100vw);
+  clip-path: inset(0 0 0 calc(100vw + var(--r-md)));
+}
+
+.titlebar-search-label {
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.titlebar-search-label::before {
+  left: calc(-1px - var(--search-start));
+  width: calc(var(--r-md) + 16px);
+  clip-path: inset(0 15px 0 0);
+}
+
+.titlebar-search-label > span {
   flex: 1;
   text-align: left;
   overflow: hidden;
@@ -272,7 +483,7 @@ button.crumb-title:hover {
 }
 
 .titlebar-search:hover {
-  border-color: var(--rule-strong);
+  --search-edge: var(--rule-strong);
   color: var(--ink-2);
 }
 
@@ -472,6 +683,12 @@ button.crumb-title:hover {
   display: flex;
   align-items: center;
   margin: 1px 0;
+  border-radius: var(--r-md);
+  transition: background var(--fast) var(--ease);
+}
+
+.side-item.is-branch {
+  margin: 0;
 }
 
 .side-open {
@@ -486,21 +703,81 @@ button.crumb-title:hover {
   text-align: left;
   color: var(--ink-2);
   font-size: var(--fs-ui);
+  transition: color var(--fast) var(--ease);
+}
+
+.side-item.is-branch .side-open {
+  height: 29px;
+  gap: 6px;
+}
+
+.side-item:hover {
+  background: var(--hover);
+}
+
+.side-item:hover .side-open {
+  color: var(--ink);
+}
+
+/* The open session is a sheet laid flat on the board. */
+.side-item.is-active {
+  background: var(--sheet);
+}
+
+.side-item.is-active .side-open {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.side-item.is-same-title:not(.is-active):not(:hover) .side-title {
+  color: var(--ink-3);
+}
+
+.side-tail {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding-right: 10px;
+  cursor: pointer;
+}
+
+.side-tree-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 5px;
+  margin-right: 5px;
+  border-radius: var(--r-xs);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
   transition:
     background var(--fast) var(--ease),
     color var(--fast) var(--ease);
 }
 
-.side-item:hover .side-open {
-  background: var(--hover);
+.side-tree-toggle:hover {
+  background: var(--sheet-2);
   color: var(--ink);
 }
 
-/* The open session is a sheet laid flat on the board. */
-.side-item.is-active .side-open {
-  background: var(--sheet);
-  color: var(--ink);
-  font-weight: 500;
+.side-tree-toggle.is-folded {
+  background: var(--sheet-2);
+  color: var(--ink-2);
+}
+
+@media (max-width: 720px) {
+  .side-tree-toggle {
+    min-width: 32px;
+    min-height: 32px;
+    justify-content: center;
+    padding: 0 6px;
+    margin-right: 2px;
+  }
 }
 
 .side-title {
@@ -543,7 +820,10 @@ button.crumb-title:hover {
 /* The menu button takes the time's place; a keyboard that reaches it hides the time too, or the two draw over each other. */
 .side-item:hover .side-time,
 .side-item.is-menu .side-time,
-.side-item:has(.side-more:focus-visible) .side-time {
+.side-item:has(.side-more:focus-visible) .side-time,
+.side-item:hover .side-tail,
+.side-item.is-menu .side-tail,
+.side-item:has(.side-more:focus-visible) .side-tail {
   visibility: hidden;
 }
 
@@ -553,10 +833,9 @@ button.crumb-title:hover {
   height: 32px;
   padding: 0 9px;
   border-radius: var(--r-md);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-line);
   background: var(--sheet);
   font-size: var(--fs-ui);
-  box-shadow: 0 0 0 3px var(--accent-wash);
 }
 
 .side-empty {
@@ -588,6 +867,30 @@ button.crumb-title:hover {
   font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--ink-3);
+}
+
+.side-folders-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* Folders gone from the disk, taken off in one go: quiet words beside the folder button, the count in them. */
+.side-clean {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.side-clean:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 /* A folder's row: the caret and name fold it, a new session and its menu sit at the right on hover. */
@@ -668,6 +971,10 @@ button.crumb-title:hover {
   padding-left: 24px;
 }
 
+.side-group.is-folder .side-item.is-branch .side-open {
+  padding-left: 24px;
+}
+
 .side-folder-empty {
   margin: 0;
   padding: 4px 10px 8px 24px;
@@ -697,6 +1004,43 @@ button.crumb-title:hover {
   white-space: nowrap;
   font-size: var(--fs-xs);
   font-weight: 400;
+  color: var(--ink-3);
+}
+
+/* A row a search found by its messages: the title on the first line, the line it found under it at full width.
+   The row grows past 32px; the padding sits on the text so a branch's rails still run the row's full height. */
+.side-open.has-snippet {
+  height: auto;
+  min-height: 32px;
+}
+
+.side-open.has-snippet .side-rails {
+  height: auto;
+}
+
+.side-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 0;
+}
+
+.side-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.side-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  line-height: 1.35;
   color: var(--ink-3);
 }
 
@@ -823,6 +1167,81 @@ button.crumb-title:hover {
   margin-right: 0;
 }
 
+/* ── column edges ──────────────────────────────────────────────────────── */
+
+/* The edge between a docked column and the conversation, dragged to change the column's width. It lies along the
+   conversation sheet's own edge: on the sidebar's side over the sheet's empty gutter, clear of the sidebar's
+   scrollbar; on the panel's side over the panel's margin, clear of the conversation's 8px scrollbar rail (base.css). Its line shows once
+   the pointer rests on it, and while it is dragged or has the keys. */
+.resize-handle {
+  grid-area: main;
+  position: relative;
+  z-index: var(--z-handle);
+  width: 7px;
+  color: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  transition: color var(--fast) var(--ease);
+}
+
+.resize-handle[data-edge='sidebar'] {
+  justify-self: start;
+  margin-left: -1px;
+}
+
+.resize-handle[data-edge='panel'] {
+  justify-self: end;
+  margin-right: -6px;
+}
+
+/* The line is drawn in the edge's own colour, which is what eases, so a theme switch repaints it at once (base.css). */
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  top: var(--r-lg);
+  bottom: calc(var(--sheet-margin) + var(--r-lg));
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.resize-handle:hover {
+  color: var(--accent-line);
+  transition-delay: 200ms;
+}
+
+.resize-handle.is-dragging,
+.resize-handle:focus-visible {
+  color: var(--accent);
+  transition-delay: 0s;
+}
+
+.resize-handle:focus-visible {
+  outline: none;
+}
+
+/* A shut column has no edge, except the one being dragged shut, which can be dragged out again. */
+.app:not(.has-sidebar) .resize-handle[data-edge='sidebar']:not(.is-dragging),
+.app:not(.has-panel) .resize-handle[data-edge='panel']:not(.is-dragging) {
+  display: none;
+}
+
+/* While an edge is dragged the pointer keeps its shape over everything, no text is selected, and a page in the
+   preview does not take the pointer. */
+.app.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.app.is-resizing * {
+  cursor: col-resize !important;
+}
+
+.app.is-resizing iframe {
+  pointer-events: none;
+}
+
 .scroll {
   position: relative;
   flex: 1;
@@ -830,6 +1249,14 @@ button.crumb-title:hover {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable both-edges;
+}
+
+/* On a phone the two empty gutters a stable gutter keeps took 16px of a 390px column; the bar there is a 3px mark
+   that comes only while the page scrolls (base.css), so it needs no room kept for it. */
+@media (max-width: 820px) {
+  .scroll {
+    scrollbar-gutter: auto;
+  }
 }
 
 .dock {
@@ -841,15 +1268,19 @@ button.crumb-title:hover {
   margin: 0 auto;
 }
 
-/* In place of the composer for a session this window only reads: a line on the ground, under a hairline. */
+/* In place of the composer for a session this window only reads: the composer's outline left empty, with no sheet
+   in it and no lift, and the reason inside. It had been a line under a hairline, which read as the page's footer and
+   left no box where the eye looks to type. */
 .follow-note {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   max-width: var(--column);
-  margin: 0 auto;
-  padding: 12px 4px 10px;
-  border-top: 1px solid var(--rule);
+  min-height: 52px;
+  margin: 0 auto 16px;
+  padding: 10px 10px 10px 16px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-lg);
   color: var(--ink-3);
   font-size: var(--fs-sm);
   line-height: 1.5;
@@ -857,12 +1288,11 @@ button.crumb-title:hover {
 
 .follow-note svg {
   flex: none;
-  margin-top: 2px;
 }
 
 .follow-note .btn {
   flex: none;
-  margin: -4px 0 -4px auto;
+  margin-left: auto;
 }
 
 /* ── welcome ───────────────────────────────────────────────────────────── */
@@ -882,6 +1312,13 @@ button.crumb-title:hover {
   flex-direction: column;
   align-items: flex-start;
   gap: 14px;
+}
+
+/* The mark over the question, quiet: a step under the heading's ink. */
+.welcome-mark {
+  flex: none;
+  margin: 0 0 -2px -3px;
+  color: var(--ink-2);
 }
 
 .welcome h1 {
@@ -973,6 +1410,11 @@ button.crumb-title:hover {
 .welcome-notice span {
   flex: 1;
   color: var(--ink-2);
+}
+
+/* The notice is a sentence or two read through, so in Chinese it takes the prose's leading (turns.css, .md). */
+:root:is(:lang(zh-CN), :lang(zh-TW)) .welcome-notice span {
+  line-height: 1.65;
 }
 
 /* A few ways to start, one under another on the composer's text edge: plain words, the next line of the page rather
@@ -1086,8 +1528,10 @@ button.crumb-title:hover {
 /* ── side panel ────────────────────────────────────────────────────────── */
 
 .workpanel {
+  --doc-ground: var(--board);
   grid-area: panel;
   width: var(--panel-w);
+  flex: none;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1100,15 +1544,66 @@ button.crumb-title:hover {
   display: none;
 }
 
-.dock-panel.has-panel .workpanel {
-  animation: dock-right var(--slow) var(--ease);
+.panel-column {
+  display: contents;
 }
 
-@keyframes dock-right {
-  from {
-    opacity: 0;
-    transform: translateX(10px);
-  }
+.dock-panel.has-panel .panel-column {
+  display: flex;
+  grid-area: panel;
+  position: relative;
+  min-height: 0;
+}
+
+.dock-panel.has-panel .panel-column > .resize-handle {
+  position: absolute;
+  inset: 0 auto 0 -1px;
+  margin: 0;
+}
+
+/* While the panel's edge glides (lib/glide.ts) the conversation keeps the width it will have and goes with the
+   sheet's edge, and the panel keeps its own width in its column, whose eased width is the whole way from the sheet's
+   edge and its margin to the window's edge: opened and shut the panel rides the sheet's edge, and given a new width
+   it takes it against the window's edge as the sheet's edge uncovers it or comes to it, the column clipping it. Shut,
+   the column stays in the grid with no width of its own until it is gone. What the motion runs past is clipped all
+   the time while the panel is docked, so that its end lets go of nothing that is laid out: the conversation's column
+   past a narrower sheet's edge, the panel past the window's. */
+.dock-panel {
+  overflow-x: clip;
+}
+
+.dock-panel > .main > .scroll {
+  overflow-x: hidden;
+}
+
+.dock-panel > .main > .dock {
+  overflow-x: clip;
+}
+
+.app[data-glide] > .panel-column {
+  display: flex;
+  grid-area: panel;
+  position: relative;
+  min-height: 0;
+}
+
+.app[data-glide='out'] > .panel-column {
+  width: 0;
+}
+
+.app[data-glide] > .panel-column > .workpanel {
+  display: flex;
+}
+
+/* The conversation's text and its goal paint in a space of their own, which a transform of nothing gives them, and a
+   glide moves them by whole pixels (lib/glide.ts): the page moves what was painted rather than painting the whole
+   conversation again on every frame. Kept wherever the panel docks, open or shut: given for the motion and taken back
+   after it, the transform laid the page out again once the motion was over, since it changes what the parts would
+   place a fixed child against, and the first frame of the motion painted them all again. Nothing in them is fixed:
+   popovers, the viewer, dialogs and tooltips stand in the body. The composer and the note in its place are left out:
+   in a space of their own the composer's suggestions would go under the goal, and they paint again in little time. */
+.app.dock-panel > .main > .scroll > :is(.timeline, .goal-card) {
+  translate: 0px;
 }
 
 .tabs {
@@ -1138,7 +1633,8 @@ button.crumb-title:hover {
   color: var(--ink);
 }
 
-.tabs [role='tab'].is-on::after {
+.tabs [role='tab'].is-on::after,
+.panel-tab.is-on::after {
   content: '';
   position: absolute;
   left: 8px;
@@ -1149,8 +1645,172 @@ button.crumb-title:hover {
   background: var(--accent);
 }
 
+/* The panel's own tabs and then the documents open in it, in one strip that scrolls sideways when they do not fit.
+   It reaches over the strip's rule, so the mark under the tab shown lies on the rule, and it is where its tabs are
+   measured from, to bring the one shown into view. */
+.tab-list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  align-self: stretch;
+  min-width: 0;
+  margin-bottom: -1px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+/* Tabs out of view to a side: a hairline and a faint shade at that edge of the strip, the way a sheet's edge shows
+   there is more under it. Inset, so they stay at the edge while the tabs scroll. */
+.tabs.is-more-before .tab-list {
+  box-shadow: inset 1px 0 0 var(--rule-strong), inset 10px 0 8px -8px var(--rule);
+}
+
+.tabs.is-more-after .tab-list {
+  box-shadow: inset -1px 0 0 var(--rule-strong), inset -10px 0 8px -8px var(--rule);
+}
+
+.tabs.is-more-before.is-more-after .tab-list {
+  box-shadow:
+    inset 1px 0 0 var(--rule-strong),
+    inset 10px 0 8px -8px var(--rule),
+    inset -1px 0 0 var(--rule-strong),
+    inset -10px 0 8px -8px var(--rule);
+}
+
+.tabs [role='tab']:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -6px;
+  border-radius: var(--r-md);
+}
+
+.tabs-rule {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 12px 6px 0;
+  background: var(--rule-strong);
+}
+
+/* A file or a turn's changes open in the panel: its name, and a cross shown on the tab shown and under the pointer.
+   The documents' tabs narrow together before the strip scrolls, down to the icon, a few letters and the cross. */
+.panel-tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 88px;
+  height: 41px;
+}
+
+.tabs .panel-tab-name {
+  min-width: 0;
+  max-width: 220px;
+  padding-right: 4px;
+  overflow: hidden;
+}
+
+.panel-tab-name svg {
+  flex: none;
+  color: var(--ink-4);
+}
+
+.tabs .panel-tab.is-on .panel-tab-name {
+  color: var(--ink);
+}
+
+.panel-tab.is-on .panel-tab-name svg {
+  color: var(--ink-3);
+}
+
+.panel-tab-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel-tab-text.mono {
+  font-size: var(--fs-sm);
+  font-weight: 400;
+}
+
+.panel-tab-folder {
+  flex: none;
+  color: var(--ink-4);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+.tab-close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  opacity: 0;
+  transition:
+    opacity var(--fast) var(--ease),
+    background-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.panel-tab.is-on .tab-close,
+.panel-tab:hover .tab-close,
+.panel-tab:focus-within .tab-close {
+  opacity: 1;
+}
+
+/* With no pointer to rest on a tab, every cross shows. */
+@media (hover: none) {
+  .tab-close {
+    opacity: 1;
+  }
+}
+
+/* A narrow panel: the documents' tabs give way to the icon and a few letters sooner, the strip still scrolling. */
+@media (max-width: 900px) {
+  .panel-tab {
+    min-width: 72px;
+  }
+
+  .tabs .panel-tab-name {
+    max-width: 160px;
+  }
+
+  .panel-tab-folder {
+    display: none;
+  }
+}
+
+.tab-close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tab-close:active {
+  background: var(--press);
+}
+
+.panel-max {
+  margin-left: 4px;
+}
+
 .panel-close {
   margin-left: auto;
+}
+
+/* A file, a picture or a turn's changes shown in the panel: in the place of the panel's own tab, on the same ground
+   and at the same level, from edge to edge (the documents' styles are with the file view below). */
+.panel-doc {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
 .panel-body {
@@ -1360,10 +2020,10 @@ button.crumb-title:hover {
   color: var(--ink);
 }
 
+/* The mark bare on the paper, its register showing: the pairing page's one picture. */
 .remote-gate-mark {
-  width: 64px;
-  height: 64px;
-  border-radius: 14px;
+  flex: none;
+  color: var(--ink);
 }
 
 .remote-gate h1 {
@@ -1374,16 +2034,71 @@ button.crumb-title:hover {
 }
 
 .remote-gate p {
-  max-width: 34ch;
+  max-width: 340px;
   margin: 0;
-  font-size: var(--fs-body);
-  line-height: 1.55;
+  line-height: 1.65;
   color: var(--ink-2);
 }
 
 .remote-gate p.remote-gate-hint {
   font-size: var(--fs-sm);
+  line-height: 1.65;
   color: var(--ink-3);
+}
+
+.remote-gate-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(360px, 100%);
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
+  background: var(--sheet);
+  text-align: left;
+}
+
+.remote-gate-callout p {
+  max-width: none;
+  font-size: var(--fs-sm);
+}
+
+.remote-gate-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(340px, 100%);
+  margin-top: 4px;
+}
+
+.remote-gate-btn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
+
+.remote-gate-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.remote-gate-secondary .btn {
+  min-height: 38px;
+}
+
+.remote-gate-error {
+  color: var(--del);
+  font-size: var(--fs-sm);
+}
+
+.remote-gate-divider {
+  width: min(220px, 60%);
+  height: 1px;
+  margin: 4px 0;
+  background: var(--rule);
 }
 
 .picker {
@@ -1460,13 +2175,22 @@ button.crumb-title:hover {
     box-shadow: none;
   }
 
+  .titlebar-search::before,
+  .titlebar-search-label::before {
+    display: none;
+  }
+
+  .titlebar-search-label {
+    flex: none;
+  }
+
   .titlebar-search:hover {
     border-color: transparent;
     background: var(--hover);
     color: var(--ink);
   }
 
-  .titlebar-search > span:not(.keys),
+  .titlebar-search-label > span,
   .titlebar-search .keys,
   .crumb-folder,
   .crumb-sep,
@@ -1481,6 +2205,10 @@ button.crumb-title:hover {
 
   .dock {
     padding: 0 10px 8px;
+  }
+
+  .follow-note {
+    margin-bottom: 0;
   }
 
   .welcome {
@@ -1540,12 +2268,90 @@ button.crumb-title:hover {
   color: var(--del);
 }
 
-/* A session that branched from another: a small fork mark before its title. */
+/* A session that branched from another: a small fork mark (with generation when multi-level), or nested tree rails + locus badge. */
 .side-branch {
   flex: none;
   display: inline-flex;
+  align-items: center;
+  gap: 2px;
   margin-right: -3px;
   color: var(--ink-3);
+}
+
+.side-branch.is-multi {
+  padding: 1px 4px;
+  margin-right: -2px;
+  border-radius: var(--r-xs);
+  background: var(--sheet-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.1;
+}
+
+.side-rails {
+  flex: none;
+  display: inline-flex;
+  align-self: stretch;
+  height: 29px;
+  margin-right: -2px;
+}
+
+.side-rail {
+  position: relative;
+  width: 13px;
+  height: 100%;
+}
+
+.side-rail.is-pipe::before,
+.side-rail.is-tee::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: var(--rule-strong);
+}
+
+.side-rail.is-tee::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 6px;
+  height: 1px;
+  background: var(--rule-strong);
+}
+
+.side-rail.is-elbow::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: -1px;
+  height: calc(50% + 1px);
+  width: 7px;
+  border-left: 1px solid var(--rule-strong);
+  border-bottom: 1px solid var(--rule-strong);
+  border-bottom-left-radius: 3px;
+}
+
+.side-fork-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 4.5px;
+  border-radius: var(--r-xs);
+  background: var(--sheet-2);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.side-item.is-active .side-fork-tag {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 /* ── files named in answers ────────────────────────────────────────────── */
@@ -1555,7 +2361,7 @@ button.crumb-title:hover {
   display: inline-flex;
   align-items: baseline;
   max-width: 100%;
-  padding: 0.12em 0.42em 0.12em 0.34em;
+  padding: 0.08em 0.38em 0.08em 0.32em;
   border-radius: var(--r-xs);
   background: var(--sheet-2);
   color: var(--ink);
@@ -1563,6 +2369,7 @@ button.crumb-title:hover {
   font-size: 0.86em;
   line-height: 1.45;
   white-space: nowrap;
+  text-indent: 0;
   vertical-align: baseline;
   cursor: pointer;
   transition: background var(--fast) var(--ease);
@@ -1577,11 +2384,35 @@ button.crumb-title:hover {
   outline-offset: 0;
 }
 
-.file-ref-icon {
+/* The mark of what the file is, drawn by the chip itself from the glyph's mask (markdown.ts fileMarkRules). */
+.md .file-ref::before,
+.md a[data-local][data-kind]::before {
+  content: '';
   flex: none;
   align-self: center;
+  width: 13px;
+  height: 13px;
   margin-right: 4px;
-  color: var(--ink-3);
+  background-color: var(--ink-3);
+  -webkit-mask: var(--file-mark) center / 13px 13px no-repeat;
+  mask: var(--file-mark) center / 13px 13px no-repeat;
+}
+
+/* A link to a file here keeps its words, led by the mark of what the file is, set on the line as the chip's is. */
+.md a[data-local][data-kind]::before {
+  display: inline-block;
+  margin-right: 3px;
+  background-color: currentColor;
+  vertical-align: -0.12em;
+}
+
+/* In the system's high contrast colours a mask is drawn in the text's colour, as a glyph's lines are. */
+@media (forced-colors: active) {
+  .md .file-ref::before,
+  .md a[data-local][data-kind]::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
 }
 
 .file-ref-name {
@@ -1594,85 +2425,392 @@ button.crumb-title:hover {
   color: var(--ink-3);
 }
 
-/* The file itself, over the conversation: numbered lines, the named ones marked, as an editor shows them. */
-.file-view {
+/* In running prose, let long filenames break cleanly at structural `<wbr>` boundaries on every width
+   rather than dropping the entire chip onto the next line and leaving a wide right-edge gap. Table cells
+   keep `.md td .file-ref` intact. */
+.answer .md :is(p, li, blockquote) .file-ref {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.answer .md :is(p, li, blockquote) .file-ref::before {
+  content: '\2060';
+  display: inline;
+  width: auto;
+  height: auto;
+  padding-left: 13px;
+  margin-right: 4px;
+  -webkit-mask: var(--file-mark) left center / 13px 13px no-repeat;
+  mask: var(--file-mark) left center / 13px 13px no-repeat;
+}
+
+.answer .md :is(p, li, blockquote) .file-ref-name {
+  overflow: visible;
+}
+
+.answer .md :is(p, li, blockquote) .file-ref.md-long-token .file-ref-name {
+  word-break: break-all;
+}
+
+@media (max-width: 720px) {
+  .answer .md :is(p, li, blockquote) .file-ref {
+    padding: 0.04em 0.28em 0.06em;
+    font-size: 0.85em;
+  }
+}
+
+/* ── documents: a file, a picture, a turn's changes ───────────────────────
+
+   In the side panel a document lies flat on the panel's own ground, as the panel's own tabs do: no margin, frame or
+   plate of its own. Its tab names it and closes it, so all it has over its content is one quiet line (the bar), ruled
+   off from it by a hairline; its content (lines of code, Markdown read, a table, a picture) is on the same ground.
+   Over the page (a phone, or under a sheet over the window) it is a sheet of the conversation's paper, with a title
+   line first. --doc-ground is that ground, for what must be opaque on it (a header held while rows scroll). */
+
+.file-view,
+.changes-view {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.file-view.is-inline,
+.changes-view.is-inline {
+  flex: 1;
+}
+
+.file-view:not(.is-inline) {
+  --doc-ground: var(--paper);
   width: min(980px, 100%);
   height: min(80vh, 920px);
   border-radius: var(--r-lg);
   border: 1px solid var(--rule-strong);
-  background: var(--sheet);
+  background-color: var(--paper);
+  background-image: var(--paper-texture);
+  background-size: var(--texture-size);
   box-shadow: var(--highlight), var(--shadow-2);
   overflow: hidden;
   animation: pop var(--slow) var(--ease);
 }
 
-.file-view-head {
+/* The title of a document over the page: its icon, its name, the cross. The bar under it closes the header. */
+.doc-title {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
-  padding: 10px 10px 10px 16px;
-  border-bottom: 1px solid var(--rule);
+  min-height: 46px;
+  padding: 8px 8px 2px 16px;
 }
 
-.file-view-icon {
+.doc-title-icon {
   flex: none;
   color: var(--ink-3);
 }
 
-.file-view-title {
+.doc-title-name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-title-close {
+  flex: none;
+}
+
+/* One line over a document: where it is and what it is, quiet, on the left; its few tools on the right. It is the
+   height of the preview's bar, so every tab of the panel starts its content at the same line. */
+.doc-bar,
+.html-sandbox-bar,
+.preview-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  min-width: 0;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.doc-bar-where {
   display: flex;
   flex: 1;
   align-items: baseline;
-  gap: 12px;
   min-width: 0;
-}
-
-.file-view-name {
-  flex: none;
-  font-size: var(--fs-ui);
-  font-weight: 500;
-  color: var(--ink);
+  overflow: hidden;
   white-space: nowrap;
 }
 
-.file-view-at {
-  font-weight: 400;
-  color: var(--ink-3);
+.doc-bar-where > * + *::before {
+  content: '\00b7';
+  margin: 0 7px;
+  color: var(--ink-4);
 }
 
-.file-view-folder {
+/* A long folder gives way first, then the facts; the line it was opened at stays. */
+.doc-bar-folder {
+  flex: 0 6 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+}
+
+.doc-bar-at {
+  flex: none;
+  color: var(--ink-2);
+}
+
+.doc-bar-fact {
+  flex: none;
+}
+
+.doc-bar-fact:last-child,
+.doc-bar-where .changes-sum {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--fs-sm);
-  color: var(--ink-3);
 }
 
-.file-view-actions {
+.doc-bar-tools {
   display: flex;
   flex: none;
+  align-items: center;
+  align-self: stretch;
   gap: 2px;
 }
 
+/* The ways to see a document, as words: the one shown in ink with a short rule under it on the bar's own rule. */
+.view-switch {
+  display: inline-flex;
+  flex: none;
+  align-self: stretch;
+  margin-right: 6px;
+}
+
+.view-switch-btn {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: stretch;
+  padding: 0 7px;
+  color: var(--ink-3);
+  font: 500 var(--fs-xs) / 1 var(--font-sans);
+  white-space: nowrap;
+  transition: color var(--fast) var(--ease);
+}
+
+.view-switch-btn:hover {
+  color: var(--ink);
+}
+
+.view-switch-btn.is-on {
+  color: var(--ink);
+}
+
+.view-switch-btn.is-on::after {
+  content: '';
+  position: absolute;
+  right: 7px;
+  bottom: -1px;
+  left: 7px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--ink-3);
+}
+
+.view-switch-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -6px;
+  border-radius: var(--r-sm);
+}
+
+.btn.is-active {
+  background: var(--sheet);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--rule-strong);
+}
+
+/* A page run in a sandbox, on the document's ground: pointing on the left, the size it is laid out at and the page
+   before the edit on the right, the page itself framed by a hairline as the preview's is. */
+.html-sandbox {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.html-sandbox-bar {
+  padding-left: 8px;
+}
+
+.html-sandbox-bar .view-switch {
+  margin: 0 0 0 auto;
+}
+
+.html-sandbox-stage {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.html-sandbox-frame,
+.media-compare-wrap {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+}
+
+.html-sandbox-frame {
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+}
+
+.html-sandbox-iframe {
+  display: block;
+  border: 0;
+  transform-origin: top left;
+  background: #fafaf8;
+}
+
+.html-sandbox-before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.media-image.is-before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 36px;
+  margin-left: -18px;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 3;
+}
+
+.split-divider::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--sheet);
+  box-shadow: 0 0 0 1px rgba(20, 20, 22, 0.45);
+}
+
+.split-divider:focus-visible {
+  outline: none;
+}
+
+.split-divider:focus-visible .split-knob {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.split-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+.split-knob::before,
+.split-knob::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--ink-2);
+}
+
+.split-knob::before { left: 10px; }
+.split-knob::after { right: 10px; }
+
+.split-tag {
+  position: absolute;
+  top: 8px;
+  z-index: 2;
+  padding: 3px 7px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font: 500 var(--fs-xs) / 1.2 var(--font-sans);
+  pointer-events: none;
+}
+
+.split-tag.is-before { left: 8px; }
+.split-tag.is-after { right: 8px; }
+
+/* A word about the file under its bar (another file ends the same way; JSON that does not parse). */
 .file-view-note {
+  flex: none;
   margin: 0;
-  padding: 8px 16px;
-  font-size: var(--fs-sm);
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
   color: var(--ink-3);
 }
 
+.file-view-note.is-fault {
+  border-left: 2px solid var(--fault-line);
+  background: var(--fault-wash);
+  color: var(--fault-ink);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+/* The lines, on the document's own ground: no plate of code colour inside the panel. */
 .file-view-code {
   flex: 1;
+  min-height: 0;
   overflow: auto;
-  background: var(--code-bg);
   font: var(--fs-sm) / 20px var(--font-mono);
 }
 
+.file-view-code:focus {
+  outline: none;
+}
+
 .file-view-code .dl {
-  padding: 8px 0 12px;
+  padding: 6px 0 20px;
 }
 
 .file-view-empty {
@@ -1685,65 +2823,690 @@ button.crumb-title:hover {
   font-size: var(--fs-ui);
 }
 
+/* Lines this session changed: a thin mark beside their numbers, as an editor's gutter shows them. */
+.file-view-code .dl-row.is-edit .dl-n {
+  box-shadow: inset -2px 0 0 color-mix(in oklab, var(--add) 65%, transparent);
+  color: var(--ink-3);
+}
+
+/* Matches of a search in the file, a highlighter's wash, the current one firmer. */
+.dl-hit {
+  border-radius: 2px;
+  background: var(--find-hit);
+  color: inherit;
+}
+
+.dl-hit.is-now {
+  background: var(--find-now);
+  box-shadow: 0 0 0 1px var(--rule-strong);
+  color: var(--ink);
+}
+
+/* Find in the file: a second line under the bar, on the same ground. */
+.file-find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.file-find-icon {
+  flex: none;
+  margin-right: 8px;
+  color: var(--ink-4);
+}
+
+.file-find-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--ink);
+  font: var(--fs-sm) var(--font-mono);
+}
+
+.file-find-input::placeholder {
+  color: var(--ink-4);
+  font-family: var(--font-sans);
+}
+
+.file-find-count {
+  flex: none;
+  padding: 0 6px;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.file-find-count.is-none {
+  color: var(--fault);
+}
+
+/* A file seen as what it is rather than as its source, on the same ground as its lines. */
+.file-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.file-preview-md {
+  max-width: 76ch;
+  margin: 0 auto;
+  padding: 18px 22px 40px;
+}
+
+/* An SVG in the middle, as large as fits; its see-through parts over a check of the ground's own faint rule. */
+.file-preview-svg {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 24px;
+}
+
+.svg-picture {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 64px;
+  object-fit: contain;
+  background: conic-gradient(var(--rule) 25%, transparent 0 50%, var(--rule) 0 75%, transparent 0) 0 0 / 14px 14px;
+}
+
+.svg-picture[data-unsized] {
+  width: 100%;
+  height: 100%;
+}
+
+/* A table of CSV: ruled lines, figures set right in even widths, the header held while the rows scroll. */
+.sheet-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.sheet-table th,
+.sheet-table td {
+  max-width: 36ch;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--rule);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.sheet-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom-color: var(--rule-strong);
+  background: var(--doc-ground);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.sheet-table .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-table .sheet-n {
+  width: 1%;
+  padding-right: 8px;
+  color: var(--ink-4);
+  font-size: var(--fs-xs);
+  text-align: right;
+  user-select: none;
+}
+
+.sheet-table tbody tr:hover td {
+  background: var(--hover);
+}
+
+.sheet-more {
+  margin: 0;
+  padding: 10px 14px 16px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+/* A file an answer named that is no text, in the file view's sheet (MediaView): a picture, a player or a PDF's pages
+   on the table under the header, what the file is and the view's own controls in a strip under them; any other file
+   described on the sheet, set where the header's name starts. */
+.media-player {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.media-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.media-stage.is-wait {
+  align-items: center;
+  justify-content: center;
+}
+
+.media-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Sized by the view, fitted or at its own size; margin: auto centres it only while it fits, so a picture larger than
+   the table scrolls to every edge. */
+.media-stage.is-image {
+  padding: 16px;
+}
+
+.media-image {
+  flex: none;
+  max-width: none;
+  margin: auto;
+  outline: 1px solid var(--rule);
+  /* Transparent parts on a checkerboard, as picture editors show them: behind the picture and nowhere else. */
+  background: conic-gradient(var(--sheet-3) 25%, var(--sheet) 0 50%, var(--sheet-3) 0 75%, var(--sheet) 0) 0 0 / 16px 16px;
+}
+
+.media-image.is-loading {
+  visibility: hidden;
+}
+
+.media-stage.is-zoomable .media-image {
+  cursor: zoom-in;
+}
+
+.media-stage.is-zoomable:not(.is-fit) .media-image {
+  cursor: zoom-out;
+}
+
+.media-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.media-video.is-waiting {
+  visibility: hidden;
+}
+
+/* A player's controls, in the page's hand: a play key, a hairline bar with a playhead, the time, sound, full screen. */
+.media-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--rule);
+}
+
+.media-time {
+  flex: none;
+  padding: 0 6px 0 2px;
+  font: var(--fs-xs) / 1 var(--font-mono);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.media-time-of {
+  color: var(--ink-3);
+}
+
+.media-seek {
+  position: relative;
+  flex: 1;
+  min-width: 48px;
+  height: 24px;
+  margin: 0 8px;
+}
+
+.media-seek-track {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 3px;
+  margin-top: -1.5px;
+  overflow: hidden;
+  border-radius: 1.5px;
+  background: var(--rule-strong);
+}
+
+.media-seek-done {
+  position: absolute;
+  inset: 0;
+  background: var(--ink-2);
+  transform: scaleX(var(--at, 0));
+  transform-origin: left;
+  will-change: transform;
+}
+
+.media-seek input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.media-seek input:disabled {
+  cursor: default;
+}
+
+/* Reached from the keys, the seek bar is a control like the buttons beside it: the accent ring round the bar, with the
+   app's small corners, and its mark in the accent. Never the browser's ring round the bare input. */
+.media-seek input:focus-visible {
+  outline: none;
+}
+
+.media-seek:has(input:focus-visible) {
+  border-radius: var(--r-xs);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.media-seek input:focus-visible::-webkit-slider-thumb {
+  background: var(--accent);
+}
+
+.media-seek input:focus-visible::-moz-range-thumb {
+  background: var(--accent);
+}
+
+.media-seek input::-moz-focus-outer {
+  border: 0;
+}
+
+.media-seek input::-moz-range-progress {
+  background: transparent;
+}
+
+.media-seek input::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+
+.media-seek input::-webkit-slider-thumb {
+  width: 3px;
+  height: 14px;
+  margin-top: 5px;
+  border-radius: 1.5px;
+  background: var(--ink);
+  appearance: none;
+}
+
+.media-seek input:disabled::-webkit-slider-thumb {
+  background: var(--ink-4);
+}
+
+.media-seek input::-moz-range-track {
+  background: transparent;
+}
+
+.media-seek input::-moz-range-thumb {
+  width: 3px;
+  height: 14px;
+  border: 0;
+  border-radius: 1.5px;
+  background: var(--ink);
+}
+
+/* Full screen, the player is on the viewer's dark ground with its controls in the viewer's ink. */
+.media-player:fullscreen,
+.media-player:fullscreen .media-stage,
+.media-player:fullscreen .media-controls {
+  background: var(--viewer-bg);
+}
+
+.media-player:fullscreen .media-controls {
+  border-top-color: transparent;
+}
+
+.media-player:fullscreen :is(.icon-btn, .media-time, .media-time-of) {
+  color: var(--viewer-ink);
+}
+
+.media-player:fullscreen .media-seek-track {
+  background: color-mix(in srgb, var(--viewer-ink) 28%, transparent);
+}
+
+.media-player:fullscreen .media-seek-done {
+  background: var(--viewer-ink);
+}
+
+.media-player:fullscreen .media-seek input::-webkit-slider-thumb {
+  background: var(--viewer-ink);
+}
+
+.media-player:fullscreen .media-seek input::-moz-range-thumb {
+  background: var(--viewer-ink);
+}
+
+.media-player:fullscreen .media-foot {
+  display: none;
+}
+
+/* A sound: its file drawn large over the controls, in the middle of the table. */
+.media-stage.is-audio {
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+
+.media-audio {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  width: min(100%, 440px);
+}
+
+.media-audio .media-controls {
+  align-self: stretch;
+  border-top: 0;
+}
+
+/* On a phone the player's keys take a finger, 36 px, and the bar 32 px of height; the row still fits a 390 px screen
+   with the time beside it, so nothing scrolls sideways. */
+@media (max-width: 640px), (pointer: coarse) {
+  .media-controls {
+    gap: 0;
+    min-width: 0;
+    padding: 4px 6px;
+  }
+
+  .media-controls .icon-btn.is-small {
+    flex: none;
+    width: 36px;
+    height: 36px;
+  }
+
+  .media-seek {
+    min-width: 40px;
+    height: 32px;
+    margin: 0 6px;
+  }
+
+  .media-time {
+    padding: 0 4px 0 2px;
+  }
+}
+
+/* A PDF's pages, white paper on the table, as wide as the panel unless zoomed; wider ones scroll sideways. */
+.media-stage.is-pdf {
+  display: block;
+  padding: 16px;
+}
+
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  min-width: 100%;
+}
+
+.pdf-page {
+  flex: none;
+  outline: 1px solid var(--rule);
+  background: var(--page-paper);
+}
+
+.pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.media-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  padding: 3px 8px 3px 16px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+/* Under a player's controls the facts are one more line of the same strip. */
+.media-controls + .media-foot {
+  min-height: 24px;
+  padding-top: 0;
+  padding-bottom: 6px;
+  border-top: 0;
+}
+
+.media-foot-facts {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-foot-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.btn.media-zoom {
+  min-width: 52px;
+  padding: 0 6px;
+}
+
+.btn.media-zoom:disabled {
+  color: var(--ink-3);
+}
+
+/* A file described, or why it is not shown: on the sheet, a third of the way down, from where the header's name
+   starts. */
+.media-stage.is-facts,
+.media-stage.is-state {
+  display: block;
+  padding: min(12vh, 96px) 24px 32px 42px;
+}
+
+.media-about,
+.media-state {
+  max-width: 460px;
+}
+
+/* The icons' sheet drawn large with a fine line, set back so the sheet's own edge lines up with the text. */
+.media-mark {
+  position: relative;
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin: 0 0 12px -10px;
+  color: var(--ink-3);
+}
+
+.media-mark svg path {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.5px;
+}
+
+.media-state[data-problem='missing'] .media-mark svg path {
+  stroke-dasharray: 3 3;
+}
+
+.media-mark-ext {
+  position: absolute;
+  right: 10px;
+  bottom: 13px;
+  left: 10px;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-align: center;
+  color: var(--ink-2);
+}
+
+.media-audio .media-mark {
+  margin: 0;
+}
+
+.media-about-name,
+.media-state-title {
+  margin: 0 0 12px;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.media-state-title {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.media-about-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 24px;
+  margin: 0 0 22px;
+  font-size: var(--fs-ui);
+}
+
+.media-about-list dt {
+  color: var(--ink-3);
+}
+
+.media-about-list dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+}
+
+dd.media-about-where {
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+/* A file not found: its facts follow the title as the facts of a file follow its name. */
+.media-state-title + .media-about-list {
+  margin-top: 12px;
+}
+
+/* The places looked in, one a line, in the order they were looked in. */
+dd.media-searched {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.media-about-note,
+.media-state-detail {
+  margin: 16px 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.media-state-body {
+  margin: 0 0 18px;
+  font-size: var(--fs-ui);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.media-state-detail {
+  margin: -6px 0 18px;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 640px) {
   .scrim.file-view-scrim {
     padding: 0;
   }
 
-  .file-view {
+  .file-view:not(.is-inline) {
     width: 100%;
     height: 100%;
     border-radius: 0;
     border: 0;
   }
 
-  .file-view-folder {
-    display: none;
+  .media-stage.is-facts,
+  .media-stage.is-state {
+    padding-left: 16px;
   }
 }
 
-/* The page a session serves, in the side panel: what it can do in a bar over the page, the page taking the rest.
-   Widened, the panel takes about half the window, so a page meant for a desk is seen as it is laid out there. */
-.workpanel.is-wide {
-  width: min(52vw, 960px);
-}
+/* The page a session serves, in the side panel: what it can do in a bar over the page, the page taking the rest. The
+   panel's edge or its maximize button gives a page meant for a desk the room to be seen as it is laid out there. */
 
 .preview {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
   min-height: 0;
-  padding: 8px 10px 10px;
 }
 
 .preview-bar {
-  display: flex;
-  align-items: center;
   gap: 4px;
-  min-width: 0;
+  padding-left: 8px;
 }
 
+/* Pointing at the page: words and a crosshair, no frame until it is on, when it takes the accent's wash. */
 .preview-point {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--rule-strong);
+  height: 26px;
+  padding: 0 8px;
   border-radius: var(--r-sm);
   color: var(--ink-2);
   font-size: var(--fs-sm);
+  transition:
+    background-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
 }
 
-.preview-point:hover {
-  background: var(--sheet);
+.preview-point:hover:not(:disabled) {
+  background: var(--hover);
   color: var(--ink);
 }
 
-.preview-point.is-on {
-  border-color: var(--accent);
+.preview-point:disabled {
+  color: var(--ink-4);
+}
+
+.preview-point.is-on,
+.preview-point.is-on:hover {
   background: var(--accent-wash);
   color: var(--accent);
 }
@@ -1761,16 +3524,19 @@ button.crumb-title:hover {
 }
 
 .preview-hint {
+  flex: none;
   margin: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--rule);
   color: var(--accent);
   font-size: var(--fs-xs);
 }
 
+/* The page from edge to edge under the bar, as a browser shows it. */
 .preview-frame {
   flex: 1;
   width: 100%;
   min-height: 0;
-  border: 1px solid var(--rule);
-  border-radius: var(--r-sm);
+  border: 0;
   background: var(--sheet);
 }

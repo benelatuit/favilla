@@ -96,7 +96,7 @@ export const reviewTool: ToolDef<ReviewInput> = {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const r = await ctx.runSubagent({ description: 'Review the change', prompt, agent: 'explore' });
+    const r = await ctx.runSubagent({ description: 'Review the change', prompt, agent: 'explore', purpose: 'review' });
     if (r.error) return { content: `The review failed: ${r.error}${r.text ? `\nPartial report:\n${r.text}` : ''}`, isError: true };
     return {
       content: `Review of ${changed.length} changed file${changed.length === 1 ? '' : 's'}:\n${r.text || '(no report)'}`,

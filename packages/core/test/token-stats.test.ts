@@ -84,6 +84,11 @@ it('sums by day where the user is, model and folder, the same folder whatever it
   expect(rows[0].cwd).toBe('C:\\work\\alpha');
   const utc = await tokenStats(new SessionStore(path.join(home, 'sessions')), { tz: 'UTC' });
   expect(utc.rows.map((r) => r.day)).toEqual(['2026-03-10', '2026-03-10', '2026-03-11']);
+  const store = new SessionStore(path.join(home, 'sessions'));
+  expect((await tokenStats(store, { tz: 'America/Los_Angeles' })).rows).toEqual(rows);
+  logTokens(entry({ at: T + DAY, input: 17 }));
+  const fresh = await tokenStats(store, { tz: 'America/Los_Angeles' });
+  expect(fresh.rows.at(-1)).toMatchObject({ day: '2026-03-11', input: 17, requests: 1 });
 });
 
 it('counts a request whose provider said nothing of its tokens apart, as a request with no tokens known', async () => {

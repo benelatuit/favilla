@@ -19,6 +19,8 @@ let mainPlan: Reply[] = [];
 let childPlan: Reply[] = [];
 let childDelay = 0;
 let undoGate: Promise<void> | undefined;
+let lastMainTools: string[] = [];
+let lastMainSystem = '';
 const log: string[] = [];
 const reply = (res: http.ServerResponse, r: Reply) => {
   // A request the client gave up on (a stop) gets no answer.
@@ -63,6 +65,8 @@ const fake = http.createServer((req, res) => {
       return reply(res, childPlan.shift() ?? { text: 'Report: the project has one file, a.ts.' });
     }
     log.push('main');
+    lastMainSystem = system;
+    lastMainTools = Array.isArray(json.tools) ? json.tools.map((t: { function?: { name?: string } }) => t.function?.name ?? '') : [];
     const r = mainPlan.shift() ?? { text: 'Done.' };
     if (r.delay) await new Promise((resolve) => setTimeout(resolve, r.delay));
     return reply(res, r);
@@ -111,7 +115,7 @@ describe('sub-agents in the background', () => {
     const s = await rt.start({ cwd: project, model: 'fake/m1' });
     await s.send('Survey the project in the background and read a.ts meanwhile.');
     const first = s.messages.flatMap((m) => m.parts).find((p) => p.type === 'tool_result' && p.name === 'agent') as { content: string; display?: { background?: boolean } };
-    expect(first.content).toMatch(/Running in the background/);
+    expect(first.content).toMatch(/Background agent/);
     expect(first.display?.background).toBe(true);
     // The main agent read a.ts and finished its turn before the sub-agent answered.
     expect(log.indexOf('child')).toBeGreaterThan(-1);
@@ -138,6 +142,45 @@ describe('sub-agents in the background', () => {
     expect(seen).toContain('tool.end');
     expect(seen).not.toContain('tool.progress');
   }, 30_000);
+
+  it('wakes an idle child with its finite shell result before reporting to the parent', async () => {
+    childDelay = 0;
+    childPlan = [
+      { call: { name: 'shell', args: { command: 'node -e "setTimeout(()=>console.log(12345),3500)"', background: true } } },
+      { text: 'Waiting on the background job.' }, { text: 'Post-wakeup report: 12345.' },
+    ];
+    mainPlan = [{ call: { name: 'agent', args: { description: 'Print', prompt: 'Run the delayed check.', type: 'general' } } }, { text: 'Done.' }];
+    const s = await rt.start({ cwd: project, model: 'fake/m1' });
+    const childEnds: string[] = [], hints: string[] = [];
+    s.on(e => {
+      if (e.type !== 'subagent') return;
+      if (e.event.type === 'turn.end') childEnds.push(e.event.turn);
+      if (e.event.type === 'tool.end') hints.push(e.event.result.content);
+    });
+    await s.send('Use a sub-agent to run the delayed check.');
+    expect(hints.join(' ')).toContain('they wake you');
+    expect(new Set(childEnds).size).toBe(2);
+    const result = s.messages.flatMap(m => m.parts).find(p => p.type === 'tool_result' && p.name === 'agent');
+    expect(result?.type === 'tool_result' && result.content).toContain('Post-wakeup report: 12345.');
+  }, 30_000);
+
+  it('keeps a child shell job under the call that launched its agent', async () => {
+    childDelay = 0;
+    childPlan = [{ call: { name: 'shell', args: { command: 'echo child-job', background: true } } }, { text: 'Finished.' }];
+    mainPlan = [{ call: { name: 'agent', args: { description: 'Print', prompt: 'Print one line.', type: 'general', files: ['a.ts'] } } }, { text: 'Finished.' }];
+    const s = await rt.start({ cwd: project, model: 'fake/m1' });
+    const states: string[] = [];
+    s.on(e => { if (e.type === 'shell.jobs') states.push(e.jobs[0].state); });
+    await s.send('Have a sub-agent print its line.');
+    const agent = s.messages.flatMap(m => m.parts).find(p => p.type === 'tool_call' && p.name === 'agent');
+    expect(states[0], s.messages.flatMap(m => m.parts).filter(p => p.type === 'tool_result').map(p => p.content).join('\n')).toBe('running');
+    expect(states.at(-1)).toBe('ended');
+    const [job] = s.liveState().shellJobs;
+    expect(job).toMatchObject({ parentCallId: agent?.type === 'tool_call' && agent.id, state: 'ended', exitCode: 0, lastLine: 'child-job' });
+    expect(job.ownerSessionId).not.toBe(s.id);
+    expect(await s.shellJobOutput(job.ownerSessionId, job.jobId, 3, 100)).toMatchObject({ output: 'child-job' });
+    expect(await s.shellJobOutput(s.id, job.jobId, 3, 100)).toBeNull();
+  }, 30000);
 
   it('files a background sub-agent may change are its own until it reports', async () => {
     log.length = 0;
@@ -326,7 +369,7 @@ describe('what a sub-agent may do and what is recorded', () => {
     mainPlan = [{ call: { name: 'agent', args: { description: 'Edit', prompt: 'Edit a.ts.', type: 'general', files: ['a.ts'] } } }, { text: 'Understood.' }];
     const s = await rt.start({ cwd: project, model: 'fake/m1', mode: 'plan' });
     await s.send('Change a.ts through a sub-agent.');
-    expect(textOf(s.messages[0])).toMatch(/Plan mode is on[^]*present_plan/);
+    expect(textOf(s.messages[0])).toMatch(/Plan mode is active[^]*present_plan/);
     const r = s.messages.flatMap((m) => m.parts).find((p) => p.type === 'tool_result' && p.name === 'agent') as { content: string; isError?: boolean };
     expect(r.isError).toBe(true);
     expect(r.content).toMatch(/Plan mode is on/);
@@ -355,37 +398,99 @@ describe('what a sub-agent may do and what is recorded', () => {
 describe('when the agent may hand work out', () => {
   const agentResults = (s: { messages: { parts: { type: string; name?: string }[] }[] }) => s.messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_result' && p.name === 'agent') as unknown as { content: string; isError?: boolean }[];
 
-  it('not before it has looked at the work itself: it is told to, and goes on alone', async () => {
+  it('hides the agent tool and refuses unasked or prohibited delegation by default (explicit policy)', async () => {
     log.length = 0;
     childDelay = 0;
-    mainPlan = [{ call: { name: 'agent', args: { description: 'Exports', prompt: 'What does a.ts export?' } } }, { call: { name: 'read', args: { paths: ['a.ts'] } } }, { text: 'a.ts exports a.' }];
+    delete process.env.FAVILLA_SUBAGENTS;
+    mainPlan = [
+      { call: { name: 'agent', args: { description: 'Exports', prompt: 'What does a.ts export?' } } },
+      { call: { name: 'read', args: { paths: ['a.ts'] } } },
+      { text: 'a.ts exports a.' },
+    ];
     const s = await rt.start({ cwd: project, model: 'fake/m1' });
-    await s.send('What does a.ts export?');
+    await s.send('该会话不用子代理，看看 a.ts 导出了什么？');
+    expect(lastMainTools).not.toContain('agent');
+    expect(lastMainSystem).not.toContain('Delegate to `agent`');
     const [refused] = agentResults(s);
     expect(refused.isError).toBe(true);
-    expect(refused.content).toMatch(/^Not started: look at the work yourself first/);
+    expect(refused.content).toMatch(/only run when the user explicitly asks/);
     expect(log).not.toContain('child');
     expect(textOf(s.messages.at(-1)!)).toBe('a.ts exports a.');
   }, 30_000);
 
-  it('after looking, two a turn; a user who asks for sub-agents lifts both limits', async () => {
+  it('exposes the agent tool and runs sub-agents under explicit policy once the user asks to delegate', async () => {
     log.length = 0;
     childDelay = 0;
-    const read = { call: { name: 'read', args: { paths: ['a.ts'] } } };
+    delete process.env.FAVILLA_SUBAGENTS;
     const agent = (d: string) => ({ call: { name: 'agent', args: { description: d, prompt: 'Report on a.ts.' } } });
-    mainPlan = [read, read, read, agent('One'), agent('Two'), agent('Three'), { text: 'Done.' }];
-    const s = await rt.start({ cwd: project, model: 'fake/m1' });
-    await s.send('Look into a.ts.');
-    const results = agentResults(s);
-    expect(results.slice(0, 2).every((r) => !r.isError)).toBe(true);
-    expect(results[2].content).toMatch(/^Not started: 2 sub-agents already ran this turn/);
-    expect(log.filter((x) => x === 'child')).toHaveLength(2);
-    // Asked for, they start at once and past two.
-    log.length = 0;
     mainPlan = [agent('One'), agent('Two'), agent('Three'), { text: 'Done.' }];
     const asked = await rt.start({ cwd: project, model: 'fake/m1' });
     await asked.send('Use three sub-agents to look into a.ts.');
+    expect(lastMainTools).toContain('agent');
     expect(agentResults(asked).every((r) => !r.isError)).toBe(true);
     expect(log.filter((x) => x === 'child')).toHaveLength(3);
+  }, 30_000);
+
+  it('in auto policy, requires looking first and caps unasked sub-agents at two per turn', async () => {
+    log.length = 0;
+    childDelay = 0;
+    process.env.FAVILLA_SUBAGENTS = 'auto';
+    try {
+      const rtAuto = createRuntime(project, { interactive: false });
+      try {
+        mainPlan = [
+          { call: { name: 'agent', args: { description: 'Exports', prompt: 'What does a.ts export?' } } },
+          { call: { name: 'read', args: { paths: ['a.ts'] } } },
+          { text: 'a.ts exports a.' },
+        ];
+        const s1 = await rtAuto.start({ cwd: project, model: 'fake/m1' });
+        await s1.send('What does a.ts export?');
+        expect(lastMainTools).toContain('agent');
+        const [refused] = agentResults(s1);
+        expect(refused.isError).toBe(true);
+        expect(refused.content).toMatch(/^Not started: Inspect the codebase yourself first/);
+
+        log.length = 0;
+        const read = { call: { name: 'read', args: { paths: ['a.ts'] } } };
+        const agent = (d: string) => ({ call: { name: 'agent', args: { description: d, prompt: 'Report on a.ts.' } } });
+        mainPlan = [read, read, read, agent('One'), agent('Two'), agent('Three'), { text: 'Done.' }];
+        const s2 = await rtAuto.start({ cwd: project, model: 'fake/m1' });
+        await s2.send('Look into a.ts.');
+        const results = agentResults(s2);
+        expect(results.slice(0, 2).every((r) => !r.isError)).toBe(true);
+        expect(results[2].content).toMatch(/^Not started: Turn sub-agent limit \(2\) reached/);
+        expect(log.filter((x) => x === 'child')).toHaveLength(2);
+      } finally {
+        rtAuto.dispose();
+      }
+    } finally {
+      delete process.env.FAVILLA_SUBAGENTS;
+    }
+  }, 30_000);
+
+  it('blocks delegation even when asked if policy is off', async () => {
+    log.length = 0;
+    childDelay = 0;
+    process.env.FAVILLA_SUBAGENTS = 'off';
+    try {
+      const rtOff = createRuntime(project, { interactive: false });
+      try {
+        mainPlan = [
+          { call: { name: 'agent', args: { description: 'One', prompt: 'Report on a.ts.' } } },
+          { text: 'Handled directly.' },
+        ];
+        const s = await rtOff.start({ cwd: project, model: 'fake/m1' });
+        await s.send('Use a sub-agent to look into a.ts.');
+        expect(lastMainTools).not.toContain('agent');
+        const [refused] = agentResults(s);
+        expect(refused.isError).toBe(true);
+        expect(refused.content).toMatch(/Sub-agents are turned off/);
+        expect(log).not.toContain('child');
+      } finally {
+        rtOff.dispose();
+      }
+    } finally {
+      delete process.env.FAVILLA_SUBAGENTS;
+    }
   }, 30_000);
 });

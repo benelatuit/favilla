@@ -120,7 +120,7 @@ describe('plan mode', () => {
     efforts.length = 0;
     await s.send('Change a.txt.');
     expect(efforts).toEqual(['high', 'high', 'high']);
-    expect(words(s.messages[0])).toMatch(/Plan mode is on[^]*present_plan/);
+    expect(words(s.messages[0])).toMatch(/Plan mode is active[^]*present_plan/);
     const [refused, looked] = results(s);
     expect(refused.isError).toBe(true);
     expect(refused.content).toMatch(/Plan mode is on, so this was not run: it writes a file/);

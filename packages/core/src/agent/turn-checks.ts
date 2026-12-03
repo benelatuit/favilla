@@ -103,7 +103,7 @@ export function asksForDocuments(text: string): boolean {
 }
 
 /** A file of the kind the documents section is about: a document, a sheet, slides, a table of data. */
-export const DOCUMENT_FILE = /\.(?:docx?|xlsx?|pptx?|csv|tsv)$/i;
+export const DOCUMENT_FILE = /\.(?:docx?|xlsx?|pptx?|pdf|odt|ods|odp|csv|tsv)$/i;
 
 /**
  * The request asks for a standalone prose document or report (a README, postmortem, design or migration proposal,
@@ -113,7 +113,7 @@ export const DOCUMENT_FILE = /\.(?:docx?|xlsx?|pptx?|csv|tsv)$/i;
 const WRITTEN_DOC_GENRES =
   /\b(?:post-?mortems?|incident reports?|outage (?:reports?|notices?)|root-?cause (?:analysis|reports?)|release notes|change-?logs?|migration (?:plans?|proposals?|guides?)|design (?:docs?|documents?|proposals?)|architecture (?:docs?|documents?)|technical (?:proposals?|one-?pagers?)|one-?pagers?|audit reports?|investigation reports?|runbooks?)\b|复盘(?:报告|文档)?|(?:事故|故障|调查|排查|审计|技术|分析|研究)报告|发布说明|发版说明|更新说明|更新日志|变更日志|产品介绍|(?:故障|事故|公开)通告|(?:设计|迁移|改造|架构|技术)方案|(?:架构|使用|开发|运维|接口)(?:文档|指南|手册)/i;
 const WRITTEN_DOC_ACTION_EN =
-  /\b(?:write|draft|author|prepare|update|revise|document|put together|fill in)\b[^.!?\n]{0,65}\b(?:readme(?:\.md)?|contributing(?:\.md)?|changelog(?:\.md)?|documentation|user guides?|developer guides?|manuals?|proposals?|[\w./-]+\.(?:md|mdx|rst|adoc))\b/i;
+  /\b(?:write|draft|author|create|prepare|update|revise|document|put together|fill in)\b[^.!?\n]{0,65}\b(?:readme(?:\.md)?|contributing(?:\.md)?|changelog(?:\.md)?|documentation|user guides?|developer guides?|manuals?|proposals?|[\w./-]+\.(?:md|mdx|rst|adoc))\b/i;
 const WRITTEN_DOC_ACTION_ZH =
   /(?:写|撰写|起草|整理|整理成|写成|编写|补|补齐|更新)(?:一份|一篇|一页|一个|一下)?[^。！？!?\n]{0,35}(?:readme(?:\.md)?|说明文档|项目文档|文档|报告|方案|指南|手册|[\w./-]+\.(?:md|mdx|rst|adoc))/i;
 const CODE_ARTIFACT_AFTER =
@@ -127,17 +127,37 @@ export function asksForWrittenDoc(text: string): boolean {
 /** A standalone prose document written in the project (not read-only context like reading README.md during code work). */
 export const WRITTEN_DOC_FILE = /\.(?:md|mdx|rst|adoc|docx)$/i;
 
+/** A standalone repository/docs prose document whose creation implies standalone-document rules even if the prompt did not name a report genre. */
+export const STANDALONE_DOC_PATH = /^(?:docs[\\/][^\\/]+|(?:README|CHANGELOG|CONTRIBUTING|ARCHITECTURE|POSTMORTEM|RELEASE[-_]?NOTES|MIGRATION|RUNBOOK|DESIGN))\.(?:md|mdx|rst|adoc)$/i;
+
 /** A plain-text standalone prose document whose sentences can be checked directly on disk. */
 export const PROSE_DOC_FILE = /\.(?:md|mdx|rst|adoc)$/i;
 
 /** A source file, as opposed to a document, a picture or data: what the engineering standards are for. */
 export const CODE_FILE = /\.(?:go|tsx?|jsx?|mjs|cjs|py|rs|java|kts?|c|cc|cpp|h|hpp|cs|rb|php|swift|scala|lua|sh|ps1|vue|svelte|html?|css|scss|sql)$/i;
 
-/** The user asks for sub-agents, work side by side, or work in the background. */
-const AGENTS = /\bsub-?agents?\b|\bagents?\b[^.\n]{0,20}\b(?:in parallel|at once|side by side)|\bin parallel\b|\bin the background\b|\bdelegat|子代理|子智能体|并行|分头|同时(?:跑|做|查|开)|后台|委派/i;
+/**
+ * The user explicitly asked to delegate work to sub-agents (not merely mentioning a background server, parallel HTTP calls,
+ * sub-agent code in the repo, or ruling sub-agents out such as "该会话不用子代理" / "do not use sub-agents").
+ */
+const NO_AGENTS_ZH =
+  /(?:不要|别|禁止|不能|不准|不用|勿|无需|不必|不许|没让|没有让)(?:用|开|派|使用|调用|启动|走|让|搞)?[^，,。！？!?；;\n]{0,16}(?:子代理|子\s*agent|sub-?agents?|子智能体|委托|委派|外包)/gi;
+const AGENTS_EN =
+  /\b(?:use|spawn|launch|dispatch|start|run|have|via|through|with|ask|send)\b[^.!?\n]{0,45}\b(?:sub-?agents?|agents?\s+(?:in parallel|at once|side by side))\b|\bsub-?agents?\b[^.!?\n]{0,25}\b(?:to|for|on|in)\b|\bagents?\b[^.!?\n]{0,20}\b(?:in parallel|at once|side by side)\b|\bdelegat(?:e|ing)\b|\bsurvey\b[^.!?\n]{0,35}\bin the background\b/i;
+const AGENTS_ZH =
+  /(?:用|使用|开|派|叫|让|启动|上|走|通过|靠)\s*(?:几个|两个|三个|四个|\d+\s*个|一个|一名|多个|一批)?\s*(?:子代理|子\s*agent|sub-?agents?|子智能体)|(?:子代理|子\s*agent|sub-?agents?|子智能体)\s*(?:去|来|跑|查|做|改|写|负责|处理|合并|并行)|(?:交给|委托(?:下|一下|给|到|出去)?|委派(?:给|到)?|外包(?:给|出去)?|分派给)\s*(?:子代理|子\s*agent|sub-?agents?|[a-z0-9._/-]{2,}|他|它)/i;
 
 export function asksForAgents(text: string): boolean {
-  return AGENTS.test(text);
+  const clean = withoutProhibitions(text).replace(NO_AGENTS_ZH, ' ');
+  const agent = '(?:sub[ -]?agents?|子\\s*(?:代[理里]|agents?|智能体)|6\\.2\\s*a\\w*|astra)';
+  const run = '(?:使用|调用|启动|开启|开|派|让|用|走|交给|委托|委派|分派|外包)';
+  if (new RegExp(`(?:不要|别|不用|不许|不能|不准|禁止|无需|莫要|没让|没有让)[^，。！？；\\n]{0,32}(?:${agent}|后台)|${agent}[^，。！？；\\n]{0,12}(?:不要|别|禁止)`, 'i').test(text) ||
+      /\b(?:no|never|without|do not|don't|don't want to|not to|avoid|instead of)\b[^.!?;\n]{0,40}\b(?:sub[ -]?agents?|delegat\w*)\b/i.test(text)) return false;
+  // A component name or a discussion of delegation is not permission to run one.
+  if (/\bsub[ -]?agents?\s+(?:code|module|class|tests?|implementation|docs?|policy|support|tool)\b/i.test(clean) ||
+      /(?:子代理|子智能体|子\s*agent)(?:的)?(?:代码|模块|实现|接口|文档|工具|配置)/i.test(clean)) return false;
+  return AGENTS_EN.test(clean) || AGENTS_ZH.test(clean) || /子代[理里]|后台[^，。！？\n]{0,8}(?:研究|修|跑|执行)|(?:挂个|派个|用|使用|交给|让)\s*(?:6\.2\s*a\w*|astra)/i.test(clean) ||
+    new RegExp(`${run}\\s*(?:.{0,6}?)${agent}(?:来|去|并行|一起|帮|做|处理|查|跑|[,，。.!！?？\\s]|$)|${agent}\\s*(?:并行|帮忙|分别|各自|一起)`, 'i').test(clean);
 }
 
 /** A check runs a checker, a runner's check subcommand, or a script named for the job it does. */
@@ -162,7 +182,7 @@ const SUBCOMMAND = new Map<string, RegExp>(Object.entries({
   playwright: /^test$/,
   cypress: /^run$/,
 }));
-const TAKES_VALUE = new Set(['-C', '-d', '--distribution', '-p', '-w', '-f', '-s', '--prefix', '--cwd', '--directory', '--filter', '--package', '--workspace', '--project', '--project-dir', '--manifest-path', '--config', '--file', '--settings']);
+const TAKES_VALUE = new Set(['-C', '-F', '-d', '--dir', '--distribution', '-p', '-w', '-f', '-s', '--prefix', '--cwd', '--directory', '--filter', '--package', '--workspace', '--project', '--project-dir', '--manifest-path', '--config', '--file', '--settings']);
 const NODE_VALUE = new Set(['--require', '-r', '--import', '--loader', '--conditions']);
 const CHECK_SHELL = /^(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd)$/;
 const SHELL_LITERAL = /'(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*"/g;
@@ -181,7 +201,7 @@ interface ShellCommand {
   input?: string;
 }
 
-function* simpleCommands(line: string): Generator<ShellCommand> {
+export function* simpleCommands(line: string): Generator<ShellCommand> {
   const bodies: string[] = [];
   const variables = new Map<string, string>();
   const block = (body: string, stdin: boolean) => {
@@ -379,6 +399,20 @@ const CODE_WORD = /`[^`\n]+`|\b\w+\.(?:go|tsx?|jsx?|py|rs|java|cc?|cpp|h|rb|php|
 /** A request that names something in the code, so looking it up ahead of the first step can save that step. */
 export function namesCode(text: string): boolean {
   return CODE_WORD.test(text);
+}
+
+const CODE_LOCATE_ASK =
+  /\b(?:where\s+is|which\s+file|find\s+(?:where|the\s+code|the\s+bug|out\s+what\s+is\s+wrong)|how\s+does\b.+\bwork|investigate|diagnose|refactor|bug\s+report|reports?\s*:)\b|哪个文件|在哪|定位|排查|报错|卡顿|源码|哪里实现|找出问题/i;
+
+/**
+ * Whether a request inside a code repository benefits from prefetching code locations before Request 1:
+ * either it explicitly names code tokens (`namesCode`), or it is a substantive bug-fix / code-location ask.
+ */
+export function wantsCodeLocate(text: string): boolean {
+  if (namesCode(text)) return true;
+  const trimmed = text.trim();
+  if (trimmed.length < 18) return false;
+  return asksToFix(trimmed) || CODE_LOCATE_ASK.test(trimmed);
 }
 
 const ENGLISH_WORDS = new Set('the a an is are was were be been it its this that these those to of and or in on at for with from by as not no do does did can could should would will how what why when where which who if then there here please i you we my your our me us'.split(' '));

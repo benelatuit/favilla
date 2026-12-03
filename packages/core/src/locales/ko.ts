@@ -1,6 +1,10 @@
 // 한국어, by the English text. Filled from the Chinese by scripts/translate-ui.mts, which keeps
 // what is here: a line corrected by hand stays.
 const words: Record<string, string> = {
+  "No such shell job in this session.": "이 세션에서 해당 셸 작업을 찾을 수 없습니다.",
+  "This shell job has already ended.": "이 셸 작업은 이미 종료되었습니다.",
+  "Use 1 to 200 lines and 1 to 65536 bytes.": "줄 수는 1에서 200까지, 바이트 수는 1에서 65536까지 지정하세요.",
+  "This request method is not supported for this shell job action.": "이 셸 작업에는 해당 요청 메서드를 사용할 수 없습니다.",
   "Binary file: {before} → {after} bytes": "바이너리 파일: {before} → {after}바이트",
   "This would erase the folder {target}.": "폴더 {target}이 지워집니다.",
   "This would destroy repository history at {target}.": "{target}의 리포지토리 기록이 사라집니다.",

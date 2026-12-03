@@ -41,6 +41,6 @@ it('says what the cache says once the file is there, and keeps the parsed file',
   let listing!: ReturnType<typeof catalog.providerListing>;
   expect(cacheReads(() => (listing = catalog.providerListing(p)))).toBe(1);
   expect(listing.models.map((m) => m.id).sort()).toEqual(['found-1', 'found-2', 'model-0']);
-  expect(listing).toEqual({ configured: catalog.isConfigured(p), models: catalog.models('relay'), error: catalog.discoveryError('relay') });
+  expect(listing).toEqual({ configured: catalog.isConfigured(p), models: catalog.models('relay'), error: catalog.discoveryError('relay'), fetched: expect.any(Number) });
   expect(cacheReads(() => catalog.providerListing(p))).toBe(0);
 });

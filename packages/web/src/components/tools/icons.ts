@@ -1,54 +1,16 @@
-import type { ReactNode } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { commandText, mcpParts, stepWhat, toolKind, toolTarget, type ToolKind } from '../../lib/steps';
-import {
-  Binoculars,
-  Camera,
-  Compass,
-  EnvelopeSimple,
-  FilePlus,
-  Files,
-  FileText,
-  Globe,
-  ListChecks,
-  MagnifyingGlass,
-  NotePencil,
-  PaintBrush,
-  PencilSimpleLine,
-  Plug,
-  Pulse,
-  Question,
-  SealCheck,
-  TerminalWindow,
-  TreeStructure,
-} from '../icons';
+import { PIXEL_KINDS } from './pixel-tools';
+import { PixelToolIcon } from './PixelToolIcon';
 
 export type Kind = ToolKind;
 export { commandText, mcpParts, stepWhat, toolKind, toolTarget };
+export { PixelToolIcon };
 
-export const ICONS: Record<Kind, (p: { size: number }) => ReactNode> = {
-  read: FileText,
-  write: FilePlus,
-  edit: PencilSimpleLine,
-  patch: PencilSimpleLine,
-  shell: TerminalWindow,
-  job: Pulse,
-  grep: MagnifyingGlass,
-  glob: Files,
-  todo: ListChecks,
-  task: TreeStructure,
-  web: Globe,
-  websearch: Binoculars,
-  shot: Camera,
-  mcp: Plug,
-  ask: Question,
-  plan: Compass,
-  goal: ListChecks,
-  check: SealCheck,
-  note: NotePencil,
-  mail: EnvelopeSimple,
-  draw: PaintBrush,
-  other: FileText,
-};
+/** Each kind's still icon at a size: its pixel tool at rest, the picture its motion starts from and comes home to. */
+export const ICONS = Object.fromEntries(
+  PIXEL_KINDS.filter((k): k is Kind => k !== 'look').map((kind) => [kind, ({ size }: { size: number }) => createElement(PixelToolIcon, { kind, size })]),
+) as Record<Kind, (p: { size: number }) => ReactNode>;
 
 export const VERB: Record<Kind, string> = {
   read: 'Read',
@@ -72,10 +34,12 @@ export const VERB: Record<Kind, string> = {
   note: 'Note',
   mail: 'Mail',
   draw: 'Paint',
+  checkpoint: 'Restore point',
   other: 'Tool',
 };
 
-export const FILE_KINDS: readonly Kind[] = ['read', 'write', 'edit'];
+/** Steps whose line names files: by their names, with the folder they share faint after them. */
+export const PATH_KINDS: readonly Kind[] = ['read', 'write', 'edit', 'patch'];
 
 /** "openai/gpt-6-luna" as "gpt-6-luna". */
 export const shortModel = (ref: string) => ref.split('/').pop() ?? ref;

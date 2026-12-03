@@ -52,6 +52,15 @@ export interface DesignMeasure {
   nestedBoxes?: number;
   /** The browser's own type (a serif body at its default margin) or prose wider than 960px. */
   bareType?: boolean;
+  /** Visible tables whose <tbody> cell colspan total does not match <thead>. */
+  tableColMismatches?: number;
+  /** Multi-line CJK display headings (h1–h3) set with sub-1.12 line-height so rows collide. */
+  tightCjkHeadings?: number;
+  /** Visible headings (h1–h3) and how many immediately trail a short smaller explanatory sub-line. */
+  headingCount?: number;
+  subtitledHeadings?: number;
+  /** Compact control/tabular workbench where most visible characters live inside tables, buttons, and form controls. */
+  workbench?: boolean;
 }
 
 /** Shared in-page sRGB canvas colour reader (handles oklch/lab/color-mix), alpha compositing, luminance and saturation. */
@@ -68,8 +77,8 @@ export const MEASURE_SCRIPT = String.raw`(() => {
   ${DOM_COLOUR_PRELUDE}
   const rgb = (c) => { const v = rgba(c); return v[3] >= 0.05 ? v.slice(0, 3) : null; };
   const key = (c) => c.map((v) => Math.round(v / 16)).join(',');
-  const sizes = {}, fams = {}, colours = new Set(), lines = [], texts = [], all = [];
-  let chars = 0, han = 0, labels = 0, gradients = 0, glows = 0, blurs = 0, emoji = 0, fold = 0, picture = 0, boxes = 0, pills = 0;
+  const sizes = {}, proseSizes = {}, fams = {}, colours = new Set(), lines = [], proseLines = [], texts = [], all = [];
+  let chars = 0, proseChars = 0, chromeChars = 0, han = 0, labels = 0, gradients = 0, glows = 0, blurs = 0, emoji = 0, fold = 0, picture = 0, boxes = 0, pills = 0;
   for (const el of document.querySelectorAll('body *')) {
     if (!shown(el)) continue;
     all.push(el);
@@ -77,13 +86,18 @@ export const MEASURE_SCRIPT = String.raw`(() => {
     const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
     if (own) {
       const fs = Math.round(parseFloat(s.fontSize)), n = own.length, h = (own.match(/[㐀-鿿]/g) || []).length;
+      const inCodeOrChrome = !!el.closest('pre,code,kbd,samp,svg,button,input,select,label,th,td,thead,tfoot,[role=tab],[role=button]');
       sizes[fs] = (sizes[fs] || 0) + n; chars += n; han += h; texts.push([el, n]);
+      if (inCodeOrChrome) chromeChars += n;
+      else { proseSizes[fs] = (proseSizes[fs] || 0) + n; proseChars += n; }
       const f = s.fontFamily.split(',')[0].replace(/["']/g, '').trim(); fams[f] = (fams[f] || 0) + n;
       const c = rgb(s.color); if (c && sat(c) > 0.35 && Math.max(...c) > 60) colours.add(key(c));
       if (s.textTransform === 'uppercase' && fs <= 13 && parseFloat(s.letterSpacing) > 0.5) labels++;
       emoji += (own.match(/\p{Emoji_Presentation}/gu) || []).length;
       if (top < FOLD) fold += h ? h / 2 : own.split(/\s+/).length;
-      lines.push([fs, parseFloat(s.lineHeight) / fs || 1.2, n]);
+      const lh = parseFloat(s.lineHeight) / fs || 1.2;
+      lines.push([fs, lh, n]);
+      if (!inCodeOrChrome) proseLines.push([fs, lh, n]);
     }
     const bg = rgb(s.backgroundColor);
     if (bg && area > 2000 && sat(bg) > 0.35 && Math.max(...bg) > 60) colours.add(key(bg));
@@ -153,19 +167,54 @@ export const MEASURE_SCRIPT = String.raw`(() => {
   const bareBody = !!(bs && bareFont && parseFloat(bs.marginLeft) === 8 && page[0] > 250 && page[1] > 250 && page[2] > 250);
   const wideProse = W >= 1000 && all.some((el) => el.tagName === 'P' && (el.innerText || '').trim().length >= 90 && el.getBoundingClientRect().width > 960);
   const bareType = bareBody || wideProse;
+  let tableColMismatches = 0, tightCjkHeadings = 0, headingCount = 0, subtitledHeadings = 0;
+  for (const tbl of document.querySelectorAll('table')) {
+    if (!shown(tbl)) continue;
+    const trs = [...tbl.querySelectorAll('tr')].filter((tr) => tr.closest('table') === tbl && shown(tr));
+    if (trs.length < 2) continue;
+    const cols = (tr) => [...tr.children].filter((c) => (c.tagName === 'TH' || c.tagName === 'TD') && shown(c)).reduce((a, c) => a + (c.colSpan || 1), 0);
+    const headRow = trs.find((tr) => tr.parentElement?.tagName === 'THEAD' || [...tr.children].some((c) => c.tagName === 'TH'));
+    if (!headRow) continue;
+    const headCols = cols(headRow);
+    if (headCols < 2) continue;
+    const bodyRows = trs.filter((tr) => tr !== headRow && tr.parentElement?.tagName !== 'THEAD' && tr.parentElement?.tagName !== 'TFOOT');
+    if (bodyRows.some((tr) => { const c = cols(tr); return c > 0 && c !== headCols; })) tableColMismatches++;
+  }
+  for (const hd of document.querySelectorAll('h1,h2,h3')) {
+    if (!shown(hd)) continue;
+    const txt = (hd.innerText || '').trim();
+    const hs = getComputedStyle(hd), hfs = parseFloat(hs.fontSize) || 16, hlh = parseFloat(hs.lineHeight) / hfs || 1.2;
+    const hr = hd.getBoundingClientRect();
+    if ((txt.match(/[㐀-鿿]/g) || []).length >= 2 && hr.height > hfs * 1.45 && hlh < 1.12) tightCjkHeadings++;
+    if (txt && hfs >= 16) {
+      headingCount++;
+      const sib = hd.nextElementSibling;
+      if (sib && /^(P|DIV|SPAN|SMALL)$/i.test(sib.tagName) && shown(sib) && !sib.querySelector('button,input,select,table,ul,ol,img,svg,canvas')) {
+        const stxt = (sib.innerText || '').replace(/\s+/g, ' ').trim();
+        const sfs = parseFloat(getComputedStyle(sib).fontSize) || 14;
+        const sr = sib.getBoundingClientRect();
+        if (stxt.length >= 6 && stxt.length <= 84 && sfs <= hfs * 0.72 && sr.top - hr.bottom >= -4 && sr.top - hr.bottom <= 20 && sr.height <= sfs * 3.4) subtitledHeadings++;
+      }
+    }
+  }
   const order = Object.entries(sizes).sort((a, b) => b[1] - a[1]);
-  const body = +(order[0] || [16])[0];
+  const proseOrder = Object.entries(proseSizes).sort((a, b) => b[1] - a[1]);
+  const body = +(proseChars >= 24 && proseOrder[0] ? proseOrder[0] : order[0] || [16])[0];
   let cum = 0, used = 0;
   for (const [, v] of order) { if (cum >= chars * 0.95) break; cum += v; used++; }
-  const atBody = lines.filter((l) => l[0] === body);
+  const cjk = han > chars * 0.3;
+  const activeLines = proseChars >= 24 ? proseLines : lines;
+  const atBody = activeLines.filter((l) => l[0] === body);
+  const defaultLh = cjk ? 1.7 : 1.5;
+  const workbench = H <= 1350 && chars > 0 && chromeChars >= chars * 0.45;
   return {
     sizes: used, body, scale: Math.round(10 * Math.max(body, ...lines.map((l) => l[0])) / body) / 10,
-    lineHeight: Math.round(100 * atBody.reduce((a, l) => a + l[1], 0) / (atBody.length || 1)) / 100,
-    cjk: han > chars * 0.3, saturated: colours.size, labels, pillShare: boxes ? Math.round(100 * pills / boxes) : 0,
+    lineHeight: atBody.length ? Math.round(100 * atBody.reduce((a, l) => a + l[1], 0) / atBody.length) / 100 : defaultLh,
+    cjk, saturated: colours.size, labels, pillShare: boxes ? Math.round(100 * pills / boxes) : 0,
     gradients, glows, blurs, emoji, foldWords: Math.round(fold), pictureShare: Math.round(100 * picture / (W * H)),
     families: Object.entries(fams).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f]) => f),
     height: Math.round(H), groundChanges: Math.max(0, grounds - 1), groundColours: kinds.length, boxedText: chars ? Math.round(100 * boxed / chars) : 0, tiltedText: chars ? Math.round(100 * tilted / chars) : 0,
-    vividGround: Math.round(100 * vivid / (rows.length || 1)), nestedBoxes, bareType,
+    vividGround: Math.round(100 * vivid / (rows.length || 1)), nestedBoxes, bareType, tableColMismatches, tightCjkHeadings, headingCount, subtitledHeadings, workbench,
   };
 })()`;
 
@@ -176,11 +225,13 @@ export function designReport(m: DesignMeasure): string {
     if (!ok) outside.push(`- OUTSIDE THE BAR: ${line}. ${fix}`);
   };
   check(m.sizes <= 6, `${m.sizes} font sizes carry 95% of the text (bar: 6 or fewer)`, 'Fold the sizes into one 3–5 step scale.');
-  check(m.body >= 14 && m.body <= 20, `body ${m.body}px (bar: 14 to 20)`, 'Set body text between 14 and 19px.');
+  const minBody = m.workbench ? 12 : m.height <= 1100 ? 13 : 14;
+  check(m.body >= minBody && m.body <= 20, `body ${m.body}px (bar: ${minBody} to 20)`, `Set body text between ${minBody} and 19px.`);
   check(m.scale <= 6, `the largest type is ${m.scale} times the body (bar: 6 or less)`, 'Keep display headings near 2 to 5 times the body.');
   const [lo, hi] = m.cjk ? [1.6, 1.85] : [1.3, 1.72];
   check(m.lineHeight >= lo && m.lineHeight <= hi, `body line height ${m.lineHeight} (bar for ${m.cjk ? 'Chinese' : 'Latin'} text: ${lo} to ${hi})`, 'Set the body line height inside the bar.');
-  check(m.saturated <= 2, `${m.saturated} saturated colours (bar: 2 or fewer)`, 'Keep one accent; rest on neutrals.');
+  const maxSat = m.workbench ? 4 : 2;
+  check(m.saturated <= maxSat, `${m.saturated} saturated colours (bar: ${maxSat} or fewer)`, m.workbench ? 'Keep one primary accent plus semantic status hues (bid/ask/warn); rest on neutrals.' : 'Keep one accent; rest on neutrals.');
   check(m.labels <= 2, `${m.labels} small letter-spaced capital labels (bar: 2 or fewer)`, 'Remove micro-eyebrow labels above headings.');
   check(m.pillShare <= 10, `${m.pillShare}% of boxes are pill-shaped (bar: 10% or less)`, 'Use 0 to 8px radii instead of static pill badges.');
   check(m.gradients === 0, `${m.gradients} gradients (bar: none)`, 'Use flat fills instead of CSS gradients.');
@@ -198,6 +249,10 @@ export function designReport(m: DesignMeasure): string {
   check(m.tiltedText <= 5, `${m.tiltedText}% of the text is set at a tilt (bar: 5% or less)`, 'Set text straight.');
   check(m.vividGround <= 20, `${m.vividGround}% of the page's height lies on a saturated ground (bar: 20% or less)`, 'Rest the page on a quiet neutral ground.');
   check(!m.bareType, 'bare browser defaults or >960px-wide unmeasured body paragraphs', 'Set an explicit font stack, page margins (>= 24px desktop), and 50–75ch max-width on reading paragraphs.');
+  check((m.tableColMismatches ?? 0) === 0, `${m.tableColMismatches} table(s) have mismatched header vs body column counts`, 'Match <thead> column count and colspans with every <tbody> row so columns align.');
+  check((m.tightCjkHeadings ?? 0) === 0, `${m.tightCjkHeadings} multi-line Chinese heading(s) have tight line-height (< 1.12)`, 'Set line-height >= 1.15 on Chinese display headings so rows do not collide.');
+  const hc = m.headingCount ?? 0, sh = m.subtitledHeadings ?? 0;
+  check(!(hc >= 4 && sh >= Math.ceil(hc * 0.75)), `${sh} of ${hc} headings trail a formulaic small sub-caption`, 'Let section headings stand alone and cut straight to data, controls, or real prose instead of pairing every heading with an explanatory sub-line.');
   const summary = `${m.sizes} sizes, body ${m.body}px/${m.lineHeight}, ${m.boxedText}% boxed, type: ${m.families.join(', ') || 'none found'}`;
   return outside.length ? `${outside.join('\n')}\nSummary: ${summary}.` : `All design bars met (${summary}).`;
 }

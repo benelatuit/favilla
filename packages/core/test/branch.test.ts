@@ -3,7 +3,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ATTACHED } from '../src/prompt/attached';
+import type { Message } from '../src/types';
 import { openLines } from '../src/store/seal';
 
 // A whole session against a model server of our own: everything stays in a scratch home and costs nothing.
@@ -92,6 +94,37 @@ describe('branches', () => {
   it('refuses a message the session does not have', async () => {
     const s = await rt.start({ cwd: project, model: 'fake/m1' });
     await expect(rt.fork(s, 'nope', 'before')).rejects.toThrow(/not in this session/);
+  });
+
+  it('resends exactly the edited attachments, including image-only edits, and preserves old clients', async () => {
+    const s = await rt.start({ cwd: project, model: 'fake/m1' });
+    const original: Message = { id: 'original', role: 'user', origin: 'user', time: 1, parts: [
+      { type: 'text', text: 'old' + ATTACHED + 'old paste' },
+      ...['one','two'].map(name => ({ type: 'image' as const, name, mediaType: 'image/png', data: '', blob: rt.store.blobs.put(Buffer.from(name), false) })),
+    ] };
+    s.messages.push(original);
+    rt.store.saveMessage(s.meta, original);
+    const server = await startServer({ runtime: rt, token: 't' });
+    const sent = vi.spyOn(Object.getPrototypeOf(s), 'send').mockResolvedValue(undefined);
+    const fork = (fields: Record<string, unknown>) => fetch(`${server.url}api/sessions/${s.id}/fork`, {
+      method: 'POST', headers: { Authorization: 'Bearer t', 'Content-Type': 'application/json' }, body: JSON.stringify({ message: original.id, ...fields }),
+    });
+    try {
+      const text = ' edited' + ATTACHED + 'new paste ';
+      expect((await fork({ text, images: [] })).status).toBe(200);
+      expect(sent).toHaveBeenLastCalledWith(text, []);
+      const added = { mediaType: 'image/png', data: 'bmV3', name: 'new' };
+      expect((await fork({ text: '', images: [added, { keep: 1 }] })).status).toBe(200);
+      expect(sent).toHaveBeenLastCalledWith('', [{ type: 'image', ...added }, { type: 'image', name: 'two', mediaType: 'image/png', data: 'dHdv' }]);
+      expect((await fork({ text: 'legacy' })).status).toBe(200);
+      expect(sent).toHaveBeenLastCalledWith('legacy' + ATTACHED + 'old paste', [expect.objectContaining({name:'one',data:'b25l'}),expect.objectContaining({name:'two',data:'dHdv'})]);
+      expect((await fork({ images: [{ keep: 2 }], replace: true })).status).toBe(400);
+      expect(sent).toHaveBeenCalledTimes(3);
+      expect(s.messages[0]).toEqual(original);
+    } finally {
+      sent.mockRestore();
+      await server.close();
+    }
   });
 
   it('a branch of a session someone is at can ask them, whatever the runtime defaults to', async () => {

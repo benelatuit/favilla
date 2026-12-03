@@ -3,28 +3,32 @@ import { createPortal } from 'react-dom';
 import { api, type ServerEvent } from '../lib/api';
 import { useEverySecond } from '../lib/clock';
 import { useFollow } from '../lib/follow';
-import { fmtDuration } from '../lib/format';
+import { errorText, fmtDuration } from '../lib/format';
 import { useT } from '../lib/i18n';
 import { observeSession, setUi, useStore } from '../lib/store';
 import type { ChildView, Draft, DraftPart, RunningTool, SessionView, ToolResultPart } from '../lib/types';
-import { ArrowDown, TreeStructure, X } from './icons';
+import { TreeStructure, X } from './icons';
 import { Timeline } from './Timeline';
 import { ActivityLine, ChildLine, SessionScopeProvider, StopChild } from './ToolEntry';
+import { LatestButton } from './ui/LatestButton';
 
 const EMPTY_DRAFTS = new Map<string, Draft>();
 const EMPTY_RUNNING = new Map<string, RunningTool>();
 
-/** What the sub-agent is doing this moment, from its events: a step running, or thinking, writing, waiting. */
+/**
+ * What the sub-agent is doing this moment, from its events: a step running, or thinking, writing, waiting. The sheet
+ * lies over the page and owns the motion while it is open (lib/stir.ts): this line is what moves on it.
+ */
 function NowLine({ c }: { c: ChildView }) {
   const step = c.steps.at(-1);
   if (c.activity === 'tool' && step && !step.ended) {
     return (
       <div className="is-activity">
-        <ChildLine step={step} />
+        <ChildLine step={step} now />
       </div>
     );
   }
-  return <ActivityLine c={c} />;
+  return <ActivityLine c={c} now />;
 }
 
 type MessageEvent = Extract<ServerEvent, { type: 'message.added' | 'message.updated' }>;
@@ -171,7 +175,7 @@ export function ChildSheet() {
           setError(null);
         })
         .catch((e) => {
-          if (!controller.signal.aborted) setError({ id, message: (e as Error).message });
+          if (!controller.signal.aborted) setError({ id, message: errorText(e) });
         })
         .finally(() => {
           buffered = null;
@@ -269,9 +273,9 @@ export function ChildSheet() {
           )}
         </div>
         {!following && away && (
-          <button type="button" className="childsheet-latest" onClick={() => follow()}>
-            <ArrowDown size={14} /> {t('Latest')}
-          </button>
+          <div className="childsheet-latest">
+            <LatestButton onClick={() => follow()} />
+          </div>
         )}
       </aside>
     </div>,

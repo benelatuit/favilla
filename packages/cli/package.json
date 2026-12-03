@@ -1,6 +1,6 @@
 {
   "name": "@favilla/cli",
-  "version": "1.2.28",
+  "version": "1.2.81",
   "private": true,
   "type": "module",
   "bin": {
@@ -8,7 +8,9 @@
     "fav": "bin/favilla.mjs"
   },
   "scripts": {
-    "build": "node build.mjs"
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "test": "vitest run"
   },
   "dependencies": {
     "@favilla/core": "workspace:*",

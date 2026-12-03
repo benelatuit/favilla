@@ -58,6 +58,12 @@
   --del-wash: #f6e2dc;
   --warn: #82601a;
   --warn-wash: #f3e8cf;
+  /* A step that went wrong: fired-clay ochre, browner and quieter than the accent and the removal crimson, 5.2:1 on
+     the paper; its words a step nearer the ink, its rule and wash barely there (base.css says how they are used). */
+  --fault: #8f5a3e;
+  --fault-ink: #6b4b3c;
+  --fault-line: #dcc3ae;
+  --fault-wash: #f5ebdc;
   --find-hit: #efdcab;
   --find-now: #dcae4c;
 
@@ -146,6 +152,11 @@
   --del-wash: #3d2526;
   --warn: #d6ae60;
   --warn-wash: #3a3121;
+  /* A step that went wrong, by the fire: a dusty terracotta, 6.5:1 on the paper, its words lighter, rule and wash low. */
+  --fault: #c99a7c;
+  --fault-ink: #e2c6b0;
+  --fault-line: #5e4536;
+  --fault-wash: #2d241e;
   --find-hit: #4a3b1f;
   --find-now: #836418;
 

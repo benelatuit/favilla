@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { setLanguage, t, zh } from '../src/tui/i18n';
+import { coreWords } from '@favilla/core/i18n';
 import { guardReason } from '@favilla/core/guard/i18n';
 import type { ToolResultPart } from '@favilla/core';
 import { toolOutcomeDetail } from '../src/tui/format';
@@ -25,6 +26,14 @@ export function usedKeys(): Set<string> {
 }
 
 describe('terminal UI language', () => {
+  it.each(['de','es','fr','ja','ko','pt-BR','ru','zh-TW'] as const)('%s covers the complete English key set without language fallback', async lang => {
+    const words: Record<string,string> = (await import(`../src/tui/locales/${lang}.ts`)).default;
+    const available = { ...coreWords[lang], ...words };
+    expect(Object.keys(words).filter(k => !(k in zh))).toEqual([]);
+    expect(Object.keys(zh).filter(k => !available[k]?.trim())).toEqual([]);
+    for (const k of Object.keys(zh)) expect((available[k].match(/\{\w+\}/g) ?? []).sort(), k).toEqual((k.match(/\{\w+\}/g) ?? []).sort());
+  });
+
   it('has Chinese for every string it shows', () => {
     const missing = [...usedKeys()].filter((k) => !(k in zh));
     expect(missing).toEqual([]);

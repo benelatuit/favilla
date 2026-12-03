@@ -74,22 +74,14 @@ afterAll(async () => {
 const notes = (i: number) => JSON.stringify(bodies[i].messages).split(NOTE).length - 1;
 
 describe('a reply that only keeps track of the work', () => {
-  it('is told that it cost a request, twice a turn at most, and not when it comes with the work', async () => {
+  it('adds no reminder for tracking alone or with a read and preserves the prior messages', async () => {
     const { createRuntime } = await import('../src/runtime');
     const rt = createRuntime(project, { interactive: true });
     try {
       const s = await rt.start({ cwd: project, interactive: true });
       await s.send('Read a.txt and report.');
       expect(bodies.length).toBe(5);
-      expect(notes(0)).toBe(0);
-      // Criteria set alone: said once.
-      expect(notes(1)).toBe(1);
-      // A mark sent with a read is how it should be: nothing more is said.
-      expect(notes(2)).toBe(1);
-      // A mark alone: said a second time. A third reply of the kind passes without a word.
-      expect(notes(3)).toBe(2);
-      expect(notes(4)).toBe(2);
-      // The note follows the call's result, and the history before it is as it was sent.
+      expect(bodies.map((_, i) => notes(i))).toEqual([0, 0, 0, 0, 0]);
       expect(JSON.stringify(bodies[4].messages).startsWith(JSON.stringify(bodies[3].messages).slice(0, -1))).toBe(true);
     } finally {
       rt.dispose();

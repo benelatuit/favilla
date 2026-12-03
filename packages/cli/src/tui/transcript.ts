@@ -42,7 +42,7 @@ export function userText(m: Message): string {
  * as they were shown live, with runs of 2+ consecutive read-only steps compacted to a single line. The transcript
  * (ctrl+t) keeps every call and output in full.
  */
-export function replayItems(messages: Message[], blobs: Blobs, width: number, limit = 40): string[] {
+export function replayItems(messages: Message[], blobs: Blobs, width: number, limit = 40, cwd = process.cwd()): string[] {
   const shown = messages.filter((m) => !m.replay);
   const skip = rewritten(shown);
   const from = Math.max(0, shown.length - limit);
@@ -62,9 +62,9 @@ export function replayItems(messages: Message[], blobs: Blobs, width: number, li
     if (!pendingLooks.length) return;
     if (pendingLooks.length === 1) {
       const only = pendingLooks[0];
-      out.push(toolBlock(only.name, only.title, only.result, width));
+      out.push(toolBlock(only.name, only.title, only.result, width, cwd));
     } else {
-      out.push(compactLookBlock(pendingLooks, width));
+      out.push(compactLookBlock(pendingLooks, width, cwd));
     }
     pendingLooks.length = 0;
   };
@@ -89,7 +89,7 @@ export function replayItems(messages: Message[], blobs: Blobs, width: number, li
             pendingLooks.push({ name: p.name, title, result: r });
           } else {
             flushLooks();
-            out.push(toolBlock(p.name, title, r, width));
+            out.push(toolBlock(p.name, title, r, width, cwd));
           }
         }
       }
@@ -136,7 +136,7 @@ export function transcriptMarkdown(messages: Message[], blobs: Blobs, meta: { ti
 const MAX_RESULT_LINES = 400;
 
 /** The whole conversation for reading: every message, reasoning in full, each tool's output in full (up to a cap). */
-export function transcriptLines(messages: Message[], blobs: Blobs, width: number): string[] {
+export function transcriptLines(messages: Message[], blobs: Blobs, width: number, cwd = process.cwd()): string[] {
   const results = resultsOf(messages, blobs);
   const out: string[] = [];
   for (const m of messages) {
@@ -159,7 +159,7 @@ export function transcriptLines(messages: Message[], blobs: Blobs, width: number
         const r = results.get(p.id);
         out.push(paint('faint', `▸ ${p.name} ${JSON.stringify(p.input ?? {}).slice(0, 400)}`));
         if (!r) continue;
-        out.push(toolBlock(p.name, toolTitle(p.name, p.input), r, width));
+        out.push(toolBlock(p.name, toolTitle(p.name, p.input), r, width, cwd));
         const lines = strip(r.content).replace(/\r/g, '').split('\n');
         out.push(...lines.slice(0, MAX_RESULT_LINES).map((l) => paint('faint', `    ${l}`)));
         if (lines.length > MAX_RESULT_LINES) out.push(paint('faint', `    ${t('… {n} more lines', { n: lines.length - MAX_RESULT_LINES })}`));

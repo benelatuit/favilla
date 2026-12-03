@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { debug } from '../util/log';
 
@@ -10,7 +11,7 @@ import { debug } from '../util/log';
  *
  * Kept small: content is stored once across all snapshots and sessions of the folder, what the project's
  * .gitignore leaves out is left out here too, as are installs and builds, files over 20 MB and nested
- * repositories. Each snapshot is a commit of its own under refs/favilla/, so old ones are simply dropped.
+ * repositories. Snapshot trees are pinned under refs/favilla/, so old ones are simply dropped.
  * A folder too big to snapshot quickly is left to the file tools' own snapshots.
  */
 const EXCLUDE = [
@@ -81,10 +82,17 @@ function readBatch(buf: Buffer, asked: string[], out: Map<string, Buffer | null>
 
 /** Snapshots of one folder share an index: one at a time in this process. */
 const queues = new Map<string, Promise<unknown>>();
+const coldFolders = new Map<string, { shared: boolean }>();
+
+function lowerPriority(pid?: number) {
+  if (!pid) return;
+  try { os.setPriority(pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* exited or OS policy */ }
+}
 
 export class Shadow {
-  private last: { tree: string; commit: string } | null = null;
+  private last: string | null = null;
   private off: string | null = null;
+  private lowPriority = false;
 
   constructor(
     readonly cwd: string,
@@ -106,14 +114,16 @@ export class Shadow {
     // Bytes as they are on disk: no line-ending conversion, and no LFS filter (Git for Windows turns it on for every
     // repository; it would store pointers here and copy the content again under lfs/).
     const filters = ['filter.lfs.clean=', 'filter.lfs.smudge=', 'filter.lfs.process=', 'filter.lfs.required=false'].flatMap((c) => ['-c', c]);
-    return ['--git-dir', this.dir, '--work-tree', this.cwd, '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'core.quotepath=false', '-c', 'core.longpaths=true', '-c', 'gc.auto=0', '-c', 'advice.addEmbeddedRepo=false', ...filters, ...extra];
+    return ['--git-dir', this.dir, '--work-tree', this.cwd, '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'core.quotepath=false', '-c', 'core.longpaths=true', '-c', 'index.version=4', '-c', 'gc.auto=0', '-c', 'advice.addEmbeddedRepo=false', ...filters, ...extra];
   }
 
   private run(extra: string[], input?: string, ms = SLOW_MS, options?: { project?: boolean; env?: NodeJS.ProcessEnv }): Promise<{ code: number; out: string; err: string }> {
     return new Promise((resolve) => {
       const child = spawn('git', options?.project ? extra : this.args(extra), { cwd: this.cwd, env: { ...gitEnv(), ...options?.env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      if (this.lowPriority) lowerPriority(child.pid);
       let out = '';
       let err = '';
+      let inputError: Error | undefined;
       const timer = setTimeout(() => child.kill(), ms);
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
@@ -125,8 +135,10 @@ export class Shadow {
       });
       child.on('close', (code) => {
         clearTimeout(timer);
-        resolve({ code: code ?? -1, out, err });
+        resolve({ code: inputError ? -1 : code ?? -1, out, err: err || inputError?.message || '' });
       });
+      // A failed Git command can exit before it has read a whole batch of paths.
+      child.stdin.on('error', e => { inputError = e; });
       child.stdin.end(input ?? '');
     });
   }
@@ -136,7 +148,7 @@ export class Shadow {
     debug('shadow', `snapshots off for ${this.cwd}`, why);
     try {
       // What was stored so far is of no use: the folder is left to the file tools' snapshots.
-      for (const name of await fs.promises.readdir(this.dir)) if (name !== 'favilla-off') await fs.promises.rm(path.join(this.dir, name), { recursive: true, force: true });
+      for (const name of await fs.promises.readdir(this.dir)) if (name !== 'favilla-off' && name !== 'favilla-work') await fs.promises.rm(path.join(this.dir, name), { recursive: true, force: true });
       fs.writeFileSync(path.join(this.dir, 'favilla-off'), why);
     } catch {
       /* gone already */
@@ -145,9 +157,10 @@ export class Shadow {
 
   private async ensure(): Promise<boolean> {
     if (fs.existsSync(path.join(this.dir, 'HEAD'))) return true;
-    fs.mkdirSync(this.dir, { recursive: true });
+    await fs.promises.mkdir(this.dir, { recursive: true });
     const r = await new Promise<number>((resolve) => {
-      const c = spawn('git', ['init', '--bare', '--quiet', this.dir], { env: gitEnv(), windowsHide: true, stdio: 'ignore' });
+      const c = spawn('git', ['init', '--bare', '--quiet', '--template=', this.dir], { env: gitEnv(), windowsHide: true, stdio: 'ignore' });
+      if (this.lowPriority) lowerPriority(c.pid);
       c.on('error', () => resolve(-1));
       c.on('close', (code) => resolve(code ?? -1));
     });
@@ -161,19 +174,21 @@ export class Shadow {
   }
 
   /** Files over 20 MB about to be taken in are left out from now on. */
-  private async leaveOutBig(): Promise<number> {
-    const r = await this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all']);
-    if (r.code !== 0) return 0;
+  private async leaveOutBig(regular?: Set<string>): Promise<number> {
+    // HEAD is unborn in the shadow repository. Status compares every staged file to the empty tree.
+    // Compare the worktree to its index instead, including new files under the same ignore rules as add.
+    const r = await this.run(['ls-files', '-z', '--others', '--modified', '--exclude-standard']);
+    if (r.code !== 0) throw new Error(r.err || 'Cannot enumerate snapshot files');
     const items = r.out.split('\0').filter(Boolean);
     const big: string[] = [];
-    for (const item of items) {
-      const rel = item.slice(3);
-      if (!rel || item.startsWith(' D') || item.startsWith('D ')) continue;
-      try {
-        if ((await fs.promises.stat(path.join(this.cwd, rel))).size > BIG) big.push(`/${rel.replace(/^\/+/, '')}`);
-      } catch {
-        /* gone meanwhile */
-      }
+    for (let i = 0; i < items.length; i += 64) {
+      await Promise.all(items.slice(i, i + 64).map(async rel => {
+        try {
+          const st = await fs.promises.lstat(path.join(this.cwd, rel));
+          if (st.size > BIG) big.push(`/${rel.replace(/^\/+/, '')}`);
+          else if (st.isFile()) regular?.add(rel);
+        } catch { /* removed since the previous snapshot */ }
+      }));
     }
     if (big.length) fs.appendFileSync(path.join(this.dir, 'info', 'exclude'), `${big.join('\n')}\n`);
     return items.length - big.length;
@@ -184,7 +199,46 @@ export class Shadow {
    * hash: the shadow index still has to read the working files with its own ignore, mode and filter rules. Pack the
    * resulting tree into our own store before installing the index, so the snapshot can outlive the project.
    */
-  private async seedIndex(index: string): Promise<string | null> {
+  private hasProjectObjects(): boolean {
+    let dir = this.cwd;
+    while (!fs.existsSync(path.join(dir, '.git'))) {
+      const parent = path.dirname(dir);
+      if (parent === dir) return false;
+      dir = parent;
+    }
+    return true;
+  }
+
+  /** Borrow only plain stage-zero entries whose bytes match. The index that Git refreshes is a private copy. */
+  private async borrowIndex(env: NodeJS.ProcessEnv, eligible: Set<string>, timeLeft: () => number): Promise<boolean> {
+    const repo = path.join(this.cwd, '.git');
+    if (!fs.lstatSync(repo, { throwIfNoEntry: false })?.isDirectory()) return false;
+    const source = path.join(repo, 'index');
+    if (!fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) return false;
+    await fs.promises.copyFile(source, env.GIT_INDEX_FILE!);
+    const run = (args: string[], input?: string) => this.run(args, input, timeLeft(), { env });
+    // User caches describe a different repository. A split index missing its shared file fails here and is discarded.
+    if ((await run(['update-index', '--no-split-index', '--no-untracked-cache', '--no-fsmonitor'])).code) return false;
+    const staged = await run(['ls-files', '--sparse', '--stage', '-v', '-z']);
+    if (staged.code) return false;
+    const paths: string[] = [], ids: string[] = [];
+    for (const row of staged.out.split('\0')) {
+      if (!row) continue;
+      const m = /^H 100644 ([a-f0-9]{40,64}) 0\t([^\r\n]+)$/.exec(row);
+      if (!m || !eligible.has(m[2])) return false;
+      paths.push(m[2]); ids.push(m[1]);
+    }
+    if (paths.length < SEED_MIN_FILES) return false;
+    // Equal stat data alone can hide CRLF conversion, an LFS pointer or user clean filters.
+    const raw = await run(['hash-object', '--no-filters', '--stdin-paths'], paths.map(p => JSON.stringify(p)).join('\n') + '\n');
+    if (raw.code) return false;
+    const hashes = raw.out.trimEnd().split(/\r?\n/);
+    if (hashes.length !== paths.length) return false;
+    const dirty = paths.filter((_, i) => hashes[i] !== ids[i]);
+    return !dirty.length || !(await run(['update-index', '--force-remove', '-z', '--stdin'], dirty.join('\0') + '\0')).code;
+  }
+
+  private async seedIndex(index: string, regular: Set<string>): Promise<string | null> {
     const deadline = Date.now() + SEED_MS;
     const timeLeft = () => Math.max(1, deadline - Date.now());
     let temp: string | undefined;
@@ -197,6 +251,7 @@ export class Shadow {
       if (project.code || shadow.code || format !== shadow.out.trim() || !objects || !path.isAbsolute(objects)) return null;
       temp = fs.mkdtempSync(path.join(this.dir, 'seed-'));
       const env = { GIT_INDEX_FILE: path.join(temp, 'index'), GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects.split(path.sep).join('/')), GIT_NO_LAZY_FETCH: '1' };
+      if (!(await this.borrowIndex(env, regular, timeLeft))) await fs.promises.rm(env.GIT_INDEX_FILE, { force: true });
       const add = await this.run(['add', '-A', '--ignore-errors', '.'], undefined, timeLeft(), { env });
       if (add.code) return null;
       const written = await this.run(['write-tree'], undefined, timeLeft(), { env });
@@ -224,9 +279,12 @@ export class Shadow {
   }
 
   /** Take the folder as it is now; resolves to the snapshot's id, or null when there is none to be had. */
-  snapshot(label: string): Promise<string | null> {
+  snapshot(_label: string, background = false): Promise<string | null> {
     const prev = queues.get(this.dir) ?? Promise.resolve();
-    const next = prev.then(() => this.take(label));
+    const next = prev.then(async () => {
+      this.lowPriority = background;
+      try { return await this.take(); } finally { this.lowPriority = false; }
+    });
     const queued = next.catch(() => null);
     queues.set(this.dir, queued);
     void queued.then(() => {
@@ -235,7 +293,35 @@ export class Shadow {
     return next;
   }
 
-  private async take(label: string): Promise<string | null> {
+  get warming(): boolean { return coldFolders.has(this.dir); }
+
+  /** A cold scan can supply the turn's starting tree only if it finishes before tools are released. */
+  async beforeTools(label: string, ready: AbortSignal, whenSent?: () => Promise<boolean>): Promise<string | null> {
+    if (this.off) return null;
+    const index = path.join(this.dir, 'index');
+    if (!this.warming) {
+      if (fs.existsSync(index)) return this.snapshot(label);
+      if (whenSent && !await whenSent()) return null;
+    }
+    const existing = coldFolders.get(this.dir);
+    if (existing) {
+      existing.shared = true;
+      return null;
+    }
+    // Another session may have completed the initial scan during this request's preparation.
+    if (whenSent && fs.existsSync(index)) return null;
+    const state = { shared: false };
+    coldFolders.set(this.dir, state);
+    const scan = this.snapshot(label, true).then(tree => state.shared ? null : tree).catch(e => { debug('shadow', 'cold scan failed', String(e)); return null; })
+      .finally(() => coldFolders.delete(this.dir));
+    if (ready.aborted) return null;
+    let release!: () => void;
+    const tools = new Promise<null>(resolve => { release = () => resolve(null); });
+    ready.addEventListener('abort', release, { once: true });
+    try { return await Promise.race([scan, tools]); } finally { ready.removeEventListener('abort', release); }
+  }
+
+  private async take(): Promise<string | null> {
     if (this.off || !(await this.ensure())) return null;
     let started = Date.now();
     // A lock a crashed snapshot left behind.
@@ -245,13 +331,18 @@ export class Shadow {
     } catch {
       /* none */
     }
-    const listed = await this.leaveOutBig();
     const index = path.join(this.dir, 'index');
+    const cold = !fs.existsSync(index);
+    const regular = cold && process.platform === 'win32' && this.hasProjectObjects() ? new Set<string>() : undefined;
+    const listed = await this.leaveOutBig(regular);
+    if (cold && listed > MAX_FILES) { await this.disable(`the folder has ${listed} files`); return null; }
     const beforeSeed = Date.now();
-    const seeded = process.platform === 'win32' && listed >= SEED_MIN_FILES && !fs.existsSync(index) ? await this.seedIndex(index) : null;
-    if (!seeded) {
+    const seeded = regular && listed >= SEED_MIN_FILES ? await this.seedIndex(index, regular) : null;
+    if (!seeded && (listed || !fs.existsSync(index))) {
       started += Date.now() - beforeSeed;
-      const add = await this.run(['add', '-A', '--ignore-errors', '.']);
+      // Git for Windows can stream the initial import into packs instead of creating loose blobs one by one.
+      const pack = cold && process.platform === 'win32' ? ['-c', 'core.bigFileThreshold=1'] : [];
+      const add = await this.run([...pack, 'add', '-A', '--ignore-errors', '.']);
       if (add.code !== 0 && !/unable to index|could not open|Permission denied/i.test(add.err)) {
         debug('shadow', 'add failed', add.err.slice(0, 300));
         if (add.code === -1 && Date.now() - started >= SLOW_MS - 1000) await this.disable('the folder takes too long to snapshot');
@@ -271,11 +362,10 @@ export class Shadow {
     }
     const tree = seeded ?? (await this.run(['write-tree'])).out.trim();
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return null;
-    if (this.last?.tree === tree) return this.last.commit;
-    const commit = (await this.run(['commit-tree', tree, '-m', label])).out.trim();
-    if (!/^[0-9a-f]{40,64}$/.test(commit)) return null;
-    await this.run(['update-ref', `refs/favilla/${Date.now()}-${commit.slice(0, 8)}`, commit]);
-    this.last = { tree, commit };
+    if (this.last === tree) return tree;
+    // Readers accept either an older commit or a tree. Pin the tree itself, without creating a commit per turn.
+    if ((await this.run(['update-ref', `refs/favilla/${Date.now()}-${tree.slice(0, 8)}`, tree])).code) return null;
+    this.last = tree;
     // Once a day, snapshots older than a month go, with what only they held.
     const stamp = path.join(this.dir, 'favilla-pruned');
     let pruned = 0;
@@ -289,7 +379,7 @@ export class Shadow {
       fs.writeFileSync(stamp, '');
       await this.prune(30);
     }
-    return commit;
+    return tree;
   }
 
   /** Paths (relative, with /) that differ between two snapshots. */
@@ -299,7 +389,33 @@ export class Shadow {
     return r.code === 0 ? r.out.split('\0').filter(Boolean) : [];
   }
 
-  /** A file's content in a snapshot; null when it was not there. */
+  /** The original mode distinguishes a genuine creation from a missing blob or a symlink. */
+  async changedModes(from: string, to: string) {
+    const modes = new Map<string, { mode: string; oid: string }>();
+    const r = await this.run(['diff', '--raw', '--no-abbrev', '-z', '--no-renames', '--ignore-submodules=all', from, to]);
+    if (r.code) throw Error('Folder snapshot unavailable');
+    const fields = r.out.split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const [mode, , oid] = fields[i].slice(1).split(' ');
+      modes.set(fields[i + 1], { mode, oid });
+    }
+    return modes;
+  }
+
+  /** Which of the supplied paths already existed in this tree. */
+  async tracked(at: string, names: string[]) {
+    const found = new Set<string>();
+    for (let i = 0; i < names.length;) {
+      let size = 0;
+      const batch: string[] = [];
+      do { const name = names[i++]; batch.push(name); size += name.length + 3; } while (i < names.length && size + names[i].length < 12000);
+      const r = await this.run(['--literal-pathspecs', 'ls-tree', '-z', '--name-only', at, '--', ...batch]);
+      if (r.code) throw Error('Folder snapshot unavailable');
+      for (const name of r.out.split('\0')) if (name) found.add(name);
+    }
+    return found;
+  }
+
   show(at: string, rel: string): Promise<Buffer | null> {
     return new Promise((resolve) => {
       execFile('git', this.args(['cat-file', 'blob', `${at}:${rel}`]), { cwd: this.cwd, env: gitEnv(), windowsHide: true, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: SLOW_MS }, (err, stdout) => resolve(err ? null : stdout));
@@ -331,6 +447,9 @@ export class Shadow {
     return out;
   }
 
+  private restoredTree = '';
+  private restoredPaths = new Set<string>();
+
   /** Put these paths back as they were in a snapshot: written where they were there, deleted where they were not. */
   async restore(at: string, rels: string[]): Promise<string[]> {
     const done: string[] = [];
@@ -339,11 +458,19 @@ export class Shadow {
     // and every path read as absent then was deleted, while the restore said it had put them back (2026-11-06): with
     // no snapshot to read, nothing is touched.
     if (this.off) return done;
-    const tree = await this.run(['ls-tree', '-r', '-z', '--name-only', at]);
+    // If all the requested paths existed, checkout verifies the tree and puts them back in a single process.
+    const checkout = (paths: string[]) => this.run(['--literal-pathspecs', 'checkout', at, '--pathspec-from-file=-', '--pathspec-file-nul'], paths.join('\0'));
+    if (at !== this.restoredTree) { this.restoredTree = at; this.restoredPaths.clear(); }
+    if (rels.every(rel => this.restoredPaths.has(rel)) && (await checkout(rels)).code === 0) return rels;
+    const narrow = rels.reduce((n, r) => n + r.length + 3, 0) < 16000 ? rels : [];
+    const tree = await this.run(['--literal-pathspecs', 'ls-tree', '-r', '-z', '--name-only', at, '--', ...narrow]);
     if (tree.code !== 0) return done;
     const present = new Set(tree.out.split('\0').filter(Boolean));
     const back = rels.filter((r) => present.has(r));
-    if (back.length && (await this.run(['checkout', at, '--pathspec-from-file=-', '--pathspec-file-nul'], back.join('\0'))).code === 0) done.push(...back);
+    if (back.length && (await checkout(back)).code === 0) {
+      done.push(...back);
+      if (this.restoredTree === at && this.restoredPaths.size + back.length <= 4096) for (const rel of back) this.restoredPaths.add(rel);
+    }
     for (const rel of rels.filter((r) => !present.has(r))) {
       try {
         await fs.promises.rm(path.join(this.cwd, rel), { force: true });
@@ -363,14 +490,16 @@ export class Shadow {
    * Who worked in this folder when, for every session and process that has it: a turn's start (s) and end (e), and
    * each file a session's tools wrote (w). An undo reads it to leave other sessions' work alone.
    */
-  note(writer: string, kind: 's' | 'e' | 'w', file = ''): void {
-    if (this.off) return;
+  note(writer: string, kind: 's' | 'e' | 'w' | 'u', file = ''): void {
     const rel = file ? path.relative(this.cwd, file).split(path.sep).join('/') : '';
-    if (rel.startsWith('..')) return;
+    if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return;
+    const line = `${Date.now()}\t${writer}\t${kind}\t${rel}\n`;
     try {
-      fs.appendFileSync(this.workLog, `${Date.now()}\t${writer}\t${kind}\t${rel}\n`);
-    } catch {
-      /* no snapshots here yet */
+      fs.appendFileSync(this.workLog, line);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.appendFileSync(this.workLog, line);
     }
   }
 
@@ -379,14 +508,15 @@ export class Shadow {
    * or ended since then, or a file written), and the files their tools wrote, lower-cased. `own` names writers whose
    * lines count as this one's up to a time: a branch's source, until the branch was made.
    */
-  othersSince(writer: string, since: number, own: Record<string, number> = {}): { active: boolean; wrote: Set<string> } {
+  othersSince(writer: string, since: number, own: Record<string, number> = {}, editor = false): { active: boolean; wrote: Set<string> } {
     const wrote = new Set<string>();
     const open = new Map<string, number>();
     let active = false;
     let lines: string[] = [];
     try {
       lines = fs.readFileSync(this.workLog, 'utf8').split('\n');
-    } catch {
+    } catch (e) {
+      if (editor && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw Error('Cannot verify other writers');
       return { active, wrote };
     }
     for (const line of lines) {
@@ -397,7 +527,7 @@ export class Shadow {
       else if (kind === 'e') {
         if (at >= since) active = true;
         open.delete(w);
-      } else if (kind === 'w' && at >= since) {
+      } else if ((kind === 'w' || editor && kind === 'u') && at >= since) {
         active = true;
         if (rel) wrote.add(rel.toLowerCase());
       }

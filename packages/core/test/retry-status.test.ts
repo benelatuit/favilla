@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
+import { listenForBrowser } from '../src/net/browser-port';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // The working line said "Retrying" over a model that was writing its reply (2026-11-17): the detail was set when a
@@ -36,8 +36,7 @@ const flaky = http.createServer((req, res) => {
 });
 
 beforeAll(async () => {
-  await new Promise<void>((r) => flaky.listen(0, '127.0.0.1', r));
-  const port = (flaky.address() as AddressInfo).port;
+  const port = await listenForBrowser(flaky);
   fs.mkdirSync(process.env.FAVILLA_HOME!, { recursive: true });
   fs.writeFileSync(
     path.join(process.env.FAVILLA_HOME!, 'config.json'),

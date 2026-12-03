@@ -12,9 +12,16 @@ const installed = path.join(core, 'src', 'extensions', 'installed.ts');
 export function extensionEntries() {
   const dir = path.join(core, 'extensions');
   if (!fs.existsSync(dir)) return [];
+  const excluded = new Set(
+    (process.env.FAVILLA_EXCLUDE_EXTENSIONS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
   return fs
     .readdirSync(dir)
     .sort()
+    .filter((name) => !excluded.has(name))
     .map((name) => path.join(dir, name, 'index.ts'))
     .filter((f) => fs.existsSync(f));
 }

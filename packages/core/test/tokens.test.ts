@@ -20,6 +20,8 @@ describe('the token estimate of a text', () => {
     expect(estimateTokens('func main() {}\n'.repeat(100))).toBe(Math.ceil(1500 / 3.7));
     expect(estimateTokens('连接池满了')).toBe(Math.ceil(5 * 1.05));
     expect(estimateTokens(`${'a'.repeat(37)}连接池满了é`)).toBe(Math.ceil(37 / 3.7 + 5 * 1.05 + 1 / 2));
+    // Two UTF-16 code units for the emoji, and ASCII on either side of the first non-ASCII unit.
+    expect(estimateTokens(`${'x'.repeat(2000)}🙂中a`)).toBe(Math.ceil(2001 / 3.7 + 1.05 + 2 / 2));
   });
 });
 

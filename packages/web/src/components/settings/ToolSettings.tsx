@@ -4,6 +4,7 @@ import { actions, toast, useStore } from '../../lib/store';
 import { fill, useT } from '../../lib/i18n';
 import { Select } from '../ui/Select';
 import { Group, Page, Row, Segmented, useSetConfig, useSettingDraft } from './Rows';
+import { SearchSettings } from './SearchSettings';
 
 const SHELLS = ['bash', 'pwsh', 'powershell', 'cmd'];
 
@@ -16,6 +17,7 @@ export function ToolSettings() {
   const configured = info?.config.shell || 'bash';
   const custom = !SHELLS.includes(configured.toLowerCase());
   const [choosingPath, setChoosingPath] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{ key: string; value: string } | null>(null);
   const shell = choosingPath || custom ? 'path' : configured.toLowerCase();
   const exe = useSettingDraft(custom ? configured : '', info?.basis);
   const browserExe = useSettingDraft(info?.config.browserPath ?? '', info?.basis);
@@ -28,7 +30,70 @@ export function ToolSettings() {
   const c = info.config;
   const search = c.webSearch === false ? 'off' : c.webSearch === 'builtin' ? 'builtin' : 'auto';
   const own = c.browser === 'edge' || c.browser === 'chrome';
-  const extensions = (info.extensions ?? []).flatMap((e) => e.settings);
+  const allExtSettings = new Map((info.extensions ?? []).flatMap((e) => e.settings.map((s) => [s.key, s.current] as const)));
+  const visibleSetting = (s: NonNullable<typeof info.extensions>[number]['settings'][number]) => {
+    if (s.hidden) return false;
+    if (!s.showWhen) return true;
+    const dep = allExtSettings.get(s.showWhen.key) ?? '';
+    if (s.showWhen.not !== undefined && dep === s.showWhen.not) return false;
+    if (s.showWhen.in && !s.showWhen.in.includes(dep)) return false;
+    return true;
+  };
+  const inlineExtensions = (info.extensions ?? []).filter((e) => !e.title).flatMap((e) => e.settings.filter(visibleSetting));
+  const groupedExtensions = (info.extensions ?? []).filter((e) => e.title && e.settings.some(visibleSetting));
+  const renderExtensionRow = (s: NonNullable<typeof info.extensions>[number]['settings'][number]) => {
+    const asking = pendingConfirm?.key === s.key ? pendingConfirm : null;
+    const onPick = (v: string) => {
+      if (v === s.current) {
+        if (asking) setPendingConfirm(null);
+        return;
+      }
+      if (s.confirm && s.confirm.values.includes(v)) {
+        const confirmedVal = s.confirm.confirmKey ? allExtSettings.get(s.confirm.confirmKey) : undefined;
+        if (confirmedVal !== v) {
+          setPendingConfirm({ key: s.key, value: v });
+          return;
+        }
+      }
+      setPendingConfirm(null);
+      void set({ [s.key]: v });
+    };
+    const confirmNow = () => {
+      if (!asking) return;
+      const patch: Record<string, unknown> = { [s.key]: asking.value };
+      if (s.confirm?.confirmKey) patch[s.confirm.confirmKey] = asking.value;
+      setPendingConfirm(null);
+      void set(patch);
+    };
+    const pendingLabel = asking ? s.options.find((o) => o.value === asking.value)?.label : undefined;
+    return (
+      <Row
+        key={s.key}
+        id={`ext-${s.key}`}
+        label={t(s.label)}
+        note={s.note ? t(s.note) : undefined}
+        control={<Select value={s.current} options={s.options.map((o) => ({ value: o.value, label: t(o.label) }))} onChange={onPick} className="is-field" />}
+      >
+        {asking && s.confirm && (
+          <div className="ext-confirm" role="region" aria-label={t(s.confirm.title)}>
+            <div className="ext-confirm-head">
+              {t(s.confirm.title)}
+              {pendingLabel ? ` · ${t(pendingLabel)}` : ''}
+            </div>
+            <p className="ext-confirm-body">{t(s.confirm.body)}</p>
+            <div className="ext-confirm-actions">
+              <button type="button" className="btn btn-primary" onClick={confirmNow}>
+                {t(s.confirm.confirmLabel ?? 'Enable now')}
+              </button>
+              <button type="button" className="btn" onClick={() => setPendingConfirm(null)}>
+                {t(s.confirm.cancelLabel ?? 'Cancel')}
+              </button>
+            </div>
+          </div>
+        )}
+      </Row>
+    );
+  };
   const openBrowser = () =>
     api<{ how: string }>('/browser/open', { body: {} })
       .then(({ how }) =>
@@ -98,10 +163,13 @@ export function ToolSettings() {
         </Row>
         <Row id="skills" label={t('Skills')} note={t('Lists the skills in .favilla, ~/.agents and ~/.claude for the model.')} control={<Segmented value={c.skills} options={[[true, t('On')], [false, t('Off')]]} onChange={(v) => set({ skills: v })} label={t('Skills')} />} />
         {/* What the installed extensions bring, each kept under its own key; the server keeps it as the extension says. */}
-        {extensions.map((s) => (
-          <Row key={s.key} id={`ext-${s.key}`} label={t(s.label)} note={s.note ? t(s.note) : undefined} control={<Select value={s.current} options={s.options.map((o) => ({ value: o.value, label: t(o.label) }))} onChange={(v) => set({ [s.key]: v })} className="is-field" />} />
-        ))}
+        {inlineExtensions.map(renderExtensionRow)}
       </Group>
+      {groupedExtensions.map((ext) => (
+        <Group key={ext.name} title={t(ext.title!)} note={ext.note ? t(ext.note) : undefined}>
+          {ext.settings.filter(visibleSetting).map(renderExtensionRow)}
+        </Group>
+      ))}
       <Group title={t('Web')}>
         <Row
           id="web-search"
@@ -119,6 +187,7 @@ export function ToolSettings() {
             />
           }
         />
+        <SearchSettings />
         <Row
           id="browser"
           label={t('Browser')}

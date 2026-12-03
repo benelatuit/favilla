@@ -3,14 +3,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { Claims, claimsForTest } from '../src/agent/claims';
+import { asksForAgents } from '../src/agent/turn-checks';
 import { OpenAIChatAdapter } from '../src/providers/openai-chat';
 import type { ProviderCall, ProviderResult } from '../src/providers/types';
 import { createRuntime } from '../src/runtime';
+import { readTokenLog } from '../src/store/token-log';
 
 const { covers, overlaps } = claimsForTest;
 const root = path.resolve('/work/app');
 
 describe('sub-agent files', () => {
+  it('recognizes casual delegation but not a refusal or a component name', () => {
+    for (const text of ['子代里来修', '挂个6.2 astra', '派个astra', '后台帮我研究一下']) expect(asksForAgents(text), text).toBe(true);
+    for (const text of ['不用子代里', '不要在后台研究', '别让astra来修', 'read the sub-agent code']) expect(asksForAgents(text), text).toBe(false);
+  });
   it('a claim covers its files, folders and globs, nothing else', () => {
     expect(covers('src/a.ts', 'src/a.ts')).toBe(true);
     expect(covers('src', 'src/deep/b.ts')).toBe(true);
@@ -114,7 +120,15 @@ describe('sub-agent files', () => {
     const rt = await createRuntime();
     try {
       const s = await rt.start({ cwd: work, model: 'fake/m1', effort: 'high' });
-      await s.send('Delegate two explore tasks and one general task.');
+      let queued = false;
+      s.on(e => {
+        if (!queued && e.type === 'tool.start') {
+          queued = true;
+          void s.send('要是不行就暂时让他用6 luna测试好了');
+        }
+      });
+      await s.send('挂个6.2 astra, run two explore tasks and one general task.');
+      expect(queued).toBe(true);
       const childCalls = calls.filter((c) => c.cacheKey !== undefined);
       expect(childCalls).toHaveLength(3);
       expect(new Set(childCalls.map((c) => c.sessionId)).size).toBe(3);
@@ -123,6 +137,9 @@ describe('sub-agent files', () => {
       expect(childCalls[2].cacheKey).toBe(`${s.id}:general`);
       expect(childCalls[0].toolCount).toBe(childCalls[1].toolCount);
       expect(childCalls[2].toolCount).toBeGreaterThan(childCalls[0].toolCount);
+      const ledger = await readTokenLog();
+      expect(ledger.filter(e => e.parent === s.id).map(e => e.role).sort()).toEqual(['explore', 'explore', 'general']);
+      expect(ledger.filter(e => e.session === s.id && e.kind === 'main').map(e => e.role)).toEqual(['main', 'main', 'main']);
     } finally {
       spy.mockRestore();
       await rt.shutdown();

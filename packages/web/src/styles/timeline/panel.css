@@ -1,0 +1,649 @@
+/* The side panel's readings: the context ruler and its window, restore points, the files a turn changed. */
+
+/* ── side panel contents ──────────────────────────────────────────────── */
+
+.ruler-reading {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.ruler {
+  margin: 0;
+}
+
+.ruler-value {
+  font-size: var(--fs-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ruler-of {
+  color: var(--ink-3);
+}
+
+.ruler-pct {
+  margin-left: auto;
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+}
+
+/* The window in the reading is also where it is changed: a dimension on a drawing, dotted underneath on hover. */
+button.ruler-of {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted transparent;
+  text-underline-offset: 4px;
+  transition:
+    color var(--fast) var(--ease),
+    text-decoration-color var(--fast) var(--ease);
+}
+
+button.ruler-of:hover,
+button.ruler-of.is-open {
+  color: var(--ink-2);
+  text-decoration-color: var(--ink-3);
+}
+
+button.ruler-of.is-set {
+  color: var(--accent);
+  text-decoration-color: var(--accent-line);
+}
+
+button.ruler-of:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.window-pop {
+  width: 272px;
+  padding: 12px;
+}
+
+.window-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.window-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.window-label {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.window-entry {
+  display: flex;
+  gap: 6px;
+}
+
+.window-entry input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  color: var(--ink);
+  box-shadow: var(--inset);
+  transition:
+    border-color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease);
+}
+
+.window-entry input:focus-visible {
+  outline: none;
+  border-color: var(--accent-line);
+}
+
+.window-entry input.is-over {
+  border-color: var(--warn);
+}
+
+.window-entry input.is-over:focus-visible {
+  border-color: var(--warn);
+}
+
+.window-entry .btn {
+  height: 30px;
+}
+
+/* Common sizes laid out as a scale: a tick over each, the one in use underlined, the provider's own marked. */
+.window-sizes {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 7px;
+  border-top: 1px solid var(--rule);
+}
+
+.window-sizes button {
+  position: relative;
+  padding: 2px 4px 3px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    color var(--fast) var(--ease),
+    background-color var(--fast) var(--ease);
+}
+
+.window-sizes button::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  width: 1px;
+  height: 5px;
+  background: var(--ink-4);
+}
+
+.window-sizes button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--sheet-2);
+}
+
+/* The provider's own size: a major tick, as on a scale. */
+.window-sizes button.is-native::before {
+  width: 1.5px;
+  height: 8px;
+  top: -10px;
+  background: var(--ink-2);
+}
+
+.window-sizes button.is-current {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.window-sizes button.is-current::before {
+  height: 7px;
+  top: -9px;
+  background: var(--accent);
+}
+
+.window-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.window-note.is-warn {
+  color: var(--warn);
+}
+
+.ruler-scale {
+  position: relative;
+  height: 22px;
+  border-radius: 2px;
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  overflow: hidden;
+}
+
+.ruler-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  background: var(--accent-wash);
+  border-right: 2px solid var(--accent);
+}
+
+.tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 9px;
+  background: var(--ink-4);
+}
+
+.tick.is-minor {
+  height: 5px;
+  opacity: 0.7;
+}
+
+.ruler-compact {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px dashed var(--warn);
+}
+
+.ruler-caption {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  height: 18px;
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.ruler-compact-label {
+  position: absolute;
+  transform: translateX(-50%);
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+/* Near the window's end the label ends at its mark, and a label with no room is kept for measuring but not shown. */
+.ruler-compact-label.is-end {
+  transform: translateX(-100%);
+}
+
+.ruler-caption .is-crowded {
+  visibility: hidden;
+}
+
+.stats {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stats > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--rule);
+  font-size: var(--fs-ui);
+}
+
+.stats dt {
+  color: var(--ink-2);
+}
+
+.stats dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+/* Restore points: a tape down the panel, one point a turn on a thin accent line, every point alike and one line
+   high; the newest's dot is filled, the way back is named where the pointer rests. */
+.restore-tape {
+  position: relative;
+  gap: 4px;
+}
+
+.restore-point {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px 7px 26px;
+  border-radius: var(--r-md);
+  transition: background var(--fast) var(--ease);
+}
+
+.restore-point:hover,
+.restore-point:focus-within {
+  background: var(--sheet-2);
+}
+
+.restore-point::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: -4px;
+  width: 1px;
+  background: var(--accent-line);
+}
+
+.restore-point:first-child::before {
+  top: 16px;
+}
+
+.restore-point:last-of-type::before {
+  bottom: calc(100% - 16px);
+}
+
+.restore-dot {
+  position: absolute;
+  left: 8px;
+  top: 12px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: var(--board);
+  box-shadow: 0 0 0 3px var(--board);
+}
+
+.restore-point.is-latest .restore-dot {
+  background: var(--accent);
+}
+
+.restore-point header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.restore-head {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 2px;
+  text-align: left;
+}
+
+.restore-time {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+  padding-top: 3px;
+}
+
+.restore-head .turn-label {
+  padding-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.restore-sum {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.restore-cmd {
+  margin-left: 8px;
+  color: var(--ink-3);
+}
+
+/* What a turn made, under its line: the picture it showed and the first thing its answer says, so a point can be
+   told by what it looked like rather than by its files. */
+.restore-face {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.restore-thumb {
+  flex: none;
+  width: 92px;
+  height: 58px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--sheet-2);
+  cursor: zoom-in;
+}
+
+.restore-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.restore-thumb:hover {
+  border-color: var(--rule-strong);
+}
+
+.restore-said {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.restore-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+.restore-back span {
+  display: none;
+}
+
+.restore-point:hover .restore-back,
+.restore-point:focus-within .restore-back {
+  color: var(--ink);
+}
+
+.restore-point:hover .restore-back span,
+.restore-back:focus-visible span {
+  display: inline;
+}
+
+.restore-back:hover:not(:disabled) {
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+
+.restore-back:disabled {
+  opacity: 0.45;
+}
+
+.restore-more {
+  margin: 4px 0 0 26px;
+  padding: 4px 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  text-align: left;
+}
+
+.restore-more:hover {
+  color: var(--ink);
+}
+
+.restore-note {
+  margin: 10px 0 0 26px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.turn-label {
+  flex: 1;
+  min-width: 0;
+  padding-top: 3px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.changed-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.changed-files li {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.changed-files li.is-open {
+  margin-bottom: 8px;
+}
+
+.changed-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.changed-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  font-size: var(--fs-sm);
+}
+
+button.changed-open:hover {
+  background: var(--hover);
+}
+
+.changed-open .step-caret {
+  opacity: 1;
+}
+
+li.is-open .changed-open .step-caret {
+  transform: rotate(90deg);
+}
+
+.changed-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The ruler's fill as a cross-section of the context: each kind of content drawn with its own hatching,
+   the way a section drawing tells materials apart. Colours come from the theme. */
+.ruler-parts {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.ctx-part {
+  display: block;
+  height: 100%;
+  min-width: 1px;
+  box-shadow: inset -1px 0 0 var(--sheet);
+}
+
+.ctx-part.is-system {
+  background: var(--ink-4);
+}
+
+.ctx-part.is-tools {
+  background: repeating-linear-gradient(135deg, var(--ink-4) 0 1.2px, var(--sheet-3) 1.2px 4.5px);
+}
+
+.ctx-part.is-summary {
+  background:
+    radial-gradient(circle, var(--accent-line) 0.9px, transparent 1.2px) 0 0 / 4px 4px,
+    var(--accent-wash);
+}
+
+.ctx-part.is-conversation {
+  background: var(--accent-line);
+}
+
+.ctx-part.is-reasoning {
+  background:
+    repeating-linear-gradient(45deg, var(--accent-line) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(135deg, var(--accent-line) 0 1px, transparent 1px 4px),
+    var(--accent-wash);
+}
+
+.ctx-part.is-outputs {
+  background: var(--accent);
+}
+
+.ctx-part.is-cut {
+  background: repeating-linear-gradient(135deg, var(--warn) 0 1px, var(--warn-wash) 1px 4px);
+}
+
+.ruler-trim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px dotted var(--ink-3);
+}
+
+.ruler-trim-label {
+  position: absolute;
+  transform: translateX(-50%);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.ctx-legend {
+  margin: 14px 0 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.ctx-legend > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--rule);
+  font-size: var(--fs-ui);
+}
+
+.ctx-legend dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ctx-legend dd {
+  margin: 0;
+}
+
+.ctx-swatch {
+  flex: none;
+  width: 14px;
+  height: 10px;
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}

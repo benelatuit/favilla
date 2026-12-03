@@ -198,7 +198,7 @@ describe('the server', () => {
       path.join(home, 'config.json'),
       JSON.stringify({
         model: 'fake/m1', tools: 'favilla', modelRegistry: false, languageServers: false, skills: false,
-        providers: { fake: { api: 'openai-chat', baseUrl: 'http://127.0.0.1:9/v1', auth: 'none', local: true, models: { m1: { contextWindow: 64000, family: 'gpt' } } } },
+        providers: { chatgpt: { enabled: false }, fake: { api: 'openai-chat', baseUrl: 'http://127.0.0.1:9/v1', auth: 'none', local: true, models: { m1: { contextWindow: 64000, family: 'gpt' } } } },
         storage: { otherHomes: [other] },
       }),
     );

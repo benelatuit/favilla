@@ -9,13 +9,14 @@ import { marked } from 'marked';
 export function settledLength(text: string): number {
   if (!/\n[ \t]*\n/.test(text)) return 0;
   const tokens = marked.lexer(text, { gfm: true });
+  let last = tokens.length - 1;
+  while (last >= 0 && tokens[last].type === 'space') last--;
   let offset = 0;
   let settled = 0;
-  for (let i = 0; i < tokens.length; i++) {
+  for (let i = 0; i < last; i++) {
     const t = tokens[i];
     offset += t.raw.length;
     if (t.type !== 'space' || i === 0) continue;
-    if (!tokens.slice(i + 1).some((x) => x.type !== 'space')) break;
     if (/\n[ \t]*\n/.test(`${tokens[i - 1].raw.slice(-1)}${t.raw}`)) settled = offset;
   }
   return settled;

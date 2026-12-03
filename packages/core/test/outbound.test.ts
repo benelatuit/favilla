@@ -25,7 +25,7 @@ describe('words for other people', () => {
     const page = '<!doctype html><!-- Three ideas: the request asked for a ramen page --><style>.a{}</style><h1>Hachi</h1><p>Eight seats.</p>';
     expect(visibleText(page).trim()).toBe('Hachi Eight seats.');
     expect(documentNote('index.html', page)).toBe('');
-    expect(documentNote('index.html', '<p>As requested by the user, here is the menu.</p>')).toContain('words meant for the user alone');
+    expect(documentNote('index.html', '<p>As requested by the user, here is the menu.</p>')).toContain('Outbound reader-leak check');
     expect(documentNote('main.go', '// as requested by the user')).toBe('');
     // A project's notes may name its own paths; a page never should.
     expect(documentNote('NOTES.md', 'Build output goes to C:\\Projects\\app\\dist.')).toBe('');

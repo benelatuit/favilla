@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionStore } from '../src/store/sessions';
 import { BlobStore, blobIds } from '../src/store/blobs';
-import { fullContent, fullDisplay, lighten, lightResult, PREVIEW_CHARS } from '../src/store/pack';
+import { forDisk, fromDisk, fullContent, fullDisplay, lighten, lightResult, PREVIEW_CHARS } from '../src/store/pack';
 import { openLines, unseal } from '../src/store/seal';
 import { Checkpoints } from '../src/agent/checkpoints';
 import type { ImagePart, SessionMeta, ToolResultPart } from '../src/types';
@@ -16,7 +16,7 @@ const meta = (id: string, cwd: string): SessionMeta => ({
   cwd,
   created: 1,
   updated: 1,
-  provider: 'openai',
+  provider: 'chatgpt',
   model: 'gpt-6-luna',
   effort: 'medium',
   mode: 'build',
@@ -40,6 +40,18 @@ function withRoot(fn: (root: string) => Promise<void> | void) {
 }
 
 describe('compact storage', () => {
+  it('checks raw arguments per call, including after in-place edits', withRoot(root => {
+    const blobs = new BlobStore(root);
+    const call = { type: 'tool_call' as const, id: 'a', name: 'read', raw: ' { "n": 1 }', input: { n: 1 } };
+    const torn = { ...call, id: 'b', raw: '{"n":' };
+    const m = { id: 'm', role: 'assistant' as const, time: 1, parts: [call, torn] };
+    const packed = forDisk(m, blobs);
+    expect(packed.parts[0]).not.toHaveProperty('input');
+    expect(packed.parts[1]).toBe(torn);
+    expect(fromDisk(packed)).toEqual(m);
+    call.input.n = 2;
+    expect(forDisk(m, blobs)).toBe(m);
+  }));
   it(
     'reuses released previews while serving full output and respecting missing or changed blobs',
     withRoot((root) => {
@@ -281,7 +293,7 @@ describe('compact storage', () => {
       const m = meta('s6', path.join(root, 'p'));
       store.create(m, 'S');
       const long = output(500);
-      const reasoning = (enc: string) => ({ type: 'reasoning' as const, text: 'thinking', provider: 'openai', model: 'gpt-6-luna', encrypted: enc });
+      const reasoning = (enc: string) => ({ type: 'reasoning' as const, text: 'thinking', provider: 'chatgpt', model: 'gpt-6-luna', encrypted: enc });
       store.saveMessage(m, { id: 'a1', role: 'assistant', parts: [reasoning('OLD-SECRET'), { type: 'tool_call', id: 'c1', name: 'Bash', input: { command: 'make' }, raw: '{"command":"make"}' }], time: 1 });
       store.saveMessage(m, { id: 'r1', role: 'user', parts: [{ type: 'tool_result', callId: 'c1', name: 'Bash', content: long }], time: 2 });
       store.saveMessage(m, { id: 'sum', role: 'user', origin: 'compaction', parts: [{ type: 'text', text: 'summary' }], time: 3 });

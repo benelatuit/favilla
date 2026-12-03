@@ -33,12 +33,24 @@ describe('tool surfaces', () => {
   const base: ProfileContext = { shell, cwd: '.', timeoutMs: 1000, vision: true, role: 'main', search: 'off', screenshot: false };
   const names = (profile: 'claude' | 'codex', pc: Partial<ProfileContext>) => buildTools(profile, { ...base, ...pc }).map((b) => b.spec.name);
 
-  it('offers Favilla\'s own search only where the provider has none', () => {
+  it('offers the built-in search only when the session selects it', () => {
     expect(names('claude', { search: 'client' })).toContain('WebSearch');
     expect(names('claude', { search: 'hosted' })).not.toContain('WebSearch');
     expect(names('codex', { search: 'client' })).toContain('web_search');
     expect(names('codex', { search: 'hosted' })).not.toContain('web_search');
   });
+
+  for (const profile of ['claude', 'codex', 'favilla'] as const) {
+    it(`points ${profile} from search leads to its own fetch tool`, () => {
+      const tools = buildTools(profile, { ...base, search: 'client' });
+      const fetch = tools.find(b => /^web_?fetch$/i.test(b.spec.name))!;
+      const search = tools.find(b => /^web_?search$/i.test(b.spec.name))!;
+      expect(search.spec.description).toContain('Leads are unverified');
+      expect(search.spec.description).toContain(fetch.spec.name);
+      expect(search.normalize({ query: 'water report', allowed_domains: ['water.example'], read: 0 })).toMatchObject({ query: 'water report', allowed: ['water.example'], read: 0 });
+      expect(fetch.normalize({ url: 'https://water.example/', start: 250 })).toMatchObject({ url: 'https://water.example/', start: 250 });
+    });
+  }
 
   it('gives GPT models view_image and every surface the browser when one is installed', () => {
     expect(names('codex', {})).toContain('view_image');
@@ -71,6 +83,21 @@ describe('skills', () => {
       expect(skillsSection([{ ...found[0], description: 'Use when the user asks for text-to-speech narration or voiceover.' }], 'Read')).toContain('- release: text-to-speech narration or voiceover.');
       const similar = Array.from({ length: 10 }, (_, i) => ({ ...found[0], folder: `action-${i}`, description: `Prepare the reusable package for release to the remote registry ${i}.` }));
       expect(skillsSection(similar, 'Read')).toContain('remote registry 9.');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('lists for a confined run only the skills it can open: its own folder and the ones Favilla ships', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-skills-'));
+    const project = path.join(root, 'project');
+    const skill = (dir: string, name: string) => ({ name, description: name, path: path.join(dir, name, 'SKILL.md').replace(/\\/g, '/'), root: dir, folder: name, project: false });
+    try {
+      const own = skill(path.join(project, '.favilla', 'skills'), 'release');
+      const shipped = skill(path.join(assetsDir(), 'skills'), 'paint');
+      const user = skill(path.join(root, 'home', '.agents', 'skills'), 'elsewhere');
+      const sibling = skill(path.join(root, 'project-other', '.favilla', 'skills'), 'next-door');
+      expect(confinedSkills([own, user, sibling, shipped], project).map((s) => s.name)).toEqual(['release', 'paint']);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

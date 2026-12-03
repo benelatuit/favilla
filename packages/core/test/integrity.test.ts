@@ -73,7 +73,7 @@ const summaryAsked = (b: { messages: { content?: unknown }[] }) => /The context 
 const lastText = (b: { messages: { role: string; content?: unknown }[] }) => JSON.stringify([...b.messages].reverse().find((m) => m.role === 'user')?.content ?? '');
 let port = 0;
 const config = (extra: Record<string, unknown> = {}) =>
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ model: 'fake/m1', tools: 'favilla', modelRegistry: false, languageServers: false, skills: false, providers: { openai: { enabled: false }, fake: { api: 'openai-chat', baseUrl: `http://127.0.0.1:${port}/v1`, auth: 'none', local: true, models: { m1: { contextWindow: 64000, family: 'gpt' } } } }, ...extra }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ model: 'fake/m1', tools: 'favilla', modelRegistry: false, languageServers: false, skills: false, providers: { chatgpt: { enabled: false }, fake: { api: 'openai-chat', baseUrl: `http://127.0.0.1:${port}/v1`, auth: 'none', local: true, models: { m1: { contextWindow: 64000, family: 'gpt' } } } }, ...extra }));
 
 let createRuntime: typeof import('../src/runtime').createRuntime;
 beforeAll(async () => {

@@ -155,4 +155,36 @@ describe('the catalogue looked up once', () => {
       expect(catalog.resolve(`relay/${id}`).vision).toBe(false);
     }
   });
+
+  it('inherits per-million pricing from models.dev for hosted providers while leaving local engines unpriced', () => {
+    const slim = slimRegistry(
+      {
+        acme: {
+          api: 'https://api.acme.example/v1',
+          models: {
+            'acme-pro': {
+              reasoning: true,
+              limit: { context: 200_000 },
+              cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
+            },
+          },
+        },
+      },
+      Date.now(),
+    );
+    fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'cache', 'models-dev.json'), JSON.stringify(slim));
+    const hosted = { api: 'openai-chat' as const, baseUrl: 'https://api.acme.example/v1', auth: 'none' as const };
+    const local = { api: 'openai-chat' as const, baseUrl: 'http://127.0.0.1:9/v1', auth: 'none' as const, local: true };
+    const catalog = new Catalog({
+      providers: {
+        acme: hosted,
+        custom: { ...hosted, models: { 'acme-pro': { pricing: { input: 1, output: 2 } } } },
+        loc: local,
+      },
+    });
+    expect(catalog.resolve('acme/acme-pro').pricing).toEqual({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+    expect(catalog.resolve('custom/acme-pro').pricing).toEqual({ input: 1, output: 2 });
+    expect(catalog.resolve('loc/acme-pro').pricing).toBeUndefined();
+  });
 });

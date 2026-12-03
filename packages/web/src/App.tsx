@@ -1,56 +1,81 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, type ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
+import { memo, Suspense, use, useCallback, useEffect, useRef, useState } from 'react';
 import { actions, getState, setUi, toast, useStore } from './lib/store';
 import { ApiError } from './lib/api';
 import { productName, resolveLang, translate, useT } from './lib/i18n';
 import { desktop, isMac } from './lib/desktop';
 import { paintTitleBar } from './lib/titlebar';
 import { plainTitle } from './lib/format';
-import type { SessionView } from './lib/types';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
-import { Timeline } from './components/Timeline';
-import { GoalCard } from './components/GoalCard';
 import { watchDiagrams } from './lib/mermaid';
 import { Composer, attachFiles } from './components/Composer';
 import { FollowNote } from './components/FollowNote';
-import { WorkPanel } from './components/WorkPanel';
-import { PermissionPrompt, PlanPrompt, QuestionPrompt } from './components/Prompts';
-import { FolderPicker } from './components/FolderPicker';
+import { Jobs } from './components/Jobs';
+import { ResizeHandle, usePaneWidths } from './components/Panes';
 import { Welcome } from './components/Welcome';
-import { CommandPalette } from './components/CommandPalette';
 import { pickFolder, revealFolder } from './components/Folders';
 import { RemoteGate, useRemoteState } from './components/RemoteGate';
+import { BootScreen, LaunchCurtain, launchClasses, useLaunchIntro } from './components/LaunchIntro';
 import { SimpleBar } from './components/SimpleBar';
 import { SimpleHome } from './components/SimpleHome';
-import { setComposing, useComposing, useMedia, useSimple } from './lib/layout';
+import { matches, setComposing, useComposing, useMedia, useSimple, WIDE_PANEL, WIDE_SIDEBAR } from './lib/layout';
+import { docSheet, shownDoc } from './lib/docs';
 import { remoteMode, watchPictures } from './lib/remote';
 import { watchPhone } from './lib/push';
 import { contextEntries } from './components/contextMenu';
 import { ContextMenuLayer, DialogLayer, ToastLayer, TooltipLayer } from './components/ui/Layers';
-import { Viewer } from './components/ui/Viewer';
-import { ChangesView } from './components/ChangesView';
-import { FileView } from './components/FileView';
-import { ChildSheet } from './components/ChildSheet';
-import { FindBar } from './components/FindBar';
+import { useFileRefClicks } from './lib/openRef';
+import { useScrollChrome } from './lib/scroll-chrome';
+import { loadMediaView } from './components/media-open';
 import { findNext, getFind, openFind } from './lib/find';
+import { getSelection } from './lib/useSweepSelect';
 import { DEFAULT_THEME, readTheme, themeInForce } from './lib/themes';
+import { loadedSessionStage, preloadSessionStage } from './lib/stage-preload';
+
+/** `held`: what stands in the part's place while its code loads, so the page around it does not move when it comes. */
+/** `peek`: the component when its code is already in memory by another road, drawn at once without a Suspense turn. */
+function deferredPart(importer: () => Promise<ComponentType>, held: ReactNode = null, peek?: () => ComponentType | null) {
+  let Resolved: ComponentType | null = null;
+  let chunk: Promise<ComponentType> | null = null;
+  const load = () =>
+    (chunk ??= importer().then((Comp) => {
+      Resolved = Comp;
+      return Comp;
+    }));
+  // The same tree before and after the code comes. A part drawn first through a lazy stand-in and then as the loaded
+  // component was mounted twice, and the second mount lost what opened it: Settings opened at a page on a phone showed
+  // its list of pages instead.
+  const Part = () => {
+    const Ready = Resolved ?? peek?.() ?? use(load());
+    return <Ready />;
+  };
+  const View = () => (
+    <Suspense fallback={held}>
+      <Part />
+    </Suspense>
+  );
+  return { load, View };
+}
 
 /**
- * The settings and what only they use (the pairing code's QR library among them) load when first opened, and
- * ahead of that once the window is idle: they were a tenth of the page's first script.
+ * Heavy non-first-screen views split out of the boot bundle so mobile remote control, pairing, and welcome screens
+ * paint immediately without parsing syntax grammars, markdown/diff engines, or desktop side panels first.
  */
-let ResolvedSettings: ComponentType | null = null;
-let settingsChunk: Promise<{ default: ComponentType }> | null = null;
-const loadSettings = () =>
-  (settingsChunk ??= import('./components/Settings').then((m) => {
-    ResolvedSettings = m.Settings;
-    return { default: m.Settings };
-  }));
-const Settings = lazy(loadSettings);
-
-/** Docked sidebar and panel need room; below these widths they open as drawers over the page. */
-const WIDE_SIDEBAR = '(min-width: 860px)';
-const WIDE_PANEL = '(min-width: 1180px)';
+const settingsPart = deferredPart(() => import('./components/Settings').then((m) => m.Settings));
+// The conversation's room stands empty while its code loads: without it the composer stood at the top of the window
+// and dropped to the foot once the conversation came. The store starts the same load early (lib/stage-preload.ts).
+const sessionStagePart = deferredPart(
+  () => preloadSessionStage().then((m) => m.SessionStage),
+  <div className="scroll" aria-busy="true" />,
+  loadedSessionStage,
+);
+const workPanelPart = deferredPart(() => import('./components/WorkPanel').then((m) => m.WorkPanel));
+const docSheetPart = deferredPart(() => import('./components/WorkPanel').then((m) => m.DocSheet));
+const palettePart = deferredPart(() => import('./components/CommandPalette').then((m) => m.CommandPalette));
+const pickerPart = deferredPart(() => import('./components/FolderPicker').then((m) => m.FolderPicker));
+const viewerPart = deferredPart(() => import('./components/ui/Viewer').then((m) => m.Viewer));
+const childSheetPart = deferredPart(() => import('./components/ChildSheet').then((m) => m.ChildSheet));
 
 /** Theme and language on the document; the desktop window's own buttons take the title bar's colours. */
 function useAppearance(): void {
@@ -89,7 +114,7 @@ function useAppearance(): void {
     document.documentElement.lang = lang;
   }, [lang]);
   // Only these overlays cover the window buttons. Drawers and tabs leave their colours as they were.
-  const overlayKey = useStore((s) => `${!!s.ui.settings}|${s.ui.palette}|${s.ui.picker}|${!!s.ui.dialog}|${!!s.ui.viewer}|${!!s.ui.fileView}|${!!s.ui.changesView}`);
+  const overlayKey = useStore((s) => `${!!s.ui.settings}|${s.ui.palette}|${s.ui.picker}|${!!s.ui.dialog}|${!!s.ui.viewer}|${!!s.ui.sheet}|${!!shownDoc(s)}`);
   useEffect(() => {
     const frame = requestAnimationFrame(paintTitleBar);
     return () => cancelAnimationFrame(frame);
@@ -117,7 +142,10 @@ function useShortcuts(): void {
         return findNext(e.shiftKey ? -1 : 1);
       }
       if (e.key === 'Escape' && !mod) {
-        if (ui.menu || ui.dialog || ui.palette || ui.settings || ui.picker) return;
+        if (e.defaultPrevented || ui.menu || ui.dialog || ui.palette || ui.settings || ui.picker) return;
+        // A document over the page, or the one in the panel while the keys are in it, closes first (FileView);
+        // multi-select in the sidebar cancels confirmation and selection before closing a narrow drawer.
+        if (docSheet() || document.activeElement?.closest('.panel-doc') || getSelection().selecting) return;
         const narrow = !window.matchMedia(WIDE_SIDEBAR).matches;
         if (narrow && ui.sidebar) setUi({ sidebar: false });
         if (!window.matchMedia(WIDE_PANEL).matches && ui.panel) setUi({ panel: false });
@@ -133,7 +161,7 @@ function useShortcuts(): void {
       if (key === 'k' && !e.shiftKey && !e.altKey) return run(() => setUi({ palette: !ui.palette }));
       if (ui.palette) return;
       // Find in the open conversation; elsewhere (no session, a sheet over it) the key does what it would.
-      if (key === 'f' && !e.shiftKey && !e.altKey && getState().session && !ui.settings && !ui.picker && !ui.sheet && !ui.fileView && !ui.changesView) return run(openFind);
+      if (key === 'f' && !e.shiftKey && !e.altKey && getState().session && !ui.settings && !ui.picker && !ui.sheet && !docSheet() && !document.activeElement?.closest('.panel-doc')) return run(openFind);
       if (key === 'n' && !e.shiftKey && !e.altKey) return run(() => actions.newSession());
       if (key === 'o' && !e.shiftKey && !e.altKey) return run(pickFolder);
       if (key === 'e' && e.shiftKey && !e.altKey) return run(() => revealFolder(getState().folder, (k) => k));
@@ -189,25 +217,24 @@ function useWindowEvents(): void {
   }, [t]);
 }
 
-const EMPTY_MESSAGES: SessionView['messages'] = [];
-
-const ConversationTimeline = memo(function ConversationTimeline() {
-  const messages = useStore((s) => s.session?.messages ?? EMPTY_MESSAGES);
-  const results = useStore((s) => s.results);
-  const drafts = useStore((s) => s.drafts);
-  const running = useStore((s) => s.running);
-  const pending = useStore((s) => s.session?.pending);
-  const footer = useMemo(
-    () => (
-      <>
-        {pending?.permissions.map((p) => <PermissionPrompt key={p.id} req={p} />)}
-        {pending?.questions.map((q) => <QuestionPrompt key={q.id} req={q} />)}
-        {pending?.plans.map((p) => <PlanPrompt key={p.id} id={p.id} plan={p.plan} />)}
-      </>
-    ),
-    [pending],
+// Each layer watches its own state. Heavy overlays mount and fetch their chunks only when opened.
+const WindowLayers = memo(function WindowLayers() {
+  const palette = useStore((s) => s.ui.palette);
+  const hasViewer = useStore((s) => !!s.ui.viewer?.images.length);
+  const hasDoc = useStore((s) => !!shownDoc(s));
+  const hasSheet = useStore((s) => !!s.ui.sheet);
+  return (
+    <>
+      {palette && <palettePart.View />}
+      <ContextMenuLayer />
+      <DialogLayer />
+      {hasViewer && <viewerPart.View />}
+      {hasDoc && <docSheetPart.View />}
+      {hasSheet && <childSheetPart.View />}
+      <ToastLayer />
+      <TooltipLayer />
+    </>
   );
-  return <Timeline messages={messages} results={results} drafts={drafts} running={running} footer={footer} />;
 });
 
 export function App() {
@@ -216,8 +243,13 @@ export function App() {
   useShortcuts();
   useWindowEvents();
   useAccessRecovery();
+  useFileRefClicks();
+  useScrollChrome();
   useEffect(() => watchDiagrams(), []);
+  const shell = useRef<HTMLDivElement>(null);
+  usePaneWidths(shell);
   const loading = useStore((s) => s.loading);
+  const reopening = useStore((s) => s.reopening);
   const hasSession = useStore((s) => !!s.session);
   const following = useStore((s) => !!s.session?.following);
   const ui = useStore((s) => s.ui);
@@ -229,6 +261,10 @@ export function App() {
   const remoteState = useRemoteState();
   const simple = useSimple();
   const composing = useComposing();
+  // A pairing screen in the window's place: the window comes after it without the launch.
+  const gated = remoteState === 'confirm-pair' || remoteState === 'unpaired' || remoteState === 'refused';
+  // Once per page load, on the first ready frame: the sheet over the window lifts while the window settles under it.
+  const launch = useLaunchIntro(!loading, gated);
   // A session opened (from the list, a notification, the first message of a new one) ends writing a new one.
   useEffect(() => {
     if (hasSession) setComposing(false);
@@ -237,36 +273,61 @@ export function App() {
   useEffect(() => {
     // On a phone, pictures from the computer come over the sealed channel too.
     const stopPictures = remoteMode ? watchPictures() : undefined;
-    actions
-      .boot()
-      // A tapped notification opens its session; the computer hears while Favilla is in view here.
-      .then(() => remoteMode && watchPhone((id) => void actions.open(id)))
-      .catch((e) => toast(e instanceof ApiError ? e.message : `${translate(resolveLang(getState().info?.config.language), 'Cannot reach Favilla')}: ${(e as Error).message}`, 'error'));
     const idle = window.requestIdleCallback
       ? (f: () => void) => window.requestIdleCallback(f, { timeout: 1200 })
       : (f: () => void) => window.setTimeout(f, 1200);
-    idle(() => void loadSettings().catch(() => {}));
+    actions
+      .boot()
+      .then(() => {
+        // Warm the conversation stage right after boot so tapping any session renders synchronously with zero flash,
+        // while keeping desktop-only panels off mobile phones until needed.
+        void sessionStagePart.load().catch(() => {});
+        idle(() => {
+          void loadMediaView().catch(() => {});
+          if (matches(WIDE_SIDEBAR)) {
+            void workPanelPart.load().catch(() => {});
+            void palettePart.load().catch(() => {});
+          }
+        });
+        // A tapped notification opens its session; the computer hears while Favilla is in view here.
+        return remoteMode && watchPhone((id) => void actions.open(id));
+      })
+      .catch((e) => toast(e instanceof ApiError ? e.message : `${translate(resolveLang(getState().info?.config.language), 'Cannot reach Favilla')}: ${(e as Error).message}`, 'error'));
+    idle(() => void settingsPart.load().catch(() => {}));
     return stopPictures;
   }, []);
 
-  // Drawers start closed on small windows, whatever was docked last time.
+  // On the start page, the conversation's code loads once the page is drawn, so the first session opened or the first
+  // message sent finds it in memory. Quietly after the first paint, not ahead of it.
+  const startPage = !loading && !reopening && !hasSession;
+  useEffect(() => {
+    if (!startPage) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => void preloadSessionStage().catch(() => {}), 40);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [startPage]);
+
+  // Drawers start closed on small windows, whatever was docked last time, and yield when settings open.
   useEffect(() => {
     if (!wideSidebar && getState().ui.sidebar) setUi({ sidebar: false });
-  }, [wideSidebar]);
+  }, [wideSidebar, Boolean(ui.settings)]);
   useEffect(() => {
     if (!widePanel && getState().ui.panel) setUi({ panel: false });
   }, [widePanel]);
+  // The simple layout (narrow, so the panel is a drawer) has the panel when its bar asks for it (SimpleBar's files): its
+  // code loads then, and stays to ease out when shut.
+  const panelAsked = useRef(false);
+  if (ui.panel && hasSession) panelAsked.current = true;
 
-  if (remoteState && (remoteState === 'unpaired' || remoteState === 'refused' || (loading && remoteState !== 'open'))) return <RemoteGate state={remoteState} />;
-  if (loading) {
-    return (
-      <div className="boot" aria-busy="true">
-        <img src="./icon.png" alt="" />
-      </div>
-    );
-  }
+  if (remoteState && (gated || (loading && remoteState !== 'open'))) return <RemoteGate state={remoteState} />;
+  if (loading) return <BootScreen />;
 
-  const panel = ui.panel && hasSession && !simple;
+  const panel = ui.panel && hasSession;
   const classes = [
     'app',
     simple && 'is-simple',
@@ -276,24 +337,25 @@ export function App() {
     widePanel ? 'dock-panel' : 'drawer-panel',
     desktop && 'is-desktop',
     isMac && 'is-mac',
+    ...launchClasses(launch),
   ]
     .filter(Boolean)
     .join(' ');
 
   return (
-    <div className={classes}>
+    <div className={classes} ref={shell}>
       {simple ? <SimpleBar /> : <TitleBar />}
       {!simple && <Sidebar onNavigate={closeSidebarDrawer} />}
-      {!simple && ((!wideSidebar && ui.sidebar) || (!widePanel && panel)) && <div className="drawer-scrim" onClick={() => setUi({ sidebar: wideSidebar ? ui.sidebar : false, panel: widePanel ? ui.panel : false })} aria-hidden />}
+      {((!simple && !wideSidebar && ui.sidebar) || (!widePanel && panel)) && (
+        <div className="drawer-scrim" onClick={() => setUi(simple ? { panel: false } : { sidebar: wideSidebar ? ui.sidebar : false, panel: widePanel ? ui.panel : false })} aria-hidden />
+      )}
+      {!simple && wideSidebar && <ResizeHandle edge="sidebar" />}
       <main className="main">
         {hasSession ? (
           <>
-            <FindBar />
-            <div className="scroll">
-              <GoalCard />
-              <ConversationTimeline />
-            </div>
+            <sessionStagePart.View />
             <div className="dock">
+              <Jobs readOnly={following} />
               {following ? <FollowNote /> : <Composer />}
             </div>
           </>
@@ -303,25 +365,16 @@ export function App() {
           <Welcome />
         )}
       </main>
-      {hasSession && !simple && <WorkPanel />}
-      {ui.settings &&
-        (ResolvedSettings ? (
-          <ResolvedSettings />
-        ) : (
-          <Suspense fallback={null}>
-            <Settings />
-          </Suspense>
-        ))}
-      {ui.picker && <FolderPicker />}
-      <CommandPalette />
-      <ContextMenuLayer />
-      <DialogLayer />
-      <Viewer />
-      <ChangesView />
-      <FileView />
-      <ChildSheet />
-      <ToastLayer />
-      <TooltipLayer />
+      {hasSession && (!simple || panelAsked.current) && (
+        <div className="panel-column">
+          {widePanel && <ResizeHandle edge="panel" />}
+          <workPanelPart.View />
+        </div>
+      )}
+      {ui.settings && <settingsPart.View />}
+      {ui.picker && <pickerPart.View />}
+      <WindowLayers />
+      <LaunchCurtain />
     </div>
   );
 }

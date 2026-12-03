@@ -1,36 +1,55 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { foldKey, useFoldOpen, type ToolStep } from '../../lib/fold-state';
 import { fmtDuration } from '../../lib/format';
-import { count, fill, useT } from '../../lib/i18n';
+import { useT } from '../../lib/i18n';
 import { motion } from '../../lib/motion';
-import { failuresLeft, stepOutcome } from '../../lib/steps';
-import type { Item } from '../../lib/timeline';
+import { lineChanges, rhythm } from '../../lib/rhythm';
+import { hasStepNotice, turnSummaryText } from '../../lib/step-summary';
+import { failuresLeft } from '../../lib/steps';
+import type { Item, Said } from '../../lib/timeline';
 import type { Work } from '../../lib/turns';
 import { CaretRight } from '../icons';
 import { useSessionScope } from '../tools/SessionScope';
+import { Reveal } from '../ui/Reveal';
 import { FailedNote } from './LookGroup';
-import { ProcessGroup, stepSummary } from './ProcessGroup';
+import { ProcessGroup } from './ProcessGroup';
+import { StepRhythm } from './StepRhythm';
 import { Answer, TurnFacts, TurnFigures } from './TurnLedger';
-import { Compaction, UserCard } from './UserCard';
+import { Compaction, SentCard, UserCard } from './UserCard';
+import { WakeLine } from './WakeLine';
 
-/** How long a turn's steps take to gather into its line, in ms; the CSS transition says the same (timeline.css). */
+/** How long a turn's steps take to gather into its line, in ms; the CSS transition says the same (styles/timeline/rail.css). */
 const GATHER_MS = 360;
 
-export function renderTimelineItem(item: Item, expanded: boolean, busy: boolean, lastProcess: Item | undefined, t: (k: string) => string, gather?: string): ReactNode {
+/**
+ * What the user sent while the agent worked, read at one step: each message its own card, as one sent between turns
+ * shows, with its pictures and a chip for each paste and file. The timeline draws its items again for each piece of a
+ * streamed answer, and a step's cards stay the same objects.
+ */
+const Steer = memo(function Steer({ id, said }: { id: string; said: Said[] }) {
+  const t = useT();
+  return (
+    <div className="turn-user is-steer" data-find={id}>
+      {/* A note in the margin, ruled off: the messages under it came in while a step ran, as the agent read them. */}
+      <span className="steer-label" data-find-skip data-tip={t('Sent while it was working')}>
+        {t('Steered')}
+      </span>
+      {said.map((s, i) => (
+        <SentCard key={i} id={`${id}:${i}`} raw={s.text} images={s.images} />
+      ))}
+    </div>
+  );
+});
+
+/** `liveWake`: the key of the wake that started the turn at work now, whose line says the agent is going on from it. */
+export function renderTimelineItem(item: Item, expanded: boolean, busy: boolean, lastProcess: Item | undefined, t: (k: string) => string, gather?: string, liveWake?: string): ReactNode {
   switch (item.kind) {
     case 'user':
       return <UserCard key={item.key} m={item.m} />;
     case 'steer':
-      return (
-        <div key={item.key} className="turn-user is-steer" data-find={item.key}>
-          <span className="steer-label" data-find-skip>
-            {t('Sent while it was working')}
-          </span>
-          <div className="user-card">
-            <div className="user-text">{item.text}</div>
-          </div>
-        </div>
-      );
+      return <Steer key={item.key} id={item.key} said={item.said} />;
+    case 'wake':
+      return <WakeLine key={item.key} id={item.key} wake={item.wake} live={item.key === liveWake} />;
     case 'compaction':
       return <Compaction key={item.key} m={item.m} />;
     case 'text':
@@ -58,18 +77,14 @@ export const WorkFold = memo(function WorkFold({ work, expanded, gather = false 
   const t = useT();
   const { sessionId } = useSessionScope();
   const [open, toggleOpen] = useFoldOpen(sessionId, foldKey.work(work.key), false);
-  const { tools, hasNotice, sole } = useMemo(() => {
+  const { tools, hasNotice, faulted, ticks, changed } = useMemo(() => {
     const list = work.items.flatMap((x) => (x.kind === 'process' ? x.steps.filter((s): s is ToolStep => s.kind === 'tool') : []));
-    const nonOk = failuresLeft(list).length > 0 || list.some((s) => {
-      const o = stepOutcome(s);
-      return o === 'denied' || o === 'cancelled';
-    });
-    // One run of steps under this line would open on a second head saying the same: its steps show at once.
-    const sole = work.items.filter((x) => x.kind === 'process').length === 1;
-    return { tools: list, hasNotice: nonOk, sole };
+    return { tools: list, hasNotice: hasStepNotice(list), faulted: failuresLeft(list).length > 0, ticks: rhythm(list), changed: lineChanges(list) };
   }, [work]);
   const answer = work.answer?.kind === 'text' ? work.answer : undefined;
   const ledger = answer?.ledger;
+  // How long the turn took and what it did, by sort: a long conversation of folded turns reads turn by turn.
+  const summary = turnSummaryText(tools, t, ledger ? fmtDuration(ledger.ms) : undefined);
 
   const [gathering, setGathering] = useState(() => gather && !motion().still);
   const box = useRef<HTMLDivElement>(null);
@@ -99,15 +114,25 @@ export const WorkFold = memo(function WorkFold({ work, expanded, gather = false 
   }, [gathering]);
 
   const line = (
-    <div className="turn-line" data-find-skip>
+    <div className={`turn-line ${faulted ? 'has-fault' : ''}`} data-find-skip>
+      {/* The caret stands in the steps' mark column, on the rail they open onto; the words start where theirs do. */}
       <button type="button" className="turn-toggle" onClick={toggleOpen} aria-expanded={open}>
-        <span className="num">
-          {ledger ? `${fill(t('Worked {n}'), fmtDuration(ledger.ms))} · ${count(t, tools.length, '{n} step', '{n} steps')}` : stepSummary(tools, t).join(' · ')}
+        <span className="turn-mark" aria-hidden>
+          <CaretRight size={11} className="turn-caret" />
         </span>
+        <span className="turn-sum num">{summary}</span>
+        <StepRhythm ticks={ticks} />
         {hasNotice && <FailedNote tools={tools} />}
-        <CaretRight size={11} className="turn-caret" />
       </button>
-      {ledger && <TurnFigures l={ledger} turn={answer?.turn} />}
+      {ledger ? (
+        <TurnFigures l={ledger} turn={answer?.turn} />
+      ) : (
+        changed && (
+          <span className="turn-part num">
+            <span className="add">+{changed.added}</span> <span className="del">−{changed.removed}</span>
+          </span>
+        )
+      )}
     </div>
   );
 
@@ -124,14 +149,19 @@ export const WorkFold = memo(function WorkFold({ work, expanded, gather = false 
   return (
     <div ref={box} className={`work-fold ${open ? 'is-open' : ''}`}>
       {line}
-      {open && (
-        <div className="work-body">
-          {work.items.map((it) =>
-            sole && it.kind === 'process' ? <ProcessGroup key={it.anchorKey ?? it.key} item={it} live={false} fold={!expanded} head={false} /> : renderTimelineItem(it, expanded, false, undefined, t),
-          )}
-          {ledger && answer && <TurnFacts l={ledger} answer={answer.text} />}
-        </div>
-      )}
+      <Reveal open={open}>
+        {() => (
+          <div className="work-body">
+            {/* This line is the turn's one head: opened, every run of steps lies flat under it, the notes said between
+                the runs in their places, and no run opens on a second head of its own (a turn with notes between its
+                runs had shown a fold inside the fold). */}
+            {work.items.map((it) =>
+              it.kind === 'process' ? <ProcessGroup key={it.anchorKey ?? it.key} item={it} live={false} fold={!expanded} head={false} /> : renderTimelineItem(it, expanded, false, undefined, t),
+            )}
+            {ledger && answer && <TurnFacts l={ledger} answer={answer.text} />}
+          </div>
+        )}
+      </Reveal>
     </div>
   );
 });

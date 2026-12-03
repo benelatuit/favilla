@@ -1,6 +1,6 @@
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '../icons';
 import type { SettingsPage } from '../../lib/store';
-import { ChartBar, Cpu, DeviceMobile, EnvelopeSimple, HardDrives, Key, PaintBrush, Plug, Ruler, SlidersHorizontal, Stack, UserCircle, Wrench } from '../icons';
+import { ChartBar, ChatCenteredText, Cpu, DeviceMobile, EnvelopeSimple, HardDrives, Key, PaintBrush, Plug, Ruler, SlidersHorizontal, Stack, UserCircle, Wrench } from '../icons';
 
 /**
  * The pages in the order of the nav, in groups by what people come for: the app and its models; what the agent is
@@ -12,6 +12,7 @@ export const PAGES: { id: SettingsPage; label: string; icon: Icon; group: number
   { id: 'providers', label: 'Providers', icon: Key, group: 0 },
   { id: 'models', label: 'Models', icon: Cpu, group: 0 },
   { id: 'rules', label: 'Rules', icon: Ruler, group: 1 },
+  { id: 'style', label: 'Writing style', icon: ChatCenteredText, group: 1 },
   { id: 'personas', label: 'Personas', icon: UserCircle, group: 1 },
   { id: 'presets', label: 'Presets', icon: Stack, group: 1 },
   { id: 'tools', label: 'Tools', icon: Wrench, group: 2 },
@@ -43,23 +44,31 @@ export const FINDABLE: Findable[] = [
   { id: 'proxy', page: 'providers', label: 'HTTPS proxy', terms: 'network proxy' },
   { id: 'model', page: 'models', label: 'Model', terms: 'default model' },
   { id: 'effort', page: 'models', label: 'Reasoning effort', terms: 'thinking effort' },
+  { id: 'subagents', page: 'models', label: 'Sub-agent delegation', terms: 'subagent policy delegate explicit auto off 委托 外包 策略' },
   { id: 'subagent-model', page: 'models', label: 'Sub-agent model', terms: 'subagent' },
-  { id: 'shadow-tests', page: 'models', label: 'Shadow tests', terms: 'tests go' },
   { id: 'compact-at', page: 'models', label: 'Compact when the context reaches', terms: 'compaction context summary' },
   { id: 'context-window', page: 'models', label: 'Context window', terms: 'tokens window' },
   { id: 'vision', page: 'models', label: 'Reads pictures', terms: 'vision images screenshots' },
+  { id: 'shadow-tests', page: 'models', label: 'Shadow tests', terms: 'tests go node vitest jest pytest experimental 实验' },
   { id: 'rules-global', page: 'rules', label: 'Every project', terms: 'agents.md instructions global rules' },
   { id: 'rules-project', page: 'rules', label: 'This project', terms: 'agents.md instructions project rules' },
   { id: 'notes-project', page: 'rules', label: 'Notes on this project', terms: 'memory remember notes' },
   { id: 'notes-user', page: 'rules', label: 'Notes about you', terms: 'memory remember notes' },
-  { id: 'persona-here', page: 'personas', label: 'This folder uses', terms: 'persona character default' },
-  { id: 'persona-library', page: 'personas', label: 'Persona library', terms: 'character card sillytavern import' },
+  { id: 'speaking-voice', page: 'style', label: 'Speaking voice', terms: 'voice style tone writing conversational favilla 文风 说话风格 语气 表达' },
+  { id: 'answer-format', page: 'style', label: 'Answer layout', terms: 'answer format layout natural structured plain paragraph 排版 分段 模板' },
+  { id: 'persona-voice-policy', page: 'style', label: 'When a persona is active', terms: 'persona voice conflict yield blend off 角色卡 让位 冲突' },
+  { id: 'voice-library', page: 'style', label: 'Voice library', terms: 'custom voice writing style library 文风库 自定义文风' },
+  { id: 'persona-here', page: 'personas', label: 'This folder uses', terms: 'persona character default ai role user role 角色卡 扮演 用户角色 AI角色' },
+  { id: 'persona-library', page: 'personas', label: 'Persona library', terms: 'character card sillytavern import export user ai 角色卡 导入 导出 用户角色' },
   { id: 'preset-here', page: 'presets', label: 'This folder uses', terms: 'preset default' },
   { id: 'preset-library', page: 'presets', label: 'Preset library', terms: 'sillytavern import prompts prefill' },
   { id: 'tool-style', page: 'tools', label: 'Tool style', terms: 'file shell patch tools' },
   { id: 'terminal', page: 'tools', label: 'Terminal', terms: 'shell bash powershell cmd' },
   { id: 'skills', page: 'tools', label: 'Skills', terms: 'skills' },
   { id: 'web-search', page: 'tools', label: 'Web search', terms: 'search internet' },
+  { id: 'search-brave', page: 'tools', label: 'Search keys', terms: 'api key brave tavily exa serper 密钥' },
+  { id: 'search-searxng', page: 'tools', label: 'SearXNG address', terms: 'searxng url instance' },
+  { id: 'search-order', page: 'tools', label: 'Search order', terms: 'search engines order priority' },
   { id: 'browser', page: 'tools', label: 'Browser', terms: 'chrome edge logins' },
   { id: 'browser-path', page: 'tools', label: 'Browser program', terms: 'chrome edge chromium path exe 浏览器 路径' },
   { id: 'computer', page: 'tools', label: 'Computer control', terms: 'mouse keyboard screen desktop' },

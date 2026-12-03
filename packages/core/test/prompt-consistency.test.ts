@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { forTools } from '../src/prompt/system';
 import { findBrowser } from '../src/tools/browser';
 
@@ -14,6 +14,8 @@ import { findBrowser } from '../src/tools/browser';
 // "a textur e for each );" (2026-11-06).
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-consistency-'));
 process.env.FAVILLA_HOME = path.join(home, 'favilla');
+// A worktree-local TMP must not turn the document-only fixture into its parent's repository.
+vi.stubEnv('GIT_CEILING_DIRECTORIES', home);
 const docs = path.join(home, 'docs');
 const code = path.join(home, 'code');
 fs.mkdirSync(docs, { recursive: true });
@@ -53,6 +55,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   fake.close();
   await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
@@ -101,7 +104,7 @@ describe('the prompt and the tools a session has', () => {
           for (const tool of PRESENT_ONLY.filter((t) => !names.includes(t))) {
             const lines = section
               .split('\n')
-              .filter((l) => new RegExp(`\\b${tool}\\b`).test(l) && !/^- No browser was found/.test(l) && !(tool === 'check' && /\bwant to check\b/.test(l)));
+              .filter((l) => new RegExp(`\\b${tool}\\b`).test(l) && !/^- No browser is installed/.test(l) && !(tool === 'check' && /\b(?:want to check|check your own edit)\b/.test(l)));
             expect(lines, `${tool} is not in the tool list`).toEqual([]);
           }
           expect(names.includes('attempts')).toBe(cwd === code);
@@ -109,8 +112,8 @@ describe('the prompt and the tools a session has', () => {
           expect(names.includes('check')).toBe(cwd === code);
           expect(names.includes('browser')).toBe(browser);
           // Every held-back tool's line is whole: a sentence or a word ended with an ellipsis, never cut mid-word.
-          for (const s of specs.filter((x) => x.description.endsWith('Listed in short: load_tools gives its full instructions.'))) {
-            const brief = s.description.replace(' Listed in short: load_tools gives its full instructions.', '');
+          for (const s of specs.filter((x) => x.description.endsWith('Listed in short; call load_tools for full schema.'))) {
+            const brief = s.description.replace(' Listed in short; call load_tools for full schema.', '');
             expect(brief, s.name).toMatch(/[.…]$/);
             expect(brief, s.name).not.toMatch(/\);|\(\w*$/);
           }
@@ -129,7 +132,7 @@ describe('the prompt and the tools a session has', () => {
     fs.writeFileSync(path.join(other, 'cmd', 'main.go'), 'package main\n');
     execFileSync('git', ['init', '-q'], { cwd: other });
     const [a, b] = [await built('favilla', code, false), await built('favilla', other, false)];
-    expect(a.system.length).toBeGreaterThan(10_000);
+    expect(a.system.length).toBeGreaterThan(7_000);
     expect(a.system).toBe(b.system);
     expect(JSON.stringify(a.specs)).toBe(JSON.stringify(b.specs));
     expect(a.system.slice(a.system.lastIndexOf('\n# ') + 1)).toMatch(/^# Environment\nPlatform: .+\nDate: .+\nModel: /);

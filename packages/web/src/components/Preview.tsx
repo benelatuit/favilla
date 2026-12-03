@@ -4,8 +4,8 @@ import { useStore } from '../lib/store';
 import { useT } from '../lib/i18n';
 import { remoteMode } from '../lib/remote';
 import { desktop } from '../lib/desktop';
-import { asPointed, type Pointed } from '../lib/point';
-import { ArrowsClockwise, ArrowsIn, ArrowsOut, ArrowSquareOut, Browser, Crosshair } from './icons';
+import { asPointed, POINTED, type Pointed } from '../lib/point';
+import { ArrowsClockwise, ArrowSquareOut, Browser, Crosshair } from './icons';
 import { Pen } from './Pen';
 import { Select } from './ui/Select';
 
@@ -15,16 +15,13 @@ interface PreviewView {
   proxied?: string;
 }
 
-/** Carries an element pointed at in the preview to the composer, which sends it with the next message. */
-export const POINTED = 'favilla:pointed';
+export { POINTED };
 
 /** An address without its scheme: localhost:5173/cart. */
 const shortUrl = (u: string) => u.replace(/^https?:\/\//, '').replace(/\/$/, '');
 
 interface PreviewProps {
   open: boolean;
-  wide: boolean;
-  onWide: (wide: boolean) => void;
 }
 
 /** The page chosen in each session, for as long as this window lives. */
@@ -42,7 +39,7 @@ export function PreviewTab(props: PreviewProps) {
   return <SessionPreview key={id} id={id} {...props} />;
 }
 
-function SessionPreview({ id, open, wide, onWide }: PreviewProps & { id: string | null }) {
+function SessionPreview({ id, open }: PreviewProps & { id: string | null }) {
   const t = useT();
   const status = useStore((s) => s.session?.status);
   const [view, setView] = useState<PreviewView | null>(null);
@@ -141,9 +138,6 @@ function SessionPreview({ id, open, wide, onWide }: PreviewProps & { id: string 
             {shortUrl(page)}
           </span>
         )}
-        <button type="button" className="icon-btn is-small" aria-label={t(wide ? 'Narrower' : 'Wider')} data-tip={t(wide ? 'Narrower' : 'Wider')} onClick={() => onWide(!wide)}>
-          {wide ? <ArrowsIn size={14} /> : <ArrowsOut size={14} />}
-        </button>
         <button type="button" className="icon-btn is-small" aria-label={t('Reload')} data-tip={t('Reload')} onClick={() => setReload((n) => n + 1)}>
           <ArrowsClockwise size={14} />
         </button>
@@ -152,7 +146,7 @@ function SessionPreview({ id, open, wide, onWide }: PreviewProps & { id: string 
         </button>
       </div>
       {picking && <p className="preview-hint">{t('Click the thing you mean on the page. Esc leaves.')}</p>}
-      <iframe key={reload} ref={frame} className="preview-frame" src={proxied} title={t('Preview')} sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" />
+      <iframe key={reload} ref={frame} className="preview-frame" src={proxied} aria-label={t('Preview')} sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" />
     </div>
   );
 }

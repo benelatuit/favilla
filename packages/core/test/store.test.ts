@@ -16,7 +16,7 @@ const meta = (id: string, cwd: string, updated: number): SessionMeta => ({
   cwd,
   created: updated,
   updated,
-  provider: 'openai',
+  provider: 'chatgpt',
   model: 'gpt-6-luna',
   effort: 'medium',
   mode: 'build',
@@ -34,17 +34,17 @@ describe('session index shared by several processes', () => {
 
       cli.create(meta('from-cli', folder.replace(/\\/g, '/'), 1), 'S');
       cli.flushIndex();
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 160));
       // The app finds it, whichever slashes the other process used for the folder.
       expect(app.list({ cwd: folder }).map((m) => m.id)).toEqual(['from-cli']);
 
       app.create(meta('from-app', folder, 2), 'S');
       app.flushIndex();
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 160));
       expect(cli.list({ cwd: folder }).map((m) => m.id)).toEqual(['from-app', 'from-cli']);
 
       cli.delete('from-cli');
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 160));
       expect(app.list({ cwd: folder }).map((m) => m.id)).toEqual(['from-app']);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -61,6 +61,16 @@ describe('session index shared by several processes', () => {
     }
   };
   const refused = (code: string) => Object.assign(new Error(code), { code });
+  it('deletes hot and cold descendants and leaves unrelated sessions alone', () =>
+    inFolder(async (root, folder) => {
+      const store = new SessionStore(root);
+      for (const [id, parentId] of [['a'], ['b', 'a'], ['c', 'b'], ['other']])
+        store.create({ ...meta(id, folder, 1), parentId }, 'history');
+      await store.freeze('c');
+      store.delete('a');
+      expect(store.everyMeta().map(m => m.id)).toEqual(['other']);
+      expect(fs.readdirSync(path.join(root, projectSlug(folder))).filter(f => /^[abc](?:\.|$)/.test(f))).toEqual([]);
+    }));
   it('opens a large archive asynchronously without changing the history or archive bytes', () =>
     inFolder(async (root, folder) => {
       const store = new SessionStore(root);
@@ -104,7 +114,7 @@ describe('session index shared by several processes', () => {
       store.load(m.id);
       expect(fs.readFileSync(file)).toEqual(appended);
     }));
-  const onDisk = (root: string) => Object.keys(JSON.parse(unseal(fs.readFileSync(path.join(root, 'index.json'))).toString('utf8'))).sort();
+  const onDisk = (root: string) => Object.keys(new SessionStore(root).peekIndex()!).sort();
 
   it('lives through Windows refusing to replace the index for a moment', () =>
     inFolder((root, folder) => {
@@ -118,7 +128,8 @@ describe('session index shared by several processes', () => {
         rename(from, to);
       });
       store.create(meta('b', folder, 2), 'S');
-      store.flushIndex();
+      store.flushIndex(true);
+      expect(refusals).toBeLessThan(0);
       expect(onDisk(root)).toEqual(['a', 'b']);
     }));
 

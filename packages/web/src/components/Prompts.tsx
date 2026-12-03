@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { PermissionRequest, QuestionRequest } from '../lib/types';
-import { actions, toast } from '../lib/store';
+import { actions, getState, toast, useStore } from '../lib/store';
 import { renderMarkdown } from '../lib/markdown';
 import { useT } from '../lib/i18n';
 import { guardReason } from '@favilla/core/guard/i18n';
 import { MailSheet, splitPreview } from './MailSheet';
-import { Check, Compass, EnvelopeSimple, PaperPlaneTilt, Question, Warning } from './icons';
+import { pendingRestore, RestoreAsk } from './tools/CheckpointTool';
+import { ArrowCounterClockwise, Check, Compass, EnvelopeSimple, PaperPlaneTilt, Question, Warning } from './icons';
 
 /**
  * The choice that was pressed, until the engine takes it and the prompt goes: the pressed button stays down, the
@@ -57,21 +58,48 @@ function MailPrompt({ req, button }: { req: PermissionRequest; button: ReturnTyp
   );
 }
 
+/**
+ * The model asking to put files back to a restore point: said as that, with the point named from the conversation and
+ * the files it names, where the command card would show the point's id and a line written for the log.
+ */
+function RestorePrompt({ req, button }: { req: PermissionRequest; button: ReturnType<typeof useChoice>['button'] }) {
+  const t = useT();
+  const input = useStore((s) => pendingRestore(s.session?.messages, s.running));
+  const force = req.rule === 'checkpoint:force';
+  return (
+    <section className={`prompt ${force ? 'is-warn' : ''}`} aria-live="assertive" role="alert">
+      <header>
+        <ArrowCounterClockwise size={16} weight="bold" />
+        <strong>{t('Put back files?')}</strong>
+        <span className="prompt-reason">{guardReason(t, req.reason)}</span>
+      </header>
+      {input ? <RestoreAsk input={input} messages={getState().session?.messages} t={t} /> : <pre className="plate plain mono">{req.detail}</pre>}
+      <div className="prompt-actions">
+        <button {...button('allow', 'btn-primary')}>{t('Put back')}</button>
+        {!req.once && <button {...button('allow_session')}>{t('Put back without asking in this session')}</button>}
+        <button {...button('deny', 'btn-quiet')}>{t("Don't put back")}</button>
+      </div>
+    </section>
+  );
+}
+
 export function PermissionPrompt({ req }: { req: PermissionRequest }) {
   const t = useT();
   const { button } = useChoice((d) => actions.permission(req.id, d));
   if (req.rule === 'mail.send') return <MailPrompt req={req} button={button} />;
+  if (req.rule === 'checkpoint:restore' || req.rule === 'checkpoint:force') return <RestorePrompt req={req} button={button} />;
+  const isCmd = !req.tool || req.tool === 'shell';
   return (
     <section className="prompt is-warn" aria-live="assertive" role="alert">
       <header>
         <Warning size={16} weight="fill" />
-        <strong>{t('Confirm command')}</strong>
+        <strong>{t(isCmd ? 'Confirm command' : 'Confirm path access')}</strong>
         <span className="prompt-reason">{guardReason(t, req.reason)}</span>
       </header>
       <pre className="plate plain mono">{req.detail}</pre>
       <div className="prompt-actions">
         <button {...button('allow', 'btn-primary')}>
-          {t('Run once')}
+          {t(isCmd ? 'Run once' : 'Allow once')}
         </button>
         {!req.once && (
           <button {...button('allow_session')}>
@@ -79,7 +107,7 @@ export function PermissionPrompt({ req }: { req: PermissionRequest }) {
           </button>
         )}
         <button {...button('deny', 'btn-quiet')}>
-          {t("Don't run")}
+          {t(isCmd ? "Don't run" : "Don't allow")}
         </button>
       </div>
     </section>

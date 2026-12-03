@@ -19,6 +19,16 @@ const terminal = (output: string, exitCode: number | null = 1) => ({
 });
 
 describe('versioned working evidence', () => {
+  it('distinguishes quoted interruption text from an interrupted tool', () => {
+    const out = terminal('previous command not found', 1);
+    expect(observeOutcome('shell', {}, { ...out, display: { ...out.display, stopped: true } }, cwd, []))
+      .toMatchObject({ failure: { kind: 'interrupted' }, run: { outcome: 'unknown' } });
+    const content = 'Interrupted by the user';
+    for (const kind of ['read', 'search']) {
+      expect(observeOutcome(kind, {}, { content }, cwd, []).failure).toBeUndefined();
+      expect(observeOutcome(kind, {}, { content, isError: true }, cwd, []).failure?.kind).toBe('interrupted');
+    }
+  });
   it.each([
     'ok  example 0.1s [no tests to run]', '? example [no test files]',
     'Ran 0 tests in 0.000s\nOK', 'NO TESTS RAN', 'running 0 tests\ntest result: ok. 0 passed; 0 failed',

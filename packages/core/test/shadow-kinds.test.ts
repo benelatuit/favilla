@@ -1,9 +1,21 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { checkShadow, readJestReport, readPytest, readTap, shadowFiles, shadowKind, trustShadow } from '../src/agent/shadow-tests';
+import { checkShadow, readJestReport, readPytest, readTap, shadowFiles, shadowKind, shadowPrompt, trustShadow } from '../src/agent/shadow-tests';
+
+// Digests of the approved rendered UTF-8 prompts, including literal template tokens in the request.
+it.each([
+  ['go', '695d6dfc53f968f92be9f2f3b3d76f586abf714cbb38508f05512186e5c3ad68'],
+  ['node', 'ccfdfe409dd4e37918d2f7c17a158c04c3895236593afd325c735f36aa6c11d5'],
+  ['jest', 'f4a7b0903c2be1e029a48edba25f7a1d864884f9b5d6de6f88992c03f0920d88'],
+  ['vitest', '15a4fb348bc93e67bf658603d935238be55963259072f4b723a5b88572f6695e'],
+  ['pytest', process.platform === 'win32' ? 'd1c6819bb32c6c14f732e8c624c29615f394439d580907d4fc551fe9007cab10' : '6d85772839faac6aae0cb4df2af8695a68ae9c39908d6e244b165b0caf7a6c68'],
+] as const)('preserves the %s prompt bytes', (kind, expected) => {
+  expect(createHash('sha256').update(shadowPrompt(kind, 'Describe 影子\n{{run}} $& {{request}}.')).digest('hex')).toBe(expected);
+});
 
 // Shadow tests had been written for Go projects alone; the runners that report test by test now get them too
 // (2026-11-06): node --test, vitest, jest and pytest.

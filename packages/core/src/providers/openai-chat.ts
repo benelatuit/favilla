@@ -4,7 +4,7 @@ import { http, readSse, errorFromResponse, isContextOverflow, classifyStreamErro
 import { parseToolArgs } from '../util/json';
 import { newId } from '../util/id';
 import { ProviderError, networkError } from './errors';
-import { dataUrl, imageDetail, plainSchema, USER_AGENT } from './shared';
+import { dataUrl, imageDetail, plainSchema, USER_AGENT, wireToolArguments } from './shared';
 import type { ProviderAdapter, ProviderCall, ProviderResult, StreamEvent } from './types';
 
 /**
@@ -26,6 +26,7 @@ export class OpenAIChatAdapter implements ProviderAdapter {
         body: JSON.stringify(buildChatBody(call)),
         signal: call.signal,
         proxy: call.provider.proxy,
+        onRequestSent: call.onRequestSent,
       });
     } catch (e) {
       throw networkError(e, call.provider.name);
@@ -64,7 +65,8 @@ export function buildChatBody(call: ProviderCall): Record<string, unknown> {
     stream: true,
   };
   if (q.streamUsage !== false) body.stream_options = { include_usage: true };
-  body[q.maxTokensField ?? 'max_tokens'] = call.maxOutputTokens;
+  // Compatible servers can default to a much shorter reply when the field is absent.
+  body[q.maxTokensField ?? 'max_tokens'] = call.maxOutputTokens ?? call.model.maxOutput;
   if (call.tools.length) {
     body.tools = chatTools(call.tools, !!q.strictTools);
     body.tool_choice = call.toolChoice ?? 'auto';
@@ -72,6 +74,11 @@ export function buildChatBody(call: ProviderCall): Record<string, unknown> {
   }
   applyThinking(body, call);
   if (call.provider.local) body.cache_prompt = true;
+  if (call.options?.extraBody) {
+    for (const [k, v] of Object.entries(call.options.extraBody)) {
+      if (!(k in body) && v !== undefined) body[k] = v;
+    }
+  }
   return body;
 }
 
@@ -93,6 +100,7 @@ function applyThinking(body: Record<string, unknown>, call: ProviderCall): void 
       break;
     case 'llamacpp':
       body.chat_template_kwargs = { enable_thinking: on };
+      if (on && graded) body.reasoning_effort = level;
       break;
     case 'openrouter':
       body.reasoning = on ? { effort: level } : { enabled: false };
@@ -116,6 +124,29 @@ function wireLevel(effort: Effort, efforts: Effort[]): string {
 }
 
 /** Transcript to chat messages, echoing reasoning the way the model family expects. */
+/**
+ * Bounds echoed historical reasoning from already-completed assistant steps so a single massive exploratory
+ * monologue (or an output-limit-cut turn) never starves output headroom on the retry step, while keeping the
+ * opening problem framing and the final worked-out design/code blueprint intact. Live generation is never capped.
+ */
+export function boundEchoedReasoning(text: string, contextWindow: number, wasCut: boolean): string {
+  if (!text) return text;
+  if (wasCut && text.length > 9_000) {
+    const head = text.slice(0, 1_600).trimEnd();
+    const tail = text.slice(-7_200).trimStart();
+    return `${head}\n\n…[earlier exploratory reasoning condensed after output limit so your final design fits]…\n\n${tail}`;
+  }
+  if (contextWindow > 0) {
+    const maxChars = Math.max(12_000, Math.floor(contextWindow * 0.65));
+    if (text.length > maxChars) {
+      const headLen = Math.floor(maxChars * 0.2);
+      const tailLen = Math.max(2_000, maxChars - headLen - 96);
+      return `${text.slice(0, headLen).trimEnd()}\n\n…[middle exploratory reasoning condensed to preserve context headroom]…\n\n${text.slice(-tailLen).trimStart()}`;
+    }
+  }
+  return text;
+}
+
 export function toChatMessages(call: ProviderCall): unknown[] {
   const { quirks } = call.model;
   const echo = quirks.reasoningEcho ?? 'turn';
@@ -161,7 +192,12 @@ export function toChatMessages(call: ProviderCall): unknown[] {
         const details = reasoning.flatMap((r) => r.details ?? []);
         if (details.length) msg.reasoning_details = details;
       } else {
-        const joined = reasoning.map((r) => r.text).filter(Boolean).join('\n\n');
+        const wasCut = calls.some((c) => Boolean(c.cut || c.parseError));
+        const joined = boundEchoedReasoning(
+          reasoning.map((r) => r.text).filter(Boolean).join('\n\n'),
+          call.model.contextWindow,
+          wasCut,
+        );
         if (joined) {
           if (field === 'think_tags') text = `<think>\n${joined}\n</think>\n\n${text}`;
           else msg[field] = joined;
@@ -170,11 +206,23 @@ export function toChatMessages(call: ProviderCall): unknown[] {
     }
     msg.content = text || (calls.length ? null : '');
     if (calls.length) {
-      msg.tool_calls = calls.map((c) => ({
-        id: c.id,
-        type: 'function',
-        function: { name: c.name, arguments: c.custom ? JSON.stringify({ input: c.raw ?? '' }) : c.raw || JSON.stringify(c.input ?? {}) },
-      }));
+      const isGemini = call.model.family === 'gemini' || /gemini/i.test(call.model.id);
+      msg.tool_calls = calls.map((c) => {
+        const sig = typeof c.meta?.thoughtSignature === 'string' ? c.meta.thoughtSignature : undefined;
+        const sameModel = !c.meta?.model || c.meta.model === call.model.id;
+        const wireSig =
+          sig && (sameModel || sig === 'skip_thought_signature_validator')
+            ? sig
+            : isGemini
+              ? 'skip_thought_signature_validator'
+              : undefined;
+        return {
+          id: c.id,
+          type: 'function',
+          function: { name: c.name, arguments: c.custom ? JSON.stringify({ input: c.raw ?? '' }) : wireToolArguments(c) },
+          ...(wireSig ? { extra_content: { google: { thought_signature: wireSig } } } : {}),
+        };
+      });
     }
     out.push(msg);
   });
@@ -233,6 +281,17 @@ function partialSuffix(s: string, tag: string): number {
   return 0;
 }
 
+function isCompleteToolJson(raw: string): boolean {
+  const t = raw.trim();
+  if (!t.startsWith('{') || !t.endsWith('}')) return false;
+  try {
+    const v = JSON.parse(t);
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  } catch {
+    return false;
+  }
+}
+
 async function consume(call: ProviderCall, res: Response, emit: (e: StreamEvent) => void): Promise<ProviderResult> {
   const parts: Part[] = [];
   const usage: Usage = emptyUsage();
@@ -241,6 +300,7 @@ async function consume(call: ProviderCall, res: Response, emit: (e: StreamEvent)
   let ended = false;
   let reasoningIdx = -1;
   let textIdx = -1;
+  let lastToolIdx = -1;
   const toolIdx = new Map<number, number>();
   const details = new Map<number, Record<string, unknown>>();
   const splitter = new ThinkSplitter();
@@ -313,16 +373,35 @@ async function consume(call: ProviderCall, res: Response, emit: (e: StreamEvent)
       }
       for (const tc of d.tool_calls ?? []) {
         const i = typeof tc.index === 'number' ? tc.index : toolIdx.size;
+        const argDelta = typeof tc.function?.arguments === 'string' ? tc.function.arguments : tc.function?.arguments ? JSON.stringify(tc.function.arguments) : '';
         let idx = toolIdx.get(i);
+        let stitched = false;
+        if (idx === undefined && !tc.function?.name && argDelta && lastToolIdx >= 0) {
+          const prev = parts[lastToolIdx] as ToolCallPart;
+          // Some relays increment tool_calls[].index and mint a fresh id on every SSE argument delta instead of keeping
+          // the active call's index; an unnamed delta while the open call's JSON is still incomplete belongs to it.
+          if (prev.name && !isCompleteToolJson(prev.raw ?? '')) {
+            idx = lastToolIdx;
+            stitched = true;
+          }
+        }
         if (idx === undefined) {
           idx = parts.length;
           toolIdx.set(i, idx);
           parts.push({ type: 'tool_call', id: tc.id || `call_${newId()}`, name: tc.function?.name ?? '', input: {}, raw: '' });
         }
+        lastToolIdx = idx;
         const part = parts[idx] as ToolCallPart;
-        if (tc.id && !part.raw) part.id = tc.id;
+        if (tc.id && !part.raw && !stitched) part.id = tc.id;
         if (tc.function?.name && !part.name) part.name = tc.function.name;
-        const argDelta = typeof tc.function?.arguments === 'string' ? tc.function.arguments : tc.function?.arguments ? JSON.stringify(tc.function.arguments) : '';
+        const rawSig =
+          tc.extra_content?.google?.thought_signature ??
+          tc.extra_content?.google?.thoughtSignature ??
+          tc.thought_signature ??
+          tc.thoughtSignature;
+        if (typeof rawSig === 'string' && rawSig) {
+          part.meta = { ...(part.meta ?? {}), model: call.model.id, thoughtSignature: rawSig };
+        }
         part.raw += argDelta;
         emit({ type: 'tool', index: idx, id: part.id, name: part.name, delta: argDelta });
       }

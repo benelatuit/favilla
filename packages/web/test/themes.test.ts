@@ -83,14 +83,14 @@ describe('the default theme', () => {
     }
     // Every other theme sits on the bare :root too, and takes from it only what it does not set itself: nothing of
     // Gesso's own (its user plate went to every theme once), only the QR tokens, at the values Drafting's bare :root
-    // gave them up to 1.2.26.
+    // gave them up to 1.2.26, and the white of a PDF's pages.
     const blocks = (css: string) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1], names: [...m[2].matchAll(/(--[\w-]+):/g)].map((n) => n[1]) }));
     const bare = blocks(gesso).find((b) => /^\s*:root,/.test(b.sel))!.names;
     for (const file of fs.readdirSync(path.join(import.meta.dirname, '../src/themes')).filter((f) => f.endsWith('.css'))) {
       const css = read(`src/themes/${file}`);
       for (const theme of new Set([...css.matchAll(/:root\[data-theme='([\w-]+)'\]/g)].map((m) => m[1]))) {
         const own = new Set(blocks(css).filter((b) => b.sel.includes(`[data-theme='${theme}']`)).flatMap((b) => b.names));
-        expect(bare.filter((n) => !own.has(n)).filter((n) => n !== '--qr-paper' && n !== '--qr-ink'), theme).toEqual([]);
+        expect(bare.filter((n) => !own.has(n)).filter((n) => n !== '--qr-paper' && n !== '--qr-ink' && n !== '--page-paper'), theme).toEqual([]);
       }
     }
     expect([token(gesso, 'gesso', '--qr-paper'), token(gesso, 'gesso', '--qr-ink')]).toEqual(['#ffffff', '#1b2127']);

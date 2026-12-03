@@ -1,22 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import type { DiffFile } from '../types';
 import { extForImageMediaType, parseVirtualImageId } from '../context/images';
-import { displayPath, resolvePath } from '../util/paths';
+import { displayPath, readSelector, resolvePath } from '../util/paths';
 import { fileListLabels } from '../util/file-list';
 import { countLines, decodeFile, decodeOutput, detectEol, encode1252, encodeGbk, isProbablyBinary, numberLines, truncateEnd, type TextEncoding } from '../util/text';
-import { applyReplace } from './replace';
-import { applyChunks, parsePatch, PatchError, type PatchOp } from './patch';
+import { applyReplace, similarity } from './replace';
 import { checkRegion, imageSize, imageWorker, MAX_RAW_INPUT_BYTES, normalizeIngressImage, sniffImageMediaType } from './image';
-import { formatDiagnostics, syntaxCheck } from './diagnostics';
+import { checkBrokenReferences, formatDiagnostics, syntaxCheck } from './diagnostics';
 import { makeDiff } from './diffutil';
-import { outline } from './outline';
+import { buildDataDigest, isStructuredDataFile } from './data-digest';
+import { lookupSymbolGraph } from './symbol-graph';
+import { findSymbolRange, outline } from './outline';
 import { structuredPatch } from 'diff';
-import { similarity } from './replace';
 import { documentNote } from './outbound';
+import { snapshotMissingDirs, workspaceLayoutNote } from './workspace-layout';
 import { OFFICE_TYPES, officeText, type SheetRead } from './office';
+import type { ImagePart } from '../types';
 import type { ToolContext, ToolDef, ToolOutput } from './types';
+export { patchTool, probeStreamingEditMiss, type PatchInput } from './fs-patch';
+
+const AUDIO_TYPES = new Set(['.wav', '.mp3', '.ogg', '.flac', '.m4a', '.opus', '.aac']);
+const MIDI_TYPES = new Set(['.mid', '.midi']);
 
 const IMAGE_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -27,6 +32,13 @@ const IMAGE_TYPES: Record<string, string> = {
   '.bmp': 'image/bmp',
 };
 const DEFAULT_LIMIT = 2000;
+
+/** Media reads can open a browser, register a virtual image or render pages on disk. */
+export function plainReadPath(file: string): boolean {
+  const ext = path.extname(file).toLowerCase();
+  return !/(?:^|[\\/])\.favilla[\\/]images(?:[\\/]|$)/i.test(path.normalize(file)) &&
+    !IMAGE_TYPES[ext] && !AUDIO_TYPES.has(ext) && !MIDI_TYPES.has(ext) && ext !== '.pdf' && !OFFICE_TYPES.has(ext);
+}
 /** Files longer than this, read without a range on Favilla's surface, come back as a start and a map. */
 const OVERVIEW_OVER = 400;
 const OVERVIEW_HEAD = 80;
@@ -61,12 +73,12 @@ function looksLikeRecords(lines: string[], ext: string): boolean {
   return new Set(sample).size > 1 && sample.every(s => shape(s) === key);
 }
 
-function err(content: string): ToolOutput {
+export function err(content: string): ToolOutput {
   return { content, isError: true };
 }
 
 /** Suggest files with a similar name when a path does not exist. */
-function suggest(abs: string, cwd: string): string {
+export function suggest(abs: string, cwd: string): string {
   const dir = path.dirname(abs);
   const base = path.basename(abs).toLowerCase();
   try {
@@ -148,23 +160,46 @@ export interface ReadInput {
   full?: boolean;
   /** Only the lines that define things, with their numbers: a map of a large file. */
   outline?: boolean;
+  /** Symbol or heading name ("dayBounds", "DayStore.save") to resolve directly to its definition line range. */
+  symbol?: string;
   /** Read without a range: a large file comes back as its start and a map of the rest (Favilla's own surface). */
   overview?: boolean;
   /** For an image: [x, y, width, height] in its pixels, shown enlarged. */
   region?: number[];
 }
 
-export const readTool: ToolDef<ReadInput> = {
+export function unreadOptions({ files }: ToolContext, excludeAbs?: ReadonlySet<string>) {
+  if (typeof files?.hasTouched !== 'function' && typeof files?.lastTouch !== 'function') return undefined;
+  return { excludeAbs, isUnread: (abs: string) => typeof files.hasTouched === 'function' ? !files.hasTouched(abs) : !files.lastTouch(abs) };
+}
+
+type ReadContext = Omit<ToolContext, 'files'> & {
+  files: Pick<ToolContext['files'], 'recordRead' | 'recordShown' | 'earlierRead' | 'recordSnapshot' | 'foldAgainstSnapshot'> &
+    Partial<Pick<ToolContext['files'], 'hasTouched' | 'lastTouch'>>;
+};
+type ReadOutput = ToolOutput & { limited?: boolean };
+
+export const readTool = {
   kind: 'read',
   readOnly: true,
-  title: (i, cwd) => `Read ${displayPath(cwd, resolvePath(cwd, i.path))}${i.offset ? `:${i.offset}` : ''}`,
-  async execute(input, ctx) {
+  title: (i, cwd) => `Read ${displayPath(cwd, resolvePath(cwd, i.path))}${i.symbol ? `#${i.symbol}` : i.offset ? `:${i.offset}` : ''}`,
+  async execute(input: ReadInput, ctx: ReadContext, parseSelector = true): Promise<ReadOutput> {
+    const virtualId = parseVirtualImageId(input.path, ctx.cwd);
+    let abs = resolvePath(ctx.cwd, input.path);
+    if (parseSelector && !virtualId && /[:#]/.test(input.path) && !fs.existsSync(abs)) {
+      const sel = readSelector(input.path);
+      const base = resolvePath(ctx.cwd, sel.path);
+      if (sel.path !== input.path && fs.existsSync(base)) {
+        input = { ...input, path: sel.path, offset: input.offset ?? sel.offset, limit: input.limit ?? sel.limit,
+          full: input.full ?? sel.full, tail: input.tail ?? sel.tail, symbol: input.symbol ?? sel.symbol };
+        abs = base;
+      }
+    }
     const explicit = input.full || input.tail !== undefined;
     if (input.tail !== undefined && (!Number.isSafeInteger(input.tail) || input.tail < 1)) return err('tail must be a positive integer.');
     if (explicit && (input.offset !== undefined || input.limit !== undefined || input.outline || input.region || (input.full && input.tail !== undefined))) return err('Choose one of tail, full, or a range.');
     // Only exact `.favilla/images/img-NN.<ext>` registered in this session's ImageRegistry resolves from BlobStore;
     // every other `.favilla/*` file or unregistered filename falls straight through to disk.
-    const virtualId = parseVirtualImageId(input.path, ctx.cwd);
     const snap = virtualId ? (ctx.sessionImage?.(virtualId, true) ?? null) : null;
     if (snap) {
       if (explicit) return err('tail and full apply to text and documents.');
@@ -220,7 +255,6 @@ export const readTool: ToolDef<ReadInput> = {
       };
     }
 
-    const abs = resolvePath(ctx.cwd, input.path);
     const shown = displayPath(ctx.cwd, abs);
     let st: fs.Stats;
     try {
@@ -229,7 +263,6 @@ export const readTool: ToolDef<ReadInput> = {
       return err(`File not found: ${shown}.${suggest(abs, ctx.cwd)}`);
     }
     if (st.isDirectory()) {
-      if (explicit) return err('tail and full apply to individual files.');
       const entries = fs
         .readdirSync(abs, { withFileTypes: true })
         .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
@@ -294,12 +327,47 @@ export const readTool: ToolDef<ReadInput> = {
       };
     }
     if (ext === '.pdf') return readPdf(abs, shown, input, ctx);
+    if (MIDI_TYPES.has(ext)) {
+      try {
+        const { formatMidiSummary, readMidiFile } = await import('../music/midi');
+        const midi = readMidiFile(abs);
+        ctx.files.recordRead(abs);
+        const content = formatMidiSummary(midi, shown);
+        return { content, display: { kind: 'file', path: shown, startLine: 1, lineCount: countLines(content), totalLines: countLines(content), preview: content } };
+      } catch (e) {
+        return err(`${shown} could not be read as MIDI: ${(e as Error).message}`);
+      }
+    }
+    if (AUDIO_TYPES.has(ext)) {
+      try {
+        const { analyzeAudioFile, formatAudioAnalysis, listenPage } = await import('../music/listen');
+        const startSec = input.offset !== undefined ? Math.max(0, input.offset) : undefined;
+        const endSec = input.offset !== undefined && input.limit !== undefined ? Math.max(startSec ?? 0, input.offset + input.limit - 1) : undefined;
+        const analysis = analyzeAudioFile(abs, { startSec, endSec });
+        ctx.files.recordRead(abs);
+        const report = formatAudioAnalysis(analysis, shown) + `\n[To inspect a specific time window in seconds, read "${shown}:START-END", e.g. "${shown}:4-12".]`;
+        let images: ImagePart[] | undefined;
+        const browser = ctx.model.vision ? ctx.browser?.() : undefined;
+        if (browser) {
+          try {
+            const page = listenPage(analysis, shown);
+            const shot = await browser.paint(page.html, { width: page.width, height: page.height });
+            images = [{ type: 'image', mediaType: 'image/png', data: shot.png.toString('base64'), name: `${path.basename(shown)} spectrum & chroma`, width: page.width, height: page.height, sourcePath: shown }];
+          } catch {
+            // Text analysis stands when headless painting is unavailable.
+          }
+        }
+        return { content: report, images, display: { kind: 'file', path: shown, startLine: 1, lineCount: countLines(report), totalLines: countLines(report), preview: report } };
+      } catch (e) {
+        return err(`${shown} could not be analyzed as audio: ${(e as Error).message}`);
+      }
+    }
     const buf = fs.readFileSync(abs);
     let text: string;
     let legacy = '';
-    const ranged = explicit || input.offset !== undefined || input.limit !== undefined;
+    let ranged = explicit || input.offset !== undefined || input.limit !== undefined || !!input.symbol;
     let start = Math.max(1, Math.floor(input.offset ?? 1));
-    const limit = input.tail ?? (input.full ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.floor(input.limit ?? DEFAULT_LIMIT)));
+    let limit = input.tail ?? (input.full ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.floor(input.limit ?? DEFAULT_LIMIT)));
     const sheet: SheetRead = ranged ? { start, end: start + Math.min(limit, ctx.outputChars) - 1, tail: input.tail } : {};
     if (OFFICE_TYPES.has(ext)) {
       try {
@@ -334,36 +402,74 @@ export const readTool: ToolDef<ReadInput> = {
       }
     }
     ctx.files.recordRead(abs);
-    if (!text.length) return { content: `${shown} exists but is empty.`, display: { kind: 'file', path: shown, startLine: 1, lineCount: 0, totalLines: 0, preview: '' } };
+    if (!text.length) {
+      if (!buf.length) ctx.files.recordSnapshot?.(abs, ctx.callId, 1, 0, [], buf);
+      return { content: `${shown} exists but is empty.`, display: { kind: 'file', path: shown, startLine: 1, lineCount: 0, totalLines: 0, preview: '' } };
+    }
 
     const lines = text.replace(/\r\n/g, '\n').split('\n');
     if (lines[lines.length - 1] === '') lines.pop();
     const total = lines.length;
+    let symbolPrefix = '', symGraph = '';
+    if (input.symbol) {
+      const sym = findSymbolRange(text, ext, input.symbol);
+      if (!sym) {
+        const map = outline(text, ext);
+        return {
+          content: map
+            ? `[Symbol "${input.symbol}" not found in ${shown} (${total} lines). Definitions in this file:]\n${map}`
+            : `[Symbol "${input.symbol}" not found in ${shown} (${total} lines); read a line range to inspect.]`,
+          display: { kind: 'file', path: shown, startLine: 1, lineCount: 0, totalLines: total, preview: '' },
+        };
+      }
+      if (sym.exact) symGraph = await lookupSymbolGraph(ctx.cwd, abs, input.symbol).catch(() => '');
+      start = sym.start;
+      limit = sym.end - sym.start + 1;
+      ranged = true;
+      if (!sym.exact) symbolPrefix = `[No declaration named "${input.symbol}" in ${shown}; showing first occurrence around line ${start}:]\n`;
+    }
     if (input.tail !== undefined) start = tailStart(total, input.tail, ctx.outputChars, n => Math.max(6, String(n).length) + 1 + lines[n - 1].length, 1);
     // Record streams have no definition map. Show their shape without treating
     // every row as source the caller needs to carry through the conversation.
-    const records = /\.(?:csv|tsv|jsonl|ndjson)$/i.test(ext);
-    if (!ranged && (total > OVERVIEW_OVER || text.length > 16_000) && (records || looksLikeRecords(lines, ext))) {
-      const budget = Math.min(ctx.outputChars, 2048);
+    const large = !ranged && !explicit && (total > OVERVIEW_OVER || text.length > 16_000);
+    const structured = large && isStructuredDataFile(lines, ext);
+    if (large && (structured || looksLikeRecords(lines, ext))) {
+      const budget = Math.min(ctx.outputChars, structured ? 2400 : 2048);
       let count = 0;
       let length = 0;
-      while (count < Math.min(total, 8) && length + lines[count].length + 8 <= budget) length += lines[count++].length + 8;
+      while (count < Math.min(total, structured ? 10 : 8) && length + lines[count].length + 8 <= budget) length += lines[count++].length + 8;
       const head = lines.slice(0, count);
       const body = count ? numberLines(head, 1, budget) : numberLines([lines[0].slice(0, Math.max(0, budget - 8))], 1, budget) + '…';
       if (count) ctx.files.recordShown(abs, ctx.callId, 1, count, total);
-      const coverage = count ? `Lines 1-${count}` : 'Start of line 1 only';
+      const tail = structured && total > count + 3 && lines.slice(-3).every(l => l.length <= 400);
+      if (tail) ctx.files.recordShown(abs, ctx.callId, total - 2, total, total);
+      const coverage = (count ? `Lines 1-${count}` : 'Start of line 1 only') + (tail ? ` and ${total - 2}-${total}` : '');
+      const profile = structured ? buildDataDigest(lines, ext) : null;
       return {
-        content: `${body}\n\n[${coverage} of ${total}. Read a line range for exact rows or process the file on disk for all records.]${legacy}`,
+        content: `${body}${tail ? '\n…\n' + numberLines(lines.slice(-3), total - 2) : ''}${profile ? '\n' + profile : ''}\n\n[${coverage} of ${total}. Read a line range for exact rows or process the file on disk for all records.]${legacy}`,
         display: { kind: 'file', path: shown, startLine: 1, lineCount: count, totalLines: total, preview: body },
       };
     }
     // A large file asked for whole: its start and where everything else is defined, so the reads that follow take
     // the ranges that matter instead of the whole file riding along in every later request.
     if (input.overview && !ranged && total > OVERVIEW_OVER) {
+      const wholeEarlier = !explicit && ctx.inContext && ctx.files.earlierRead(abs, 1, total, ctx.inContext);
+      if (wholeEarlier) {
+        const content = wholeEarlier.startsWith('m_')
+          ? `${shown} lines 1-${total} have not changed since compaction and are already shown whole and numbered in the summary message at the top of your context: work from them directly.`
+          : `${shown} lines 1-${total} have not changed since call ${wholeEarlier} showed them, and that output is still in your context above: work from it. (recall with call_id ${wholeEarlier} repeats it if you need it again.)`;
+        return {
+          content,
+          display: { kind: 'file', path: shown, startLine: 1, lineCount: 0, totalLines: total, preview: '' },
+        };
+      }
       const rest = (outline(text, ext) ?? '').split('\n').filter((l) => Number(/^\s*(\d+)/.exec(l)?.[1] ?? 0) > OVERVIEW_HEAD);
       if (rest.length) {
         const head = lines.slice(0, OVERVIEW_HEAD);
-        if (head.every(l => l.length <= 2000)) ctx.files.recordShown(abs, ctx.callId, 1, OVERVIEW_HEAD, total);
+        if (head.every(l => l.length <= 2000)) {
+          ctx.files.recordShown(abs, ctx.callId, 1, OVERVIEW_HEAD, total);
+          if (!OFFICE_TYPES.has(ext) && ext !== '.ipynb') ctx.files.recordSnapshot?.(abs, ctx.callId, 1, OVERVIEW_HEAD, head);
+        }
         return {
           content: `${numberLines(head, 1)}\n\n[Lines 1-${OVERVIEW_HEAD} of ${total}. The rest of the file defines, by line:]\n${rest.join('\n')}\n[Read the ranges you need; a range of the whole file reads it all.]`,
           display: { kind: 'file', path: shown, startLine: 1, lineCount: OVERVIEW_HEAD, totalLines: total, preview: head.slice(0, 80).join('\n') },
@@ -373,7 +479,7 @@ export const readTool: ToolDef<ReadInput> = {
     if (start > total) return err(`${shown} has only ${total} lines; offset ${start} is past the end.`);
     // The same lines, unchanged, already in the model's context: point there instead of paying for them twice.
     const want = Math.min(total, start - 1 + limit);
-    const earlier = !input.full && ctx.inContext && ctx.files.earlierRead(abs, start, want, ctx.inContext);
+    const earlier = !explicit && ctx.inContext && ctx.files.earlierRead(abs, start, want, ctx.inContext);
     if (earlier) {
       const content = earlier.startsWith('m_')
         ? `${shown} lines ${start}-${want} have not changed since compaction and are already shown whole and numbered in the summary message at the top of your context: work from them directly.`
@@ -387,7 +493,7 @@ export const readTool: ToolDef<ReadInput> = {
     // A requested record wider than the whole tool budget needs an on-disk read.
     // Never mark a partially returned row as fully shown.
     if (ranged && lines[start - 1].length + Math.max(6, String(start).length) + 1 > ctx.outputChars) {
-      return { content: `${shown}: line ${start} exceeds the ${ctx.outputChars}-character result limit. Process this row on disk to read it whole.` };
+      return { limited: true, content: `${shown}: line ${start} exceeds the ${ctx.outputChars}-character result limit. Process this row on disk to read it whole.` };
     }
     // Render only complete lines that fit. Avoid building the rest of a very large explicit range.
     const maxWidth = ranged ? Infinity : 2000;
@@ -403,23 +509,33 @@ export const readTool: ToolDef<ReadInput> = {
     }
     const body = rendered.join('\n');
     let note = input.tail !== undefined && start > Math.max(1, total - input.tail + 1) ? `\n\n[Showing final lines ${start}-${total} within the output limit.]` : '';
-    if (!rendered.length) return { content: `${shown}: line ${start} exceeds the ${ctx.outputChars}-character result limit. Process this row on disk to read it whole.` };
+    if (!rendered.length) return { limited: true, content: `${shown}: line ${start} exceeds the ${ctx.outputChars}-character result limit. Process this row on disk to read it whole.` };
+    const limited = rendered.length < slice.length || (input.tail !== undefined && start > Math.max(1, total - input.tail + 1));
     if (rendered.length < slice.length) {
       slice = slice.slice(0, rendered.length);
       note = `\n\n[Showing lines ${start}-${start + slice.length - 1} of ${total}; output limit reached. Continue with offset=${start + slice.length}.]`;
     } else if (start - 1 + slice.length < total) {
       note = `\n\n[Showing lines ${start}-${start + slice.length - 1} of ${total}. Use offset and limit to read further.]`;
     }
-    if (slice.every(l => l.length <= maxWidth)) ctx.files.recordShown(abs, ctx.callId, start, start + slice.length - 1, total);
+    let folded: ReturnType<typeof ctx.files.foldAgainstSnapshot>;
+    if (slice.every(l => l.length <= maxWidth)) {
+      const plain = !OFFICE_TYPES.has(ext) && ext !== '.ipynb';
+      if (plain && !limited && !explicit && !input.outline && ctx.inContext) folded = ctx.files.foldAgainstSnapshot?.(abs, start, slice, total, ctx.inContext);
+      ctx.files.recordShown(abs, ctx.callId, start, start + slice.length - 1, total, folded?.literal);
+      // A future delta must reference literal text, never a chain of markers.
+      const baseline = plain && buf.length <= 131_072 ? buf : undefined;
+      if (plain && (!folded || baseline)) ctx.files.recordSnapshot?.(abs, ctx.callId, start, start + slice.length - 1, slice, baseline, !!folded);
+    }
     return {
-      content: body + note + legacy,
+      limited,
+      content: symbolPrefix + (folded?.content ?? body + note) + symGraph + legacy,
       display: { kind: 'file', path: shown, startLine: start, lineCount: slice.length, totalLines: total, preview: slice.slice(0, 80).join('\n') },
     };
   },
-};
+} satisfies ToolDef<ReadInput>;
 
 /** A PDF's text, page by page; offset and limit count pages. */
-async function readPdf(abs: string, shown: string, input: ReadInput, ctx: ToolContext): Promise<ToolOutput> {
+async function readPdf(abs: string, shown: string, input: ReadInput, ctx: ReadContext): Promise<ReadOutput> {
   let pages: string[];
   try {
     // Loaded on first use: only sessions that read a PDF pay for the parser.
@@ -442,10 +558,12 @@ async function readPdf(abs: string, shown: string, input: ReadInput, ctx: ToolCo
   const parts: string[] = [];
   let size = 0;
   let shownTo = first - 1;
+  let clippedPage = false;
   for (let n = first; n <= last; n++) {
     const part = page(n);
     if (parts.length && size + 2 + part.length > ctx.outputChars) break;
     if ((input.full || input.tail !== undefined) && part.length > ctx.outputChars) {
+      clippedPage = true;
       parts.push(`[Page ${n} exceeds the ${ctx.outputChars}-character limit. Extract this page on disk.]`);
       shownTo = n;
       break;
@@ -457,6 +575,7 @@ async function readPdf(abs: string, shown: string, input: ReadInput, ctx: ToolCo
   const note = shownTo < total ? `\n\n[Showing pages ${first}-${shownTo} of ${total} (offset and limit count pages in a PDF). Use offset and limit to read further.]` : '';
   const body = parts.join('\n\n');
   return {
+    limited: clippedPage || shownTo < last || (input.tail !== undefined && first > Math.max(1, total - input.tail + 1)),
     content: body + note,
     display: { kind: 'file', path: shown, startLine: first, lineCount: shownTo - first + 1, totalLines: total, preview: body.split('\n').slice(0, 80).join('\n') },
   };
@@ -484,15 +603,26 @@ export const writeTool: ToolDef<WriteInput> = {
       if (why) return err(`${shown} already exists. ${why}`);
     }
     ctx.checkpoints.capture(ctx.turn, abs);
+    const createdDirs = existed ? [] : snapshotMissingDirs(ctx.cwd, abs);
     const before = existed ? readText(abs) : null;
     let content = input.content;
     if (before && detectEol(before.text) === '\r\n' && !content.includes('\r\n')) content = content.replace(/\n/g, '\r\n');
     const bytes = writeText(abs, content, before?.bom ?? false, before?.encoding);
-    ctx.files.recordWrite(abs);
+    ctx.checkpoints.written?.(ctx.turn, abs, before?.buf ?? null, bytes, ctx.sessionId);
+    ctx.files.recordWrite(abs, bytes);
+    if (plainReadPath(abs)) {
+      const writtenLines = content.replace(/\r\n/g, '\n').split('\n');
+      if (writtenLines[writtenLines.length - 1] === '') writtenLines.pop();
+      if (writtenLines.length >= 20 && writtenLines.every((l) => l.length <= 2000)) {
+        ctx.files.recordSnapshot?.(abs, ctx.callId, 1, writtenLines.length, writtenLines);
+      }
+    }
     const diff = makeDiff(shown, before?.buf ?? null, bytes, existed ? 'update' : 'add');
     const problems = await syntaxCheck(abs, content);
+    const refNote = existed && before && !problems.length ? await checkBrokenReferences(ctx.cwd, abs, before.text, content, unreadOptions(ctx)) : '';
+    const layoutNote = workspaceLayoutNote(ctx.cwd, abs, !existed, createdDirs);
     return {
-      content: `${existed ? 'Updated' : 'Created'} ${shown} (${countLines(content)} lines).${formatDiagnostics(shown, problems)}${documentNote(abs, content, ctx.checkpoints as object | undefined)}`,
+      content: `${existed ? 'Updated' : 'Created'} ${shown} (${countLines(content)} lines).${formatDiagnostics(shown, problems)}${refNote}${documentNote(abs, content, ctx.checkpoints as object | undefined)}${layoutNote}`,
       display: { kind: 'diff', files: [diff] },
     };
   },
@@ -523,7 +653,7 @@ function formatEditedSpan(lines: string[], from: number, to: number, compact: bo
   return `${head}\n    … (${count - COMPACT_EDGE_LINES * 2} lines written as given) …\n${tail}`;
 }
 
-function firstChangedLine(beforeLf: string, afterLf: string): number {
+export function firstChangedLine(beforeLf: string, afterLf: string): number {
   const len = Math.min(beforeLf.length, afterLf.length);
   let line = 1;
   let i = 0;
@@ -534,13 +664,20 @@ function firstChangedLine(beforeLf: string, afterLf: string): number {
 }
 
 /** The changed regions of a file after several edits, numbered as the file now reads, with a little context. */
-function changedRegions(before: string, after: string, compact = false): string {
+export function changedRegions(before: string, after: string, compact = false): string {
   const patch = structuredPatch('a', 'b', before, after, undefined, undefined, { context: 2 } as never) as { hunks: { newStart: number; newLines: number }[] } | undefined;
   const lines = after.split('\n');
   return (patch?.hunks ?? [])
     .slice(0, 6)
-    .map((h) => formatEditedSpan(lines, h.newStart, h.newStart + h.newLines - 1, compact))
+    .map((h) => formatEditedSpan(lines, h.newStart, h.newLines > 0 ? h.newStart + h.newLines - 1 : h.newStart, compact))
     .join('\n…\n');
+}
+
+export function staleEdit(ctx: ToolContext, abs: string, requireRead: boolean): string | null {
+  if (!requireRead && !ctx.files.lastTouch?.(abs)) return null;
+  const why = ctx.files.checkEditable(abs);
+  return why?.startsWith('File was modified since it was last read')
+    ? ctx.files.syncExternalDelta?.(abs, displayPath(ctx.cwd, abs)) ?? why : why;
 }
 
 export const editTool: ToolDef<EditInput> = {
@@ -551,17 +688,15 @@ export const editTool: ToolDef<EditInput> = {
     const abs = resolvePath(ctx.cwd, input.path);
     const shown = displayPath(ctx.cwd, abs);
     if (!fs.existsSync(abs)) {
-      if (!input.old) return writeTool.execute({ path: input.path, content: input.new }, ctx);
+      if (!input.old && !input.edits?.length) return writeTool.execute({ path: input.path, content: input.new }, ctx);
       return err(`File not found: ${shown}.${suggest(abs, ctx.cwd)}`);
     }
     // A sub-agent's file limits hold whether or not this tool set asks for a read first (Favilla's own does not, and
     // its edit used to skip them).
     const refused = ctx.mayChange?.(abs);
     if (refused) return err(refused);
-    if (input.requireRead !== false) {
-      const why = ctx.files.checkEditable(abs);
-      if (why) return err(why);
-    }
+    const why = staleEdit(ctx, abs, input.requireRead !== false);
+    if (why) return err(why);
     const { text, bom, encoding, buf } = readText(abs);
     const eol = detectEol(text);
     const lf = text.replace(/\r\n/g, '\n');
@@ -590,14 +725,16 @@ export const editTool: ToolDef<EditInput> = {
       const out = eol === '\r\n' ? content.replace(/\n/g, '\r\n') : content;
       const hadCoverage = ctx.files.hasCurrentCoverage(abs, buf);
       const bytes = writeText(abs, out, bom, encoding);
-      if (hadCoverage) ctx.files.recordEdit(abs, firstChangedLine(lf, content), countLines(content), true);
-      else ctx.files.recordWrite(abs);
+      ctx.checkpoints.written?.(ctx.turn, abs, buf, bytes, ctx.sessionId);
+      if (hadCoverage) ctx.files.recordEdit(abs, firstChangedLine(lf, content), countLines(content), true, bytes);
+      else ctx.files.recordWrite(abs, bytes);
       const diff = makeDiff(shown, buf, bytes, 'update');
       const head = missed.length ? `${missed.join('\n')}\nThe other ${applied} edit${applied === 1 ? ' was' : 's were'} written; send only the edit${missed.length === 1 ? '' : 's'} above again, corrected, against the file as it is now.\n\n` : '';
       const problems = await syntaxCheck(abs, out);
+      const refNote = !problems.length ? await checkBrokenReferences(ctx.cwd, abs, lf, content, unreadOptions(ctx)) : '';
       const compact = allExact && missed.length === 0 && problems.length === 0;
       return {
-        content: `${head}The file ${shown} has been updated (${applied} edit${applied === 1 ? '' : 's'}). The changed regions now read:\n${changedRegions(lf, content, compact)}${formatDiagnostics(shown, problems)}`,
+        content: `${head}The file ${shown} has been updated (${applied} edit${applied === 1 ? '' : 's'}). The changed regions now read:\n${changedRegions(lf, content, compact)}${formatDiagnostics(shown, problems)}${refNote}`,
         display: { kind: 'diff', files: [diff] },
       };
     }
@@ -609,10 +746,12 @@ export const editTool: ToolDef<EditInput> = {
     const hadCoverage = ctx.files.hasCurrentCoverage(abs, buf);
     const lines = result.content.split('\n');
     const bytes = writeText(abs, out, bom, encoding);
-    if (hadCoverage) ctx.files.recordEdit(abs, firstChangedLine(lf, result.content), lines.length, true);
-    else ctx.files.recordWrite(abs);
+    ctx.checkpoints.written?.(ctx.turn, abs, buf, bytes, ctx.sessionId);
+    if (hadCoverage) ctx.files.recordEdit(abs, firstChangedLine(lf, result.content), lines.length, true, bytes);
+    else ctx.files.recordWrite(abs, bytes);
     const diff = makeDiff(shown, buf, bytes, 'update');
     const problems = await syntaxCheck(abs, out);
+    const refNote = !problems.length ? await checkBrokenReferences(ctx.cwd, abs, lf, result.content, unreadOptions(ctx)) : '';
     const compact = result.strategy === 'exact' && problems.length === 0;
     const snippets = result.ranges.slice(0, 3).map((r) => {
       const from = Math.max(1, r.start - 3);
@@ -622,132 +761,8 @@ export const editTool: ToolDef<EditInput> = {
     const more = result.ranges.length > 3 ? `\n… and ${result.ranges.length - 3} more replacements` : '';
     const how = result.strategy === 'exact' ? '' : ` (matched ignoring ${result.strategy === 'indentation' ? 'indentation, which was adjusted' : result.strategy === 'unescaped' ? 'escaping' : 'whitespace differences'})`;
     return {
-      content: `The file ${shown} has been updated${how}. The edited region now reads:\n${snippets.join('\n…\n')}${more}${formatDiagnostics(shown, problems)}${documentNote(abs, out, ctx.checkpoints as object | undefined)}`,
+      content: `The file ${shown} has been updated${how}. The edited region now reads:\n${snippets.join('\n…\n')}${more}${formatDiagnostics(shown, problems)}${refNote}${documentNote(abs, out, ctx.checkpoints as object | undefined)}`,
       display: { kind: 'diff', files: [diff] },
-    };
-  },
-};
-
-export interface PatchInput {
-  patch: string;
-}
-
-interface Planned {
-  op: PatchOp;
-  abs: string;
-  dest?: string;
-  original?: Buffer;
-  before: string | null;
-  after: string | null;
-  bom: boolean;
-  encoding: TextEncoding;
-}
-
-export const patchTool: ToolDef<PatchInput> = {
-  kind: 'patch',
-  readOnly: false,
-  title: (i) => {
-    const files = [...i.patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => m[1].trim());
-    return `Patch ${files.slice(0, 3).join(', ')}${files.length > 3 ? ` +${files.length - 3}` : ''}`;
-  },
-  async execute(input, ctx) {
-    let ops: PatchOp[];
-    try {
-      ops = parsePatch(input.patch);
-    } catch (e) {
-      return err(`Invalid patch: ${(e as Error).message}`);
-    }
-    const planned: Planned[] = [];
-    const problems: string[] = [];
-    // Each section applies to the file as the sections before it left it: planned from the disk alone, two sections
-    // for one file kept only the last, and a file added and then updated in one patch was "not found".
-    const state = new Map<string, { text: string | null; bom: boolean; encoding: TextEncoding }>();
-    const current = (abs: string): { text: string | null; bom: boolean; encoding: TextEncoding; buf?: Buffer } => state.get(abs) ?? (fs.existsSync(abs) ? readText(abs) : { text: null, bom: false, encoding: 'utf8' as const });
-    for (const op of ops) {
-      const abs = resolvePath(ctx.cwd, op.path);
-      const shown = displayPath(ctx.cwd, abs);
-      const refused = ctx.mayChange?.(abs) ?? (op.type === 'update' && op.moveTo ? ctx.mayChange?.(resolvePath(ctx.cwd, op.moveTo)) : null);
-      if (refused) {
-        problems.push(refused);
-        continue;
-      }
-      try {
-        // A delete needs the previous bytes for its diff, never an encoding or a decoded copy.
-        if (op.type === 'delete') {
-          const staged = state.get(abs);
-          if (staged ? staged.text === null : !fs.existsSync(abs)) throw new PatchError(`Cannot delete ${shown}: file not found.`);
-          planned.push({ op, abs, original: staged ? undefined : fs.readFileSync(abs), before: staged?.text ?? null, after: null, bom: false, encoding: 'utf8' });
-          state.set(abs, { text: null, bom: false, encoding: 'utf8' });
-          continue;
-        }
-        const now = current(abs);
-        if (op.type === 'add') {
-          if (now.text) throw new PatchError(`${shown} already exists; use "*** Update File:" to change it.`);
-          planned.push({ op, abs, original: now.buf, before: now.text === null ? null : '', after: op.content, bom: false, encoding: 'utf8' });
-          state.set(abs, { text: op.content, bom: false, encoding: 'utf8' });
-        } else {
-          if (now.text === null) throw new PatchError(`Cannot update ${shown}: file not found.${suggest(abs, ctx.cwd)}`);
-          const after = op.chunks.length ? applyChunks(now.text, op.chunks, shown) : now.text;
-          // Checked before anything is written, so a patch never stops halfway on a file it cannot write back.
-          const lost = unwritable(shown, after, now.encoding);
-          if (lost) throw new PatchError(lost);
-          const dest = op.moveTo ? resolvePath(ctx.cwd, op.moveTo) : undefined;
-          planned.push({ op, abs, original: now.buf, dest, before: now.text, after, bom: now.bom, encoding: now.encoding });
-          if (dest) {
-            state.set(abs, { text: null, bom: false, encoding: 'utf8' });
-            state.set(dest, { text: after, bom: now.bom, encoding: now.encoding });
-          } else state.set(abs, { text: after, bom: now.bom, encoding: now.encoding });
-        }
-      } catch (e) {
-        problems.push((e as Error).message);
-      }
-    }
-    if (problems.length) return err(`Patch not applied; no files were changed.\n${problems.join('\n')}`);
-
-    const summary: string[] = [];
-    const diffs: DiffFile[] = [];
-    // Code like what each file's change touched, left alone: one note per file.
-    const diagnostics: string[] = [];
-    for (const p of planned) {
-      const shown = displayPath(ctx.cwd, p.abs);
-      ctx.checkpoints.capture(ctx.turn, p.abs);
-      const previous = p.original ?? (p.before === null ? null : fs.readFileSync(p.abs));
-      if (p.op.type === 'delete') {
-        fs.rmSync(p.abs, { force: true });
-        ctx.files.forget(p.abs);
-        const diff = makeDiff(shown, previous, null, 'delete');
-        summary.push(`D ${shown}`);
-        diffs.push(diff);
-        continue;
-      }
-      const target = p.dest ?? p.abs;
-      if (p.dest) ctx.checkpoints.capture(ctx.turn, p.dest);
-      // A rename that changes only the letter case is one file on Windows and macOS: writing the new name and then
-      // deleting the old one deleted the file itself, and the tool said it had succeeded (2026-11-06). It is renamed
-      // first, then written, and nothing is deleted.
-      const caseOnly = !!p.dest && p.dest !== p.abs && p.dest.toLowerCase() === p.abs.toLowerCase();
-      const hadCoverage = !p.dest && p.before !== null && p.after !== null && ctx.files.hasCurrentCoverage(target);
-      if (caseOnly) fs.renameSync(p.abs, target);
-      const bytes = writeText(target, p.after ?? '', p.bom, p.encoding);
-      if (!p.dest && p.before !== null && p.after !== null) {
-        ctx.files.recordEdit(target, firstChangedLine(p.before.replace(/\r\n/g, '\n'), p.after.replace(/\r\n/g, '\n')), countLines(p.after), hadCoverage);
-      } else {
-        ctx.files.recordWrite(target);
-      }
-      if (p.dest && p.dest !== p.abs) {
-        if (!caseOnly) fs.rmSync(p.abs, { force: true });
-        ctx.files.forget(p.abs);
-      }
-      const targetShown = displayPath(ctx.cwd, target);
-      const diff = makeDiff(shown, previous, bytes, p.op.type === 'add' ? 'add' : p.dest ? 'move' : 'update', p.dest ? targetShown : undefined);
-      diffs.push(diff);
-      summary.push(`${p.op.type === 'add' ? 'A' : 'M'} ${targetShown}`);
-      const errs = await syntaxCheck(target, p.after ?? '');
-      if (errs.length) diagnostics.push(formatDiagnostics(targetShown, errs).trim());
-    }
-    return {
-      content: `Success. Updated the following files:\n${summary.join('\n')}${diagnostics.length ? `\n\n${diagnostics.join('\n\n')}` : ''}`,
-      display: { kind: 'diff', files: diffs },
     };
   },
 };

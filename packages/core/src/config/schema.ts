@@ -85,7 +85,7 @@ const provider = fields({
   apiKey: string, apiKeys: strings, env: strings, keyFile: string, headers: entries(string),
   proxy: check((v) => typeof v === 'string' || v === false), auth: oneOf('key', 'none'),
   discover: oneOf('anthropic', 'openai', 'gemini', 'llamacpp', 'ollama', false),
-  models: entries(model), quirks, local: boolean, slots: number, enabled: boolean, description: string,
+  models: entries(model), hideModels: strings, quirks, local: boolean, slots: number, enabled: boolean, description: string,
 } satisfies Record<keyof ProviderSettings, Rule>);
 const mcpFields = fields({
   url: address, command: string, args: strings, env: entries(string), headers: entries(string), cwd: string, enabled: boolean, timeoutMs: number,
@@ -105,14 +105,14 @@ const accounts: Rule = (value, key, bad) => {
 };
 
 const settings = fields({
-  model: string, effort, smallModel: string, subagentModel: string, shadowTests: fields({ model: string, effort }),
+  model: string, effort, smallModel: string, subagents: oneOf('explicit', 'auto', 'off'), subagentModel: string, shadowTests: fields({ model: string, effort }),
   providers: entries(provider), proxy: string,
   guard: fields({ mode: oneOf('confirm', 'block', 'off'), allow: strings, deny: strings }),
   context: fields({ compactAt: number, toolOutputShare: number, limit: number }), shell: string, instructions: check((v) => typeof v === 'string' || stringsOnly(v)),
-  language: oneOf('auto', ...LANGUAGES), theme: string, voice: string, answerFormat: oneOf('structured', 'plain'),
+  language: oneOf('auto', ...LANGUAGES), theme: string, voice: string, answerFormat: oneOf('natural', 'structured', 'plain'), voiceWithPersona: oneOf('yield', 'blend', 'off'),
   maxSteps: number, bashTimeoutMs: number, autoCompact: boolean, checkpoints: boolean, folderSnapshots: boolean,
   skills: check((v) => typeof v === 'boolean' || stringsOnly(v)), webSearch: oneOf(true, false, 'provider', 'builtin'),
-  search: fields({ engines: strings, braveKey: string, searxng: string, blocked: strings, preferred: strings }),
+  search: fields({ engines: strings, braveKey: string, tavilyKey: string, exaKey: string, serperKey: string, searxng: string, blocked: strings, preferred: strings }),
   modelRegistry: boolean, tools: oneOf('auto', 'favilla', 'claude', 'codex'), browserPath: string,
   browser: fields({ visible: boolean, keepLogins: boolean, use: oneOf('favilla', 'edge', 'chrome') }),
   languageServers: boolean, beforeTests: boolean, confine: boolean, memoryGuard: boolean, computer: boolean,

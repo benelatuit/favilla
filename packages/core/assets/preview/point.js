@@ -177,7 +177,7 @@
   );
   addEventListener('message', (e) => {
     if (e.source !== window.parent || !e.data || e.data.favilla !== 'point') return;
-    asker = e.origin;
+    asker = e.origin && e.origin !== 'null' ? e.origin : '*';
     if (e.data.on) {
       if (!box.isConnected) document.documentElement.append(box, tag);
       picking = true;

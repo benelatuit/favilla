@@ -1,0 +1,544 @@
+/* ── background jobs ─────────────────────────────────────────────────────
+   Shell jobs a session left running, as the lip of the composer (Jobs.tsx): one line, one line high however many
+   jobs there are, on the composer's own sheet and its width, its top edge the composer's. The drawer it opens is
+   the same sheet again, laid over the conversation above the line and joined to it, so the three read as one plate.
+   It had been a card of its own over the composer, a line that grew with each job, and a dark tip of six lines. */
+
+.jobs {
+  position: relative;
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto;
+}
+
+.jobs-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 4px 0 1px;
+  border: 1px solid var(--rule-strong);
+  border-bottom: none;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: var(--sheet);
+  box-shadow: var(--highlight);
+}
+
+/* The composer under the lip gives up its top corners, and its top edge is the soft rule between the two. */
+.jobs + .composer,
+.jobs + .follow-note {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-top-color: var(--rule);
+}
+
+/* Its edges stay the composer's: firmer while it has the keys, in the accent while it plans. */
+.dock:has(> .composer:focus-within) > .jobs :is(.jobs-bar, .jobs-drawer) {
+  border-color: var(--ink-4);
+}
+
+.dock:has(> .composer.is-plan) > .jobs :is(.jobs-bar, .jobs-drawer) {
+  border-color: var(--accent-line);
+}
+
+.jobs-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px 0 11px;
+  border-radius: calc(var(--r-lg) - 2px) var(--r-md) var(--r-md) var(--r-md);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+  transition: background var(--fast) var(--ease);
+}
+
+.jobs-open:hover {
+  background: var(--hover);
+}
+
+/* What the first job is: the model's words for it, else its command by name. It gives way after the latest line. */
+.jobs-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.jobs-open:hover .jobs-name {
+  color: var(--ink);
+}
+
+/* The latest line of output of a job running alone: the first to give way. */
+.jobs-last {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.jobs-gap {
+  flex: 1 1 0;
+}
+
+/* How many there are, set off by a hairline rather than a badge. */
+.jobs-count {
+  flex: none;
+  padding-left: 8px;
+  border-left: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.jobs-open .job-when {
+  min-width: 4ch;
+  margin-left: auto;
+  text-align: right;
+}
+
+.jobs-stop,
+.jobs-caret,
+.jobs-clear {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.jobs-stop:hover:not(:disabled) {
+  color: var(--del);
+}
+
+.jobs-caret svg {
+  transition: transform var(--fast) var(--ease);
+}
+
+.jobs.is-open .jobs-caret svg {
+  transform: rotate(180deg);
+}
+
+/* ── how a job stands ── */
+
+/* A 12 px box whatever the mark, so the names start in one column. */
+.job-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--ink-3);
+}
+
+/* A job at work is a sub-dial (StateMark): a hairline ring cut at the four hours and a hand on its arbor. The hand
+   steps on as an escapement does, a twelfth of a turn every half second, the way the clock beside it ticks; it never
+   fades or glows, so a line that stands for an hour reads as a mechanism running, not a light. Calm ink, not the
+   accent: on Gesso and Plain the accent is the black ink itself. */
+.job-escapement {
+  overflow: visible;
+}
+
+.job-escapement .job-stator {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.job-escapement.is-live .job-stator {
+  stroke-opacity: 0.38;
+}
+
+.job-escapement .job-hand {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  fill: currentColor;
+  transform-box: view-box;
+  transform-origin: 6px 6px;
+}
+
+.job-escapement .job-hand circle {
+  stroke: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .job-escapement .job-hand {
+    animation: job-escapement 6s steps(12, end) infinite;
+  }
+}
+
+/* Without motion the hand stands at two o'clock, so a running job still reads apart from an earlier run's ring. */
+@media (prefers-reduced-motion: reduce) {
+  .job-escapement .job-hand {
+    animation: none;
+    transform: rotate(60deg);
+  }
+}
+
+@keyframes job-escapement {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-running .job-mark,
+.jobs-bar.is-running .job-mark {
+  color: var(--ink-2);
+}
+
+.is-failed .job-mark,
+.jobs-bar.is-failed .job-mark {
+  color: var(--fault);
+}
+
+.is-done .job-mark {
+  color: var(--add);
+}
+
+/* ── the drawer ── */
+
+.jobs-drawer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  z-index: var(--z-popover);
+  max-height: min(280px, 42vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 0;
+  border: 1px solid var(--rule-strong);
+  border-bottom: none;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: var(--sheet);
+  box-shadow: var(--highlight), var(--shadow-2);
+  --pop-y: 4px;
+  transform-origin: bottom center;
+  animation: pop var(--slow) var(--ease);
+}
+
+/* Open, the line is the drawer's lower edge: square corners, and the soft rule between them. */
+.jobs.is-open .jobs-bar {
+  border-top-color: var(--rule);
+  border-radius: 0;
+}
+
+.job {
+  padding: 0 12px;
+}
+
+.job + .job {
+  border-top: 1px solid var(--rule);
+}
+
+/* A row's line takes a quiet tint under the pointer, inset from the rules between rows. */
+.job-toggle {
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: var(--r-md);
+  transition: background var(--fast) var(--ease);
+}
+
+.job-toggle:hover {
+  background: var(--hover);
+}
+
+.job-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.job-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+
+.job-cmd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.job-toggle:hover .job-cmd {
+  color: var(--ink);
+}
+
+/* What the model said the job does, then the script it runs by name, quieter: the words give way first. */
+.job-cmd:has(> .job-said) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.job-said {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.job-tag {
+  flex: 0 0 auto;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.job-toggle:hover .job-tag {
+  color: var(--ink-2);
+}
+
+/* After what the model said the job does, its command by name is the quieter half, as on a step's line. */
+.job-cmd .cmd-text.is-quiet {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.job-toggle:hover .job-cmd .cmd-text.is-quiet {
+  color: var(--ink-2);
+}
+
+.job-from {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.job-when {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.job-when.del {
+  color: var(--del);
+}
+
+.job-toggle .job-when {
+  margin-left: auto;
+}
+
+.job-caret {
+  flex: none;
+  color: var(--ink-4);
+  opacity: 0;
+  transition:
+    transform var(--fast) var(--ease),
+    opacity var(--fast) var(--ease);
+}
+
+.job-toggle:hover .job-caret,
+.job.is-open .job-caret {
+  opacity: 1;
+}
+
+.job.is-open .job-caret {
+  transform: rotate(90deg);
+}
+
+.job-stop {
+  flex: none;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--ink-3);
+  transition:
+    color var(--fast) var(--ease),
+    border-color var(--fast) var(--ease);
+}
+
+.job-stop:hover:not(:disabled) {
+  border-color: var(--del);
+  text-decoration: none;
+}
+
+.job-stop:hover:not(:disabled) {
+  color: var(--del);
+}
+
+.job-stop.is-room {
+  visibility: hidden;
+}
+
+.job-last {
+  margin: -2px 0 8px 20px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--rule-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+/* ── the history: ended jobs folded behind one strip ── */
+
+.jobs-history-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 30px;
+  padding: 0 12px;
+}
+
+.jobs-history.has-active .jobs-history-bar {
+  border-top: 1px solid var(--rule);
+}
+
+.jobs-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 24px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.jobs-history-toggle:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.jobs-history-caret {
+  flex: none;
+  transition: transform var(--fast) var(--ease);
+}
+
+.jobs-history.is-open .jobs-history-caret {
+  transform: rotate(90deg);
+}
+
+.jobs-history-clear {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.jobs-history-clear:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+/* History rows are one line each, close together, their times flush with the row's right edge. */
+.job.is-compact .job-toggle {
+  min-height: 30px;
+}
+
+.jobs-history-list .job + .job {
+  border-top-color: transparent;
+}
+
+.jobs-history-list .job.is-open + .job,
+.jobs-history-list .job + .job.is-open {
+  border-top-color: var(--rule);
+}
+
+.job-body {
+  margin: 0 0 10px 20px;
+}
+
+/* The command in full, its paths as the interface says them, with a copy of it as it ran. */
+.job-full {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.job-full-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 6em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.job-copy {
+  flex: none;
+  margin-top: -3px;
+  color: var(--ink-3);
+}
+
+.job-out {
+  margin: 0;
+  min-height: calc(var(--fs-xs) * 1.5 + 16px);
+  max-height: 160px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--fs-xs) / 1.5 var(--font-mono);
+  color: var(--ink-2);
+}
+
+.job-empty {
+  color: var(--ink-3);
+}
+
+.job-body .term-note {
+  padding: 4px 0 0;
+}
+
+@media (max-width: 720px) {
+  .job,
+  .jobs-history-bar {
+    padding: 0 10px;
+  }
+
+  .job-head {
+    gap: 8px;
+  }
+}
+
+/* On a phone the latest line of output waits for the drawer. */
+@media (max-width: 520px) {
+  .jobs-last {
+    display: none;
+  }
+
+  .jobs-open {
+    padding-left: 9px;
+  }
+}

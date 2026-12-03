@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isWindows } from './paths';
 import { decodeOutput } from './text';
+import { redactSecrets } from '../net/address';
 
 const whichCache = new Map<string, string | null>();
 
@@ -59,18 +60,19 @@ export function killLeaf(child: ChildProcess): void {
  * for its process table first (0.6 s), and `favilla -p` exits 250 ms after its answer, so a dev server started in the
  * run kept running. At exit whatever is still alive is ended synchronously.
  */
-const lasting = new Set<ChildProcess>();
+const lasting = new Map<ChildProcess, (() => void) | undefined>();
 let exitHooked = false;
 
-export function endWithProcess(child: ChildProcess): void {
-  lasting.add(child);
+export function endWithProcess(child: ChildProcess, onStop?: () => void): void {
+  lasting.set(child, onStop);
   child.once('close', () => lasting.delete(child));
   if (exitHooked) return;
   exitHooked = true;
   process.once('exit', () => {
-    for (const c of lasting) {
+    for (const [c, onStop] of lasting) {
       if (!c.pid || c.exitCode !== null || c.signalCode !== null) continue;
       try {
+        onStop?.();
         if (isWindows) spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
         else process.kill(-c.pid, 'SIGTERM');
       } catch {
@@ -86,9 +88,9 @@ interface ProcRow {
   created: number;
 }
 
-function lines(command: string, args: string[]): Promise<string[] | null> {
+function lines(command: string, args: string[], timeout?: number): Promise<string[] | null> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(command, args, { windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'ignore'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.on('error', () => resolve(null));
@@ -115,7 +117,7 @@ let msysPs: string | null | undefined;
  * Windows side a command run by bash points at a parent that no longer exists. MSYS keeps the real
  * tree; its `ps` lists every MSYS process with its Windows id.
  */
-async function msysProcesses(): Promise<{ pid: number; ppid: number; winpid: number }[] | null> {
+async function msysProcesses(timeout?: number): Promise<{ pid: number; ppid: number; winpid: number }[] | null> {
   if (msysPs === undefined) {
     const git = which('git');
     const roots = [
@@ -127,7 +129,7 @@ async function msysProcesses(): Promise<{ pid: number; ppid: number; winpid: num
     msysPs = roots.map((r) => r && path.join(r, 'usr', 'bin', 'ps.exe')).find((p) => p && fs.existsSync(p)) ?? null;
   }
   if (!msysPs) return null;
-  const out = await lines(msysPs, ['-e']);
+  const out = await lines(msysPs, ['-e'], timeout);
   if (!out) return null;
   return out
     .map((l) => l.trim().split(/\s+/).slice(0, 4).map(Number))
@@ -201,6 +203,67 @@ export async function killTree(pid: number | undefined, exitedRootStarted?: numb
   }
 }
 
+
+interface Sample extends ProcRow { name: string; args: string; cpu: number; state?: string }
+
+async function hungSamples(rootStarted?: number): Promise<Sample[]> {
+  if (!isWindows) {
+    const rows = await lines('ps', ['-eo', 'pid=,ppid=,pcpu=,stat=,lstart=,comm=,args='], 850);
+    return (rows ?? []).flatMap(line => {
+      const m = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(\S+)\s+(.*)$/.exec(line);
+      return m ? [{ pid: +m[1], ppid: +m[2], cpu: Math.round(+m[3]), state: m[4], name: m[6], args: m[7], created: Date.parse(m[5]) || 0 }] : [];
+    });
+  }
+  // Overlap the CIM lookup with the sample interval in the same PowerShell process.
+  const script = `
+$w=[PowerShell]::Create().AddScript('Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,CommandLine')
+$task=$w.BeginInvoke()
+$before=@{}; foreach ($p in Get-Process) { $before[$p.Id]=$p.TotalProcessorTime.TotalMilliseconds }
+Start-Sleep -Milliseconds 160
+$after=@{}; foreach ($p in Get-Process) { $after[$p.Id]=$p.TotalProcessorTime.TotalMilliseconds }
+foreach ($p in $w.EndInvoke($task)) {
+  $id=[int]$p.ProcessId; if ($id -eq $PID) { continue }
+  $created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()
+  if ($created -lt ${Number.isFinite(rootStarted) ? Math.trunc(rootStarted!) - 1000 : 0}) { continue }
+  $delta=if ($null -ne $before[$id] -and $null -ne $after[$id]) { $after[$id]-$before[$id] } else { -1 }
+  [Console]::WriteLine(('{0} {1} {2} {3} {4}' -f $id,$p.ParentProcessId,$created,[int]$delta,$p.Name) + [char]9 + ($p.CommandLine -replace '[\\r\\n]',' '))
+}`;
+  const [rows, msys] = await Promise.all([
+    lines('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 890), msysProcesses(850),
+  ]);
+  const msysIds = new Map(msys?.map(p => [p.pid, p.winpid]));
+  const parents = new Map(msys?.map(p => [p.winpid, msysIds.get(p.ppid)]));
+  return (rows ?? []).flatMap(line => {
+    const m = /^(\d+) (\d+) (\d+) (-?\d+) ([^\t]+)\t(.*)$/.exec(line);
+    return m ? [{ pid: +m[1], ppid: parents.get(+m[1]) || +m[2], created: +m[3],
+      cpu: +m[4] < 0 ? NaN : Math.round(+m[4] * 100 / 160), name: m[5], args: m[6] }] : [];
+  });
+}
+
+/** Best effort only: no tree or no usable sample means no diagnosis. */
+export async function inspectHungTree(pid: number | undefined, rootStarted?: number): Promise<string | undefined> {
+  if (!pid || pid === process.pid) return;
+  try {
+    const rows = await hungSamples(rootStarted);
+    const root = rows.find(p => p.pid === pid);
+    if (!root || root.created && rootStarted && Math.abs(root.created - rootStarted) > 1000) return;
+    const queue = [root], seen = new Set([pid]), leaves: Sample[] = [];
+    for (const p of queue) {
+      const children = rows.filter(c => c.ppid === p.pid && !seen.has(c.pid) && c.pid !== process.pid && c.created >= p.created);
+      if (!children.length && Number.isFinite(p.cpu) && !p.state?.startsWith('Z')) leaves.push(p);
+      for (const c of children) { seen.add(c.pid); queue.push(c); }
+    }
+    const nonShell = leaves.filter(p => !/^(?:bash|sh|zsh|cmd)(?:\.exe)?$/i.test(path.basename(p.name)));
+    const leaf = (nonShell.length ? nonShell : leaves).reverse().sort((a, b) => b.cpu - a.cpu)[0];
+    if (!leaf) return;
+    const args = leaf.args.replace(/^\s*(?:"[^"]*"|\S+)\s*/, '');
+    const command = `${path.basename(leaf.name)} ${args}`.trim();
+    const secrets = [...command.matchAll(/(?:--(?:api-key|token)(?:=|\s+)|\b[\w]*(?:KEY|PASSWORD|TOKEN|SECRET)=)("[^"]*"|'[^']*'|[^\s]+)/gi)].map(m => m[1]);
+    const label = redactSecrets(command, secrets)!.replace(/[\s\x00-\x1f`]+/g, ' ').trim().slice(0, 84);
+    return `active child \`${label}\` (${leaf.cpu >= 15 ? `~${leaf.cpu}% CPU — likely tight loop, catastrophic regex, or heavy computation` :
+      '0% CPU idle/blocked — likely waiting on stdin, lock, server, or network'})`;
+  } catch { return undefined; }
+}
 
 export interface CaptureResult {
   code: number | null;

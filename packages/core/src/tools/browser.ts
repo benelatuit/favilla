@@ -1,89 +1,27 @@
 import fs from 'node:fs';
-import { pageFacts } from './pageaudit';
+import { pageDiagnostics, type FilmCrop, type FilmPage } from './film-page';
+import { diffPngFrames } from './image';
+import { FINISH_SCRIPT, pageFacts } from './pageaudit';
 import { designReport, MEASURE_SCRIPT, type DesignMeasure } from './design-measure';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import type { ImagePart } from '../types';
 import { WebSocket } from 'undici';
-import { drainBeforeExit, killChild, which } from '../util/proc';
-import { debug } from '../util/log';
+import { drainBeforeExit, killChild } from '../util/proc';
 import { oneLine } from '../util/text';
 import { abortError, sleep } from '../util/async';
-import { displayPath, isInside, isWindows, resolvePath } from '../util/paths';
+import { displayPath, isInside, resolvePath } from '../util/paths';
 import { scratchDir } from '../prompt/system';
 import { planStroke, type Point, type StrokeAction } from './stroke';
 import type { ToolDef } from './types';
 
-let found: string | null | undefined;
-
-/** A Chromium browser that can render headless: Chrome first, then Chromium, then Edge. */
-export function findBrowser(override?: string): string | null {
-  if (override) return fs.existsSync(override) ? override : null;
-  if (found !== undefined) return found;
-  const env = process.env;
-  const candidates = isWindows
-    ? [
-        env.PROGRAMFILES && path.join(env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-        env['PROGRAMFILES(X86)'] && path.join(env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
-        env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-        env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Chromium', 'Application', 'chrome.exe'),
-        env['PROGRAMFILES(X86)'] && path.join(env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        env.PROGRAMFILES && path.join(env.PROGRAMFILES, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      ]
-    : process.platform === 'darwin'
-      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
-      : [which('google-chrome'), which('google-chrome-stable'), which('chromium'), which('chromium-browser'), which('microsoft-edge')];
-  found = candidates.find((c): c is string => !!c && fs.existsSync(c)) ?? null;
-  return found;
-}
-
-/** Where an action lands: a ref from the last element list ("e12"), a CSS selector, or "text=Label". */
-type Target = string;
-
-export type BrowserAction =
-  | { click: Target | Point; double?: boolean; button?: 'left' | 'right'; hold?: boolean }
-  | { hover: Target }
-  | StrokeAction
-  | { type: string; into?: Target }
-  | { fill: Target; value: string }
-  | { select: Target; option: string }
-  | { check: Target }
-  | { uncheck: Target }
-  | { upload: Target; files: string[] }
-  | { press: string }
-  | { wait: number | string }
-  | { scroll: number | string }
-  | { back: true }
-  | { forward: true }
-  | { reload: true }
-  | { tab: 'new' | 'close' | 'list' | number; url?: string }
-  | { js: string }
-  | { read: true }
-  | { zoom: [number, number, number, number] }
-  | { measure: true };
-
-export const ACTION_KEYS = ['click', 'hover', 'stroke', 'type', 'fill', 'select', 'check', 'uncheck', 'upload', 'press', 'wait', 'scroll', 'back', 'forward', 'reload', 'tab', 'js', 'read', 'zoom', 'measure'];
-
-export interface BrowserInput {
-  /** A URL (a local dev server works) or an HTML file; without it, the page from the last call. */
-  url?: string;
-  actions?: BrowserAction[];
-  width?: number;
-  height?: number;
-  fullPage?: boolean;
-  /** For an intermediate batch of clicks or strokes on the current view, a receipt without a new picture. */
-  observe?: boolean;
-  /** Verify desktop (1280×800) and mobile (390×844) in one call with defect-only ergonomics & design-bar checks. */
-  checkWidths?: boolean;
-  /** Bring the browser up as a window the user can watch (and use: to sign in, say). */
-  show?: boolean;
-  /** Screenshot pixel ratio: 1 (default) or 2 when inspecting fine visual detail. */
-  scale?: 1 | 2;
-  /** Save an exact 1× width×height PNG of the viewport to this file path. */
-  out?: string;
-}
+import { attachHint, BASE_FLAGS, portFileEndpoint, removeProfile, running, runningEndpoint, sweepStaleProfiles } from './browser-launch';
+import { FILE_ORIGIN_ERROR, FIND, KEYS, MODIFIERS, READ, SNAPSHOT, fileOriginNotes, formatElementSnapshot, stripTsForEval, type ElementSnapshotCache } from './browser-dom';
+import { actionTarget, confinedBrowserInputs, navigationUrl, type BrowserAction, type BrowserInput, type Target } from './browser-input';
+export { attachHint, findBrowser, openFavillaBrowser, runningEndpoint, userBrowserDir } from './browser-launch';
+export { stripTsForEval } from './browser-dom';
+export { ACTION_KEYS, confinedBrowserInputs, type BrowserAction, type BrowserInput } from './browser-input';
 
 export interface BrowserOptions {
   /** A window on screen instead of a headless browser. */
@@ -98,22 +36,9 @@ export interface BrowserOptions {
    * never starts, closes or reconfigures that browser.
    */
   attachDir?: string;
+  softwareGL?: boolean;
 }
 
-/** The user data folders of the browsers people use every day, for attaching to them. */
-export function userBrowserDir(kind: 'edge' | 'chrome'): string {
-  const local = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
-  if (process.platform === 'win32') return kind === 'edge' ? path.join(local, 'Microsoft', 'Edge', 'User Data') : path.join(local, 'Google', 'Chrome', 'User Data');
-  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', kind === 'edge' ? 'Microsoft Edge' : 'Google/Chrome');
-  return path.join(os.homedir(), '.config', kind === 'edge' ? 'microsoft-edge' : 'google-chrome');
-}
-
-/**
- * What every browser Favilla starts is started with. A debugging port alone makes Chrome tell each page it is under
- * automation (navigator.webdriver), and Google's sign-in then refuses the browser as "not secure", though Favilla's
- * browser is where the user signs in for the agent. The switch that keeps it quiet makes Chrome show a bar warning
- * about an unsupported flag; --test-type is Chrome's own way to leave that bar out.
- */
 /** Pixels of a screenshot to one pixel of the page (1× keeps multi-turn vision token cost compact; zoom handles close-ups). */
 const SHOT_SCALE = Number(process.env.FAVILLA_SHOT_SCALE ?? 1) || 1;
 
@@ -121,164 +46,6 @@ const SHOT_SCALE = Number(process.env.FAVILLA_SHOT_SCALE ?? 1) || 1;
 export const MAX_SCREENS = 4;
 /** How long a screen is given to settle after the page scrolls to it. */
 const SCREEN_SETTLE_MS = 450;
-
-const BASE_FLAGS = ['--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', '--disable-blink-features=AutomationControlled', '--test-type'];
-
-/** What the user does once so the agent can attach to their own browser. */
-export function attachHint(kind: 'edge' | 'chrome'): string {
-  const page = kind === 'edge' ? 'edge://inspect/#remote-debugging' : 'chrome://inspect/#remote-debugging';
-  return `Favilla could not reach your ${kind === 'edge' ? 'Edge' : 'Chrome'}. With it open, go to ${page} and tick "Allow remote debugging for this browser instance", then try again (the browser may ask to allow the connection).`;
-}
-
-const KEYS: Record<string, { code: string; key: string; keyCode: number; text?: string }> = {
-  enter: { code: 'Enter', key: 'Enter', keyCode: 13, text: '\r' },
-  tab: { code: 'Tab', key: 'Tab', keyCode: 9 },
-  escape: { code: 'Escape', key: 'Escape', keyCode: 27 },
-  esc: { code: 'Escape', key: 'Escape', keyCode: 27 },
-  backspace: { code: 'Backspace', key: 'Backspace', keyCode: 8 },
-  delete: { code: 'Delete', key: 'Delete', keyCode: 46 },
-  arrowdown: { code: 'ArrowDown', key: 'ArrowDown', keyCode: 40 },
-  arrowup: { code: 'ArrowUp', key: 'ArrowUp', keyCode: 38 },
-  arrowleft: { code: 'ArrowLeft', key: 'ArrowLeft', keyCode: 37 },
-  arrowright: { code: 'ArrowRight', key: 'ArrowRight', keyCode: 39 },
-  down: { code: 'ArrowDown', key: 'ArrowDown', keyCode: 40 },
-  up: { code: 'ArrowUp', key: 'ArrowUp', keyCode: 38 },
-  left: { code: 'ArrowLeft', key: 'ArrowLeft', keyCode: 37 },
-  right: { code: 'ArrowRight', key: 'ArrowRight', keyCode: 39 },
-  home: { code: 'Home', key: 'Home', keyCode: 36 },
-  end: { code: 'End', key: 'End', keyCode: 35 },
-  pageup: { code: 'PageUp', key: 'PageUp', keyCode: 33 },
-  pagedown: { code: 'PageDown', key: 'PageDown', keyCode: 34 },
-  space: { code: 'Space', key: ' ', keyCode: 32, text: ' ' },
-};
-const MODIFIERS: Record<string, number> = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, shift: 8 };
-
-/**
- * Finds an element by a ref from the last element list, by CSS selector, or by its visible text with "text=…";
- * runs in the page. A ref whose element left the page finds nothing.
- */
-const FIND = `(q) => {
-  if (/^e\\d+$/.test(q)) { const e = window.__favilla && window.__favilla.refs.get(q); return e && e.isConnected ? e : null; }
-  if (q.startsWith('text=')) {
-    const want = q.slice(5).trim().toLowerCase();
-    const all = [...document.querySelectorAll('button, a, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], input[type=submit], input[type=button], label, summary, option, li, [onclick], h1, h2, h3, span, div')];
-    const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-    return all.find((e) => visible(e) && (e.innerText || e.value || '').trim().toLowerCase() === want)
-      || all.find((e) => visible(e) && (e.innerText || e.value || '').trim().toLowerCase().includes(want)) || null;
-  }
-  return document.querySelector(q);
-}`;
-
-/**
- * The page's interactive elements (and the headings in view) as short lines with refs the model can act on:
- * '[e7] button "Save"', '[e8] textbox "Email" value="ada@x.io"'. Refs stay with their element for as long as
- * the page lives, so a ref from one call still works in the next; elements in view come first.
- */
-const SNAPSHOT = `(() => {
-  const L = (window.__favilla ||= { refs: new Map(), ids: new WeakMap(), next: 0 });
-  const MAX = 150, vw = innerWidth, vh = innerHeight;
-  const clean = (s, n = 80) => { s = String(s || '').replace(/\\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  const INPUT_ROLES = { checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', reset: 'button', image: 'button', range: 'slider', file: 'file', search: 'searchbox', number: 'spinbutton', color: 'colorpicker', hidden: null };
-  const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]';
-  const roleOf = (e) => {
-    const r = e.getAttribute('role');
-    if (r && !['presentation', 'none', 'generic', 'group', 'region', 'list', 'listitem', 'img', 'separator', 'status', 'alert', 'log', 'tooltip', 'navigation', 'main', 'banner', 'contentinfo', 'complementary', 'form', 'article', 'document', 'application', 'toolbar', 'tablist', 'menu', 'menubar', 'listbox', 'tree', 'grid', 'rowgroup', 'row', 'table', 'dialog', 'alertdialog', 'heading'].includes(r)) return r;
-    const t = e.tagName;
-    if (t === 'A') return e.hasAttribute('href') ? 'link' : null;
-    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
-    if (t === 'SELECT') return e.multiple ? 'listbox' : 'combobox';
-    if (t === 'TEXTAREA') return 'textbox';
-    if (t === 'INPUT') { const ty = (e.type || 'text').toLowerCase(); return ty in INPUT_ROLES ? INPUT_ROLES[ty] : 'textbox'; }
-    if (t === 'IFRAME') return 'frame';
-    if (e.isContentEditable && !(e.parentElement && e.parentElement.isContentEditable)) return 'textbox';
-    if (/^H[1-6]$/.test(t)) return 'heading';
-    if (e.hasAttribute('onclick') || (e.tabIndex >= 0 && e.hasAttribute('tabindex'))) return 'clickable';
-    return null;
-  };
-  const nameOf = (e) => {
-    const al = e.getAttribute('aria-label'); if (al) return al;
-    const lb = e.getAttribute('aria-labelledby');
-    if (lb) { const t = lb.split(/\\s+/).map((id) => (document.getElementById(id) || {}).innerText || '').join(' ').trim(); if (t) return t; }
-    // A label's own words, without the text of the control it wraps (a select's options, say).
-    const own = (l) => { const c = l.cloneNode(true); c.querySelectorAll('input,select,textarea,button').forEach((x) => x.remove()); return (c.textContent || '').trim(); };
-    if (e.labels && e.labels.length) { const t = [...e.labels].map(own).join(' ').trim(); if (t) return t; }
-    if (e.tagName === 'IFRAME') return e.title || e.name || e.src;
-    if (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') { const t = (e.innerText || '').trim(); if (t) return t; }
-    const img = e.querySelector && e.querySelector('img[alt]');
-    return e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || (img && img.alt) || e.getAttribute('name') || (e.type === 'submit' || e.type === 'button' ? e.value : '') || '';
-  };
-  const shown = (e, r) => {
-    if (r.width < 1 || r.height < 1) return false;
-    const s = getComputedStyle(e);
-    return s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity > 0.05;
-  };
-  const items = [];
-  const seen = new Set();
-  const walk = (root) => {
-    for (const e of root.querySelectorAll('*')) {
-      if (e.shadowRoot) walk(e.shadowRoot);
-      let role = e.matches(INTERACTIVE) || /^H[1-6]$/.test(e.tagName) ? roleOf(e) : null;
-      // A plain element styled as clickable that sits in nothing clickable: the buttons many apps draw with divs.
-      if (!role && (e.tagName === 'DIV' || e.tagName === 'SPAN' || e.tagName === 'LI' || e.tagName === 'IMG' || e.tagName === 'svg') && !e.closest(INTERACTIVE)) {
-        const s = getComputedStyle(e);
-        if (s.cursor === 'pointer' && !(e.parentElement && getComputedStyle(e.parentElement).cursor === 'pointer')) role = 'clickable';
-      }
-      if (!role || seen.has(e)) continue;
-      if (role === 'clickable' && e.parentElement && e.parentElement.closest('a[href],button,[role=button],[role=link],[role=tab],[role=menuitem],[role=option]')) continue;
-      const r = e.getBoundingClientRect();
-      if (!shown(e, r)) continue;
-      seen.add(e);
-      items.push({ e, role, inView: r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw });
-    }
-  };
-  walk(document);
-  items.sort((a, b) => (a.inView === b.inView ? 0 : a.inView ? -1 : 1));
-  const lines = [];
-  let more = 0;
-  for (const it of items) {
-    const e = it.e;
-    if (it.role === 'heading') { if (it.inView && lines.length < MAX) lines.push('heading "' + clean(e.innerText, 100) + '"'); continue; }
-    if (lines.length >= MAX) { more++; continue; }
-    let id = L.ids.get(e);
-    if (!id) { id = 'e' + (++L.next); L.ids.set(e, id); L.refs.set(id, e); }
-    const st = [];
-    const ty = (e.type || '').toLowerCase();
-    if (e.disabled || e.getAttribute('aria-disabled') === 'true') st.push('disabled');
-    if (e.tagName === 'INPUT' && (ty === 'checkbox' || ty === 'radio')) st.push(e.checked ? 'checked' : 'unchecked');
-    else if (e.hasAttribute('aria-checked')) st.push(e.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked');
-    if (e.hasAttribute('aria-expanded')) st.push(e.getAttribute('aria-expanded') === 'true' ? 'expanded' : 'collapsed');
-    if (e.getAttribute('aria-selected') === 'true' || (e.getAttribute('aria-current') && e.getAttribute('aria-current') !== 'false')) st.push('selected');
-    if (e.tagName === 'SELECT') st.push('value="' + clean(e.selectedOptions[0] ? e.selectedOptions[0].text : '', 40) + '"');
-    else if (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && it.role !== 'button' && it.role !== 'checkbox' && it.role !== 'radio' && it.role !== 'file')) st.push(ty === 'password' ? (e.value ? 'value=•••' : 'value=""') : 'value="' + clean(e.value, 40) + '"');
-    if (e.tagName === 'A') st.push('→ ' + clean(e.getAttribute('href'), 60));
-    if (!it.inView) st.push('(off screen)');
-    lines.push('[' + id + '] ' + it.role + ' "' + clean(nameOf(e)) + '"' + (st.length ? ' ' + st.join(' ') : ''));
-  }
-  return { lines, more };
-})()`;
-
-/** The page's text for reading: headings, paragraphs, list items, table rows and links, in order. */
-const READ = `(() => {
-  const root = document.querySelector('main, article, [role=main]') || document.body;
-  if (!root) return '';
-  const out = [];
-  const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-  for (const e of root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,tr,dt,dd,figcaption,label')) {
-    if (e.closest('nav, footer, script, style, noscript')) continue;
-    if (e.tagName !== 'TR' && e.parentElement && e.parentElement.closest('p,li,pre,blockquote,dt,dd')) continue;
-    const r = e.getBoundingClientRect(); if (r.width < 1 && r.height < 1) continue;
-    let t = e.tagName === 'TR' ? [...e.children].map((c) => clean(c.innerText)).join(' | ') : e.tagName === 'PRE' ? e.innerText : clean(e.innerText);
-    if (!t) continue;
-    if (/^H[1-6]$/.test(e.tagName)) t = '#'.repeat(+e.tagName[1]) + ' ' + t;
-    else if (e.tagName === 'LI') t = '- ' + t;
-    out.push(t);
-  }
-  const text = out.join('\\n');
-  // Pages built from plain divs have little of the above: then all their text, as the browser lays it out.
-  const all = (root.innerText || '').replace(/\\n{3,}/g, '\\n\\n');
-  const letters = (s) => s.replace(/\\s+/g, '').length;
-  return letters(text) * 2 >= letters(all) ? text : all;
-})()`;
 
 interface Tab {
   targetId: string;
@@ -299,8 +66,13 @@ export class BrowserSession {
   private next = 0;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private loadWaiters: (() => void)[] = [];
+  private committedLoaders = new Map<string, string>();
+  private loadedLoaders = new Map<string, string>();
   private dir: string | null = null;
   private log: string[] = [];
+  private readonly diagnostics = new Map<string, ReturnType<typeof pageDiagnostics>>();
+  private hardwareGL?: boolean;
+  private filmGL = false;
   private events: string[] = [];
   private downloads = new Map<string, string>();
   private starting: Promise<void> | null = null;
@@ -320,7 +92,7 @@ export class BrowserSession {
   private lastInspection: {
     url: string;
     facts: Map<string, string[]>;
-    snapshot?: { refs: Map<string, string>; inView: Set<string>; headings: Set<string>; more: number };
+    snapshot?: ElementSnapshotCache;
   } | null = null;
   private signal?: AbortSignal;
   private generation = 0;
@@ -448,7 +220,7 @@ export class BrowserSession {
     this.child = spawn(
       this.executable,
       [
-        ...(visible ? ['--window-size=1280,900', '--new-window'] : ['--headless=new', '--window-size=1280,900', '--disable-gpu', '--hide-scrollbars', '--mute-audio']),
+        ...(visible ? ['--window-size=1280,900', '--new-window'] : ['--headless=new', '--window-size=1280,900', ...(this.filmGL || this.opts.softwareGL ? ['--enable-webgl', '--ignore-gpu-blocklist'] : ['--disable-gpu']), ...(this.opts.softwareGL ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []), '--hide-scrollbars', '--mute-audio']),
         ...BASE_FLAGS,
         '--disable-extensions',
         `--user-data-dir=${profile}`,
@@ -586,7 +358,7 @@ export class BrowserSession {
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true }, false);
     const tab = { targetId, sessionId };
     this.tabs.push(tab);
-    await Promise.all([this.send('Page.enable', {}, sessionId), this.send('Runtime.enable', {}, sessionId), this.send('Network.enable', {}, sessionId), this.passAsChrome(sessionId)]);
+    await Promise.all([this.send('Page.enable', {}, sessionId), this.send('Runtime.enable', {}, sessionId), this.send('Network.enable', {}, sessionId), this.send('Log.enable', {}, sessionId).catch(() => {}), this.passAsChrome(sessionId)]);
     return tab;
   }
 
@@ -608,13 +380,15 @@ export class BrowserSession {
   private async withTemporaryTab<T>(work: (sessionId: string) => Promise<T>, opts: { asChrome?: boolean } = {}): Promise<T> {
     await this.start();
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true }, false);
+    let sessionId = '';
     try {
-      const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true }, false);
+      ({ sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true }, false));
       const enabled = this.send('Page.enable', {}, sessionId);
       if (opts.asChrome) await Promise.all([enabled, this.passAsChrome(sessionId)]);
       else await enabled;
       return await work(sessionId);
     } finally {
+      this.diagnostics.delete(sessionId);
       await this.send('Target.closeTarget', { targetId }, false).catch(() => {});
     }
   }
@@ -653,11 +427,21 @@ export class BrowserSession {
       return;
     }
     const params = msg.params ?? {};
+    this.diagnostics.get(msg.sessionId)?.(msg.method, params);
     const mine = !msg.sessionId || msg.sessionId === this.sessionId;
     switch (msg.method) {
-      case 'Page.loadEventFired':
+      case 'Page.frameNavigated':
+        if (!params.frame?.parentId && params.frame?.loaderId) {
+          this.committedLoaders.set(msg.sessionId ?? '', params.frame.loaderId);
+        }
+        break;
+      case 'Page.loadEventFired': {
+        const sid = msg.sessionId ?? '';
+        const curLoader = this.committedLoaders.get(sid);
+        if (curLoader) this.loadedLoaders.set(sid, curLoader);
         if (mine) for (const w of this.loadWaiters.splice(0)) w();
         break;
+      }
       case 'Page.javascriptDialogOpening':
         // The click that opened it was meant: accept, and say so.
         this.events.push(`${params.type} dialog "${oneLine(params.message ?? '', 120)}" was accepted`);
@@ -699,20 +483,76 @@ export class BrowserSession {
       case 'Runtime.exceptionThrown':
         if (mine) this.note(`uncaught: ${params.exceptionDetails?.exception?.description ?? params.exceptionDetails?.text ?? 'exception'}`);
         break;
+      case 'Log.entryAdded':
+        if (mine && params.entry?.text && FILE_ORIGIN_ERROR.test(params.entry.text)) this.note(params.entry.text);
+        break;
       case 'Network.responseReceived':
         if (mine && params.response?.status >= 400) this.note(`HTTP ${params.response.status} ${params.response.url}`);
         break;
       case 'Network.loadingFailed':
-        if (mine && !params.canceled) this.note(`request failed: ${params.errorText}${params.type ? ` (${params.type})` : ''}`);
+        if (mine && !params.canceled) this.note(`request failed: ${params.errorText}${params.type ? ` (${params.type})` : ''}${params.corsErrorStatus ? `: CORS policy (${params.corsErrorStatus.corsError})` : ''}`);
         break;
     }
   }
+
+  private warmPaintTabs = new Map<string, { targetId: string; sessionId: string; html: string }>();
+  private foregroundDirty = false;
 
   /**
    * Lay out a page of HTML in a background tab at an exact size and pixel density and take its picture: the
    * drawing tool's canvas. `probe` runs once fonts and images are in and returns what the caller wants measured.
    */
-  async paint(html: string, opts: { width: number; height: number; scale?: number; transparent?: boolean; probe?: string }): Promise<{ png: Buffer; probe: unknown }> {
+  async paint(
+    html: string,
+    opts: { width: number; height: number; scale?: number; transparent?: boolean; probe?: string; warmKey?: string; skipShot?: boolean },
+  ): Promise<{ png: Buffer; probe: unknown }> {
+    if (opts.warmKey) {
+      await this.start();
+      let warm = this.warmPaintTabs.get(opts.warmKey);
+      const runInWarm = async (w: { targetId: string; sessionId: string; html: string }) => {
+        try {
+          await this.send('Page.bringToFront', {}, w.sessionId);
+          if (w.html !== html) {
+            await this.send('Emulation.setDeviceMetricsOverride', { width: opts.width, height: opts.height, deviceScaleFactor: opts.scale ?? 1, mobile: false }, w.sessionId);
+            const tree = await this.send('Page.getFrameTree', {}, w.sessionId);
+            await this.send('Page.setDocumentContent', { frameId: tree.frameTree.frame.id, html }, w.sessionId);
+            await this.send(
+              'Runtime.evaluate',
+              { expression: 'Promise.race([Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => {}))]), new Promise((r) => setTimeout(r, 2000))])', awaitPromise: true },
+              w.sessionId,
+            );
+            w.html = html;
+          }
+          const probe = opts.probe ? (await this.send('Runtime.evaluate', { expression: opts.probe, returnByValue: true, awaitPromise: true }, w.sessionId))?.result?.value : undefined;
+          const png = opts.skipShot
+            ? Buffer.alloc(0)
+            : Buffer.from((await this.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: opts.width, height: opts.height, scale: 1 } }, w.sessionId)).data, 'base64');
+          return { png, probe };
+        } finally {
+          const active = this.tabs[this.current];
+          if (active && active.sessionId !== w.sessionId) {
+            this.foregroundDirty = true;
+            await this.send('Page.bringToFront', {}, active.sessionId).catch(() => {});
+          }
+        }
+      };
+      if (warm) {
+        try {
+          return await runInWarm(warm);
+        } catch {
+          this.warmPaintTabs.delete(opts.warmKey);
+          await this.send('Target.closeTarget', { targetId: warm.targetId }, false).catch(() => {});
+          this.created.delete(warm.targetId);
+        }
+      }
+      const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true }, false);
+      this.created.add(targetId);
+      const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true }, false);
+      await this.send('Page.enable', {}, sessionId);
+      warm = { targetId, sessionId, html: '' };
+      this.warmPaintTabs.set(opts.warmKey, warm);
+      return await runInWarm(warm);
+    }
     return this.withTemporaryTab(async (sessionId) => {
       // In front for the moment it takes: a tab behind another one gets no frames drawn and its fonts put off,
       // so its capture waits ever longer. Closing it hands the front back.
@@ -729,8 +569,10 @@ export class BrowserSession {
         sessionId,
       );
       const probe = opts.probe ? (await this.send('Runtime.evaluate', { expression: opts.probe, returnByValue: true, awaitPromise: true }, sessionId))?.result?.value : undefined;
-      const shot = await this.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: opts.width, height: opts.height, scale: 1 } }, sessionId);
-      return { png: Buffer.from(shot.data, 'base64'), probe };
+      const shot = opts.skipShot
+        ? null
+        : await this.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: opts.width, height: opts.height, scale: 1 } }, sessionId);
+      return { png: shot ? Buffer.from(shot.data, 'base64') : Buffer.alloc(0), probe };
     });
   }
 
@@ -748,18 +590,39 @@ export class BrowserSession {
    * frame after frame (the film tool). In front for the time it takes, so its fonts and pictures are drawn; the tab
    * closes after.
    */
-  async withPage<T>(url: string, size: { width: number; height: number }, work: (page: { evaluate: (expression: string, limitMs?: number) => Promise<unknown>; capture: (format: 'jpeg' | 'png', quality?: number) => Promise<Buffer> }) => Promise<T>): Promise<T> {
+  async withFilmGL<T>(work: (browser: BrowserSession) => Promise<T>): Promise<T> {
+    if (this.visible || this.opts.attachDir || this.opts.softwareGL) return work(this);
+    if (!this.starting && !this.ws) this.filmGL = true;
+    if (!this.filmGL) {
+      const dedicated = new BrowserSession(this.executable, this.proxy);
+      try { return await (this.signal ? dedicated.withSignal(this.signal, () => dedicated.withFilmGL(work)) : dedicated.withFilmGL(work)); }
+      finally { dedicated.close(); }
+    }
+    this.hardwareGL ??= Boolean(await this.evaluatePage('about:blank', `!!document.createElement('canvas').getContext('webgl2')`));
+    if (this.hardwareGL) return work(this);
+    const fallback = new BrowserSession(this.executable, this.proxy, { softwareGL: true });
+    try { return await (this.signal ? fallback.withSignal(this.signal, () => work(fallback)) : work(fallback)); }
+    finally { fallback.close(); }
+  }
+
+  async withPage<T>(url: string, size: { width: number; height: number; transparent?: boolean; initScript?: string; warn?: (msg: string) => void }, work: (page: FilmPage) => Promise<T>): Promise<T> {
     return this.withTemporaryTab(async (sessionId) => {
       await this.send('Page.bringToFront', {}, sessionId);
       await this.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false }, sessionId);
+      if (size.transparent) await this.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId);
+      if (size.initScript) await this.send('Page.addScriptToEvaluateOnNewDocument', { source: size.initScript }, sessionId);
+      if (size.warn) {
+        this.diagnostics.set(sessionId, pageDiagnostics(size.warn));
+        await Promise.all(['Runtime.enable', 'Network.enable'].map(method => this.send(method, {}, sessionId)));
+      }
       await this.navigateToReady(url, sessionId, 300);
       const evaluate = async (expression: string, limitMs = 120_000) => {
         const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId, limitMs);
         if (r?.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? 'the page failed');
         return r?.result?.value;
       };
-      const capture = async (format: 'jpeg' | 'png', quality = 92) =>
-        Buffer.from((await this.send('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality } : {}), clip: { x: 0, y: 0, width: size.width, height: size.height, scale: 1 } }, sessionId)).data, 'base64');
+      const capture = async (format: 'jpeg' | 'png', quality = 92, [x, y, width, height]: FilmCrop = [0, 0, size.width, size.height]) =>
+        Buffer.from((await this.send('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality } : {}), clip: { x, y, width, height, scale: 1 } }, sessionId)).data, 'base64');
       return await work({ evaluate, capture });
     });
   }
@@ -809,13 +672,23 @@ export class BrowserSession {
 
   private async navigate(method: string, params: Record<string, unknown> = {}, ms = 20_000): Promise<void> {
     const generation = this.generation;
-    const loaded = this.waitForLoad(ms);
+    const deadline = Date.now() + ms;
+    const sessionKey = this.sessionId;
+    let loaded = this.waitForLoad(ms);
     try {
       const r = await this.send(method, params);
       if (r?.errorText) throw new Error(`could not open ${params.url}: ${r.errorText}`);
-      await loaded.promise;
-      this.signal?.throwIfAborted();
-      if (!this.ws || generation !== this.generation) throw new Error('the browser closed');
+      const expectedLoader = typeof r?.loaderId === 'string' ? r.loaderId : '';
+      while (true) {
+        if (expectedLoader && this.loadedLoaders.get(sessionKey) === expectedLoader) break;
+        await loaded.promise;
+        this.signal?.throwIfAborted();
+        if (!this.ws || generation !== this.generation) throw new Error('the browser closed');
+        const remaining = deadline - Date.now();
+        if (remaining <= 0 || !expectedLoader || !this.committedLoaders.size || this.loadedLoaders.get(sessionKey) === expectedLoader) break;
+        loaded.cancel();
+        loaded = this.waitForLoad(Math.min(remaining, 5_000));
+      }
     } finally {
       loaded.cancel();
     }
@@ -839,18 +712,40 @@ export class BrowserSession {
     }
   }
 
+  async ensureActiveVisible(): Promise<void> {
+    if (!this.foregroundDirty || !this.tabs.length) return;
+    this.foregroundDirty = false;
+    const sessionId = this.sessionId;
+    await this.send('Page.bringToFront', {}, sessionId).catch(() => {});
+    await this.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId).catch(() => {});
+  }
+
   async open(url: string): Promise<void> {
+    if (this.foregroundDirty && this.tabs.length) await this.ensureActiveVisible();
     await this.navigate('Page.navigate', { url });
   }
 
   /**
    * `script`: what the model wrote for a js action. It runs as the DevTools console runs a line, so `await` at the
    * top is allowed and a `const` may be declared again by a later action: without it a script that awaits stopped the
-   * whole action list with "await is only valid in async functions" (2026-11-17).
+   * whole action list with "await is only valid in async functions" (2026-11-17). When a model working in a TypeScript
+   * repo slips a type assertion or non-null `!` into a `js` action, strip types with esbuild on SyntaxError and retry once.
    */
   async evaluate<T = unknown>(expression: string, script = false): Promise<T> {
     const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, ...(script ? { replMode: true } : {}) });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    if (r.exceptionDetails) {
+      const msg = r.exceptionDetails.exception?.description ?? r.exceptionDetails.text;
+      if (script && /^SyntaxError\b/.test(msg)) {
+        const stripped = await stripTsForEval(expression);
+        if (stripped) {
+          const retry = await this.send('Runtime.evaluate', { expression: stripped, returnByValue: true, awaitPromise: true, replMode: true });
+          if (!retry.exceptionDetails) return retry.result?.value as T;
+          const retryMsg = retry.exceptionDetails.exception?.description ?? retry.exceptionDetails.text;
+          if (!/^SyntaxError\b/.test(retryMsg)) throw new Error(retryMsg);
+        }
+      }
+      throw new Error(msg);
+    }
     return r.result?.value as T;
   }
 
@@ -860,10 +755,7 @@ export class BrowserSession {
   }
 
   /** Per-URL inspection cache so consecutive calls on the same page omit unchanged layout blocks and unchanged refs. */
-  inspectionFor(url: string): {
-    facts: Map<string, string[]>;
-    snapshot?: { refs: Map<string, string>; inView: Set<string>; headings: Set<string>; more: number };
-  } {
+  inspectionFor(url: string): { facts: Map<string, string[]>; snapshot?: ElementSnapshotCache } {
     if (!this.lastInspection || this.lastInspection.url !== url) {
       this.lastInspection = { url, facts: new Map() };
     }
@@ -879,59 +771,12 @@ export class BrowserSession {
       if (!dedupe) this.resetInspection();
       return '';
     }
-    const full = () =>
-      `Elements (act on them by ref, e.g. {"click": "e3"}):\n${elements.lines.join('\n')}${elements.more ? `\n… ${elements.more} more further down` : ''}`;
     if (!dedupe || !url) {
       this.resetInspection();
-      return full();
-    }
-    const curRefs = new Map<string, string>();
-    const curInView = new Set<string>();
-    const curHeadings = new Set<string>();
-    for (const line of elements.lines) {
-      const m = /^\[(e\d+)\]\s+(.*)$/.exec(line);
-      if (m) {
-        const offScreen = m[2].endsWith(' (off screen)');
-        curRefs.set(m[1], offScreen ? m[2].slice(0, -' (off screen)'.length) : m[2]);
-        if (!offScreen) curInView.add(m[1]);
-      } else {
-        curHeadings.add(line);
-      }
+      return formatElementSnapshot(elements, undefined, () => {}, false);
     }
     const state = this.inspectionFor(url);
-    const prev = state.snapshot;
-    state.snapshot = { refs: curRefs, inView: curInView, headings: curHeadings, more: elements.more };
-    if (!prev) return full();
-    const changedLines: string[] = [];
-    let changedRefs = 0;
-    for (const line of elements.lines) {
-      const m = /^\[(e\d+)\]\s+(.*)$/.exec(line);
-      if (m) {
-        const core = m[2].endsWith(' (off screen)') ? m[2].slice(0, -' (off screen)'.length) : m[2];
-        if (prev.refs.get(m[1]) !== core) {
-          changedLines.push(line);
-          changedRefs++;
-        }
-      } else if (!prev.headings.has(line)) {
-        changedLines.push(line);
-      }
-    }
-    let removedCount = 0;
-    for (const id of prev.refs.keys()) if (!curRefs.has(id)) removedCount++;
-    if (changedLines.length === 0 && removedCount === 0 && elements.more === prev.more) {
-      const viewChanged = curInView.size !== prev.inView.size || [...curInView].some((id) => !prev.inView.has(id));
-      const viewNote = viewChanged && curInView.size ? `; in view now: ${[...curInView].slice(0, 20).join(', ')}` : '';
-      return `Elements: unchanged (${curRefs.size} active ref${curRefs.size === 1 ? '' : 's'}${viewNote}).`;
-    }
-    const unchangedCount = curRefs.size - changedRefs;
-    if (unchangedCount > 8) {
-      return (
-        `Elements (${changedLines.length} updated/new; ${unchangedCount} unchanged refs still active${removedCount ? `, ${removedCount} removed` : ''}):` +
-        (changedLines.length ? `\n${changedLines.join('\n')}` : '') +
-        (elements.more ? `\n… ${elements.more} more further down` : '')
-      );
-    }
-    return full();
+    return formatElementSnapshot(elements, state.snapshot, (next) => { state.snapshot = next; }, true);
   }
 
   async readText(max: number): Promise<string> {
@@ -1098,9 +943,30 @@ export class BrowserSession {
         await sleep(Math.min(a.wait, 15_000), this.signal);
         return `waited ${a.wait} ms`;
       }
-      if (a.wait === 'load') {
+      const key = a.wait.trim().toLowerCase();
+      if (key === 'load') {
         await this.loaded();
         return 'the page loaded';
+      }
+      if (key === 'domcontentloaded') {
+        const until = Date.now() + 15_000;
+        while (Date.now() < until) {
+          try {
+            const rs = await this.evaluate<string>('document.readyState');
+            if (rs === 'interactive' || rs === 'complete') return 'the DOM loaded';
+          } catch {
+            this.signal?.throwIfAborted();
+          }
+          await sleep(100, this.signal);
+        }
+        return 'the DOM loaded';
+      }
+      if (key === 'networkidle' || key === 'networkidle0' || key === 'networkidle2' || key === 'idle') {
+        // Real-time apps hold open SSE/WebSocket streams forever; settle on document load + bounded font/paint quiet window.
+        await this.loaded();
+        await this.evaluate('Promise.race([document.fonts ? document.fonts.ready : Promise.resolve(), new Promise((r) => setTimeout(r, 1200))])').catch(() => {});
+        await sleep(250, this.signal);
+        return 'the page settled';
       }
       for (let t = 0; t < 100; t++) {
         if (await this.evaluate<boolean>(`!!(${FIND})(${JSON.stringify(a.wait)})`)) return `${a.wait} appeared`;
@@ -1184,6 +1050,25 @@ export class BrowserSession {
     return Buffer.from(shot.data, 'base64');
   }
 
+  private lastShots = new Map<string, Buffer>();
+
+  rememberShot(key: string, buf: Buffer): Buffer | undefined {
+    const prev = this.lastShots.get(key);
+    this.lastShots.delete(key);
+    this.lastShots.set(key, buf);
+    if (this.lastShots.size > 6) {
+      const oldest = this.lastShots.keys().next().value;
+      if (oldest !== undefined) this.lastShots.delete(oldest);
+    }
+    return prev;
+  }
+
+  async captureRegion(x: number, y: number, width: number, height: number, scale = SHOT_SCALE): Promise<Buffer> {
+    const [sx, sy] = (await this.evaluate<[number, number]>('[scrollX, scrollY]')) ?? [0, 0];
+    const shot = await this.send('Page.captureScreenshot', { format: 'png', clip: { x: x + sx, y: y + sy, width, height, scale } });
+    return Buffer.from(shot.data, 'base64');
+  }
+
   /** An exact 1× width×height PNG of the current viewport, after fonts and images settle. */
   async exportPng(width: number, height: number): Promise<Buffer> {
     await this.evaluate('Promise.race([Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => {}))]), new Promise((r) => setTimeout(r, 2000))])').catch(() => {});
@@ -1242,7 +1127,12 @@ export class BrowserSession {
     for (const p of this.pending.values()) p.reject(new Error('the browser closed'));
     this.pending.clear();
     for (const done of this.loadWaiters.splice(0)) done();
+    this.hardwareGL = undefined;
+    this.filmGL = false;
+    this.committedLoaders.clear();
+    this.loadedLoaders.clear();
     this.created.clear();
+    this.warmPaintTabs.clear();
     this.shared = false;
     this.held = null;
     const child = this.child;
@@ -1292,12 +1182,20 @@ export const browserTool: ToolDef<BrowserInput> = {
   readOnly: false,
   title: (i) => `Browser${i.url ? ` ${i.url}` : ''}${i.actions?.length ? ` (${i.actions.length} action${i.actions.length === 1 ? '' : 's'})` : ''}`,
   async execute(input, ctx) {
+    const refusal = ctx.config?.confine && confinedBrowserInputs(ctx.cwd, input);
+    if (refusal) return { content: refusal, isError: true };
     const b = ctx.browser?.();
     if (!b) return { content: 'No Chrome, Edge or Chromium was found on this machine; set browserPath in the config.', isError: true };
-    const receipt = input.observe === false;
-    if (receipt && (!b.running || input.url || input.out || input.scale || input.width || input.height || input.fullPage || input.checkWidths || input.show
-      || !input.actions?.length || !input.actions.every(a => 'stroke' in a || ('click' in a && !a.hold))))
-      return { content: 'observe:false needs only clicks or strokes on the current view. No actions were sent.', isError: true };
+    const silentShot =
+      input.observe === false &&
+      Boolean(input.out || input.checkWidths) &&
+      !input.scale &&
+      !input.show &&
+      !(input.actions ?? []).some((a) => 'zoom' in a);
+    const receipt = input.observe === false && !silentShot;
+    if (receipt && ((!b.running && !input.url) || input.out || input.scale || input.fullPage || input.checkWidths || input.show
+      || !input.actions?.length || input.actions.some(a => 'zoom' in a)))
+      return { content: 'observe:false needs an open page (or url) with non-zoom actions and no screenshot options. No actions were sent.', isError: true };
     const outAbs = input.out ? resolvePath(ctx.cwd, input.out) : undefined;
     if (outAbs) {
       if (ctx.config?.confine && ![ctx.cwd, scratchDir(ctx.cwd)].some((r) => isInside(r, outAbs))) {
@@ -1318,6 +1216,8 @@ export const browserTool: ToolDef<BrowserInput> = {
       const width = dualCheck ? 1280 : Math.min(Math.max(input.width ?? b.size.width, minSide), maxW);
       const height = dualCheck ? 800 : Math.min(Math.max(input.height ?? (input.width === undefined ? b.size.height : !outAbs && input.width < 600 ? 844 : 800), minSide), maxH);
       const done: string[] = [];
+      const receiptOutputs: string[] = [];
+      let actionCount = 0;
       let failure = '';
       let reading = false;
       try {
@@ -1327,26 +1227,43 @@ export const browserTool: ToolDef<BrowserInput> = {
           if (input.show) done.push('ignored show: the browser stays headless in confined or non-interactive sessions');
         } else if (input.show && b.setVisible(true)) done.push('opened the browser as a window');
         await b.start();
+        await b.ensureActiveVisible();
         await b.release();
         await b.viewport(width, height, !!outAbs);
         if (input.url) {
-          const target = /^[a-z][a-z0-9+.-]*:\/\//i.test(input.url) || input.url.startsWith('about:') ? input.url : pathToFileURL(resolvePath(ctx.cwd, input.url)).href;
+          const target = navigationUrl(ctx.cwd, input.url);
           await b.open(target);
           done.push(`opened ${input.url}`);
         }
-        for (const a of input.actions ?? []) {
+        let needsRefs = !!input.url;
+        for (const raw of input.actions ?? []) {
           ctx.signal.throwIfAborted();
+          const { action: a, target } = actionTarget(raw);
+          if (needsRefs && target && /^e\d+$/.test(target)) {
+            await b.snapshot();
+            needsRefs = false;
+          }
           if ('read' in a) reading = true;
-          done.push(await b.act(a, ctx.cwd));
+          const stepOut = await b.act(a, ctx.cwd);
+          done.push(stepOut);
+          actionCount++;
+          if ('js' in a || 'measure' in a || 'tab' in a) receiptOutputs.push(stepOut);
+          if ('reload' in a || 'back' in a || 'forward' in a || 'tab' in a && a.tab !== 'list') needsRefs = true;
           if (!('stroke' in a)) await sleep(150, ctx.signal);
         }
       } catch (e) {
         ctx.signal.throwIfAborted();
         failure = (e as Error).message;
+        if (input.url && /^nothing matches e\d+ \(/.test(failure)) {
+          failure += '. Opening url in this call loaded a fresh page and reset prior eN refs. Omit url to act on the already-open page, or use a text= or CSS selector when combining url and actions.';
+        }
       }
       if (receipt && !failure) {
-        const notes = [...b.takeEvents(), ...b.takeLog()];
-        return { content: [`Acknowledged ${done.length} actions. No new screenshot. Observe before judging the result.`, ...notes].join('\n') };
+        const pageText = reading ? [`Text:\n${await b.readText(Math.max(4000, ctx.outputChars - 6000))}`] : [];
+        const log = b.takeLog();
+        const notes = [...b.takeEvents(), ...log];
+        if (log.length) notes.push(...fileOriginNotes(await b.evaluate<string>('location.href'), log));
+        return { content: [`Acknowledged ${actionCount} actions. No new screenshot. Observe before judging the result.`, ...receiptOutputs, ...pageText, ...notes].join('\n') };
       }
       // Let the page settle after the last action before looking at it.
       await sleep(500, ctx.signal);
@@ -1358,6 +1275,7 @@ export const browserTool: ToolDef<BrowserInput> = {
       let elements: { lines: string[]; more: number } = { lines: [], more: 0 };
       let tabs: string[] = [];
       let textLayout = '';
+      const wantImages = ctx.model.vision && !silentShot;
       try {
         if (outAbs && !failure) {
           const exported = await b.exportPng(width, height);
@@ -1372,6 +1290,7 @@ export const browserTool: ToolDef<BrowserInput> = {
                 .evaluate<string>(
                   `(() => {
                     const W = ${width}, H = ${height};
+                    const pageH = Math.max(H, document.documentElement.scrollHeight || H);
                     const boxes = [];
                     for (const e of document.querySelectorAll('body *')) {
                       if (e.closest('script,style,noscript')) continue;
@@ -1381,18 +1300,19 @@ export const browserTool: ToolDef<BrowserInput> = {
                       if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity < 0.05) continue;
                       const r = e.getBoundingClientRect();
                       if (r.width < 1 || r.height < 1) continue;
-                      boxes.push({ t: own.replace(/\\s+/g, ' ').slice(0, 24), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(r.right), b: Math.round(r.bottom) });
+                      boxes.push({ el: e, t: own.replace(/\\s+/g, ' ').slice(0, 24), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), r: Math.round(r.right), b: Math.round(r.bottom) });
                     }
                     if (!boxes.length) return '';
-                    const clipped = boxes.filter((b) => b.x < 0 || b.y < 0 || b.r > W || b.b > H).map((b) => '"' + b.t + '"');
+                    const clipped = boxes.filter((b) => b.x < -2 || b.y < -2 || b.r > W + 2 || b.b > pageH + 2).map((b) => '"' + b.t + '"');
                     let overlaps = 0;
                     for (let i = 0; i < boxes.length; i++)
                       for (let j = i + 1; j < boxes.length; j++) {
                         const a = boxes[i], c = boxes[j];
+                        if (a.el.contains(c.el) || c.el.contains(a.el)) continue;
                         if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 4 && Math.min(a.b, c.b) - Math.max(a.y, c.y) > 4) overlaps++;
                       }
                     const shown = boxes.slice(0, 8).map((b) => '"' + b.t + '"@' + b.x + ',' + b.y + ' ' + b.w + '×' + b.h).join('; ');
-                    return 'Text layout: ' + boxes.length + ' text box' + (boxes.length === 1 ? '' : 'es') + (clipped.length ? ', CLIPPED ' + clipped.join(', ') : ', all inside ' + W + '×' + H) + (overlaps ? ', ' + overlaps + ' overlap(s)' : ', no overlap') + ' (' + shown + (boxes.length > 8 ? '; …' : '') + ').';
+                    return 'Text layout: ' + boxes.length + ' text box' + (boxes.length === 1 ? '' : 'es') + (clipped.length ? ', CLIPPED ' + clipped.join(', ') : ', all inside ' + W + '×' + pageH) + (overlaps ? ', ' + overlaps + ' overlap(s)' : ', no overlap') + ' (' + shown + (boxes.length > 8 ? '; …' : '') + ').';
                   })()`,
                 )
                 .catch(() => '')) ?? '';
@@ -1402,7 +1322,7 @@ export const browserTool: ToolDef<BrowserInput> = {
         if (failure) b.resetInspection();
         if (reading) page.text = await b.readText(Math.max(4000, ctx.outputChars - 6000));
         else facts = await pageFacts(b, width < 600, !failure && page.url ? { previous: b.inspectionFor(page.url).facts } : undefined).catch(() => '');
-        elements = await b.snapshot();
+        if (!dualCheck) elements = await b.snapshot();
         tabs = await b.tabList();
         const shotScale = input.scale === 2 ? 2 : input.scale === 1 ? 1 : SHOT_SCALE;
         const at = shotScale !== 1 ? ` at ${shotScale}×` : '';
@@ -1410,6 +1330,7 @@ export const browserTool: ToolDef<BrowserInput> = {
           wasOpen &&
           !failure &&
           !outAbs &&
+          !input.diffOnly &&
           !input.url &&
           !input.scale &&
           width === prevW &&
@@ -1420,24 +1341,31 @@ export const browserTool: ToolDef<BrowserInput> = {
         if (dualCheck) {
           const dm = await b.evaluate<DesignMeasure>(MEASURE_SCRIPT).catch(() => null);
           const barIssues = dm ? designReport(dm).split('\n').filter((l) => l.startsWith('- OUTSIDE THE BAR')) : [];
-          if (ctx.model.vision) {
+          const fin = await b.evaluate<{ seams?: string[] }>(FINISH_SCRIPT).catch(() => null);
+          if (fin?.seams?.length) {
+            barIssues.push(`- OUTSIDE THE BAR — picture box seam clashing with page ground (harmonize with paint s.gradeForUi or edgeFade): ${fin.seams.join(', ')}.`);
+          }
+          if (wantImages) {
             image = { type: 'image', mediaType: 'image/png', data: (await b.capture(1280, 800, shotScale)).toString('base64'), name: 'desktop 1280×800', detail: 'high' as const };
           }
           await b.viewport(390, 844, false);
           await sleep(250, ctx.signal);
           const phoneFacts = await pageFacts(b, true).catch(() => '');
           const phoneMeasured = phoneFacts.split('\n').find((l) => l.startsWith('Measured:'));
-          if (ctx.model.vision) {
+          if (wantImages) {
             screens = [{ type: 'image', mediaType: 'image/png', data: (await b.capture(390, 844, shotScale)).toString('base64'), name: 'mobile 390×844', detail: 'high' as const }];
           }
           await b.viewport(1280, 800, false);
+          // A responsive page can remount its controls on both resize events.
+          await sleep(150, ctx.signal);
+          elements = await b.snapshot();
           const extras = [
             barIssues.length ? `Design bar (1280×800):\n${barIssues.join('\n')}` : 'Design bar (1280×800): all bars met.',
             phoneMeasured ? `Phone check (390×844) — ${phoneMeasured}` : 'Phone check (390×844): no overflow, clipping, contrast or tap-target (<32px) issues.',
           ];
           facts = [facts, ...extras].filter(Boolean).join('\n');
-          shown = ctx.model.vision ? `checked at 1280×800 and 390×844, 2 screenshots attached${at}` : 'checked at 1280×800 and 390×844';
-        } else if (ctx.model.vision && input.fullPage) {
+          shown = wantImages ? `checked at 1280×800 and 390×844, 2 screenshots attached${at}` : 'checked at 1280×800 and 390×844';
+        } else if (wantImages && input.fullPage) {
           const whole = await b.screens(width, height, shotScale);
           screens = whole.shots.map((data, i) => ({ type: 'image', mediaType: 'image/png', data: data.toString('base64'), name: `screen ${i + 1} of ${whole.total}`, detail: 'high' as const }));
           shown = whole.total === 1
@@ -1445,11 +1373,46 @@ export const browserTool: ToolDef<BrowserInput> = {
             : whole.total <= screens.length
               ? `the whole page, ${whole.pageHeight} px tall, attached${at} as its ${whole.total} screens from top to bottom`
               : `the page is ${whole.pageHeight} px tall, ${whole.total} screens: the first ${screens.length} are attached${at}, the rest begins ${screens.length * whole.step} px down`;
-        } else if (ctx.model.vision && pureInspect) {
+        } else if (wantImages && pureInspect) {
           shown = 'no new screenshot on js/measure';
-        } else if (ctx.model.vision) {
-          image = { type: 'image', mediaType: 'image/png', data: (await b.capture(width, height, shotScale)).toString('base64'), name: 'page.png', detail: 'high' as const };
-          shown = `screenshot attached${at}`;
+        } else if (wantImages) {
+          const fullShot = await b.capture(width, height, shotScale);
+          const prevShot = b.rememberShot(`${page.url}|${width}x${height}@${shotScale}`, fullShot);
+          const diff = prevShot ? diffPngFrames(prevShot, fullShot) : null;
+          if (diff) {
+            if (diff.changedPixels === 0) {
+              facts = [facts, 'Visual diff: 0% changed (pixel-identical to previous shot).'].filter(Boolean).join('\n');
+              if (input.diffOnly) {
+                shown = 'pixel-identical to previous shot, screenshot omitted';
+              } else {
+                image = { type: 'image', mediaType: 'image/png', data: fullShot.toString('base64'), name: 'page.png', detail: 'high' as const };
+                shown = `screenshot attached${at}`;
+              }
+            } else if (input.diffOnly && diff.box && diff.changedPct <= 45) {
+              const pad = Math.round(36 * shotScale);
+              const cx = Math.max(0, Math.floor((diff.box[0] - pad) / shotScale));
+              const cy = Math.max(0, Math.floor((diff.box[1] - pad) / shotScale));
+              const cw = Math.min(width - cx, Math.ceil((diff.box[2] + pad * 2) / shotScale));
+              const ch = Math.min(height - cy, Math.ceil((diff.box[3] + pad * 2) / shotScale));
+              const cropped = await b.captureRegion(cx, cy, Math.max(16, cw), Math.max(16, ch), shotScale);
+              image = { type: 'image', mediaType: 'image/png', data: cropped.toString('base64'), name: `diff [${cx},${cy} ${cw}×${ch}]`, detail: 'high' as const };
+              facts = [facts, `Visual diff: ${diff.changedPct}% pixels changed in [${cx}, ${cy}, ${cw}×${ch}].`].filter(Boolean).join('\n');
+              shown = `dirty-region crop [${cx},${cy} ${cw}×${ch}] attached${at}`;
+            } else {
+              if (diff.box) {
+                const bx = Math.round(diff.box[0] / shotScale), by = Math.round(diff.box[1] / shotScale);
+                const bw = Math.round(diff.box[2] / shotScale), bh = Math.round(diff.box[3] / shotScale);
+                facts = [facts, `Visual diff: ${diff.changedPct}% pixels changed in [${bx}, ${by}, ${bw}×${bh}].`].filter(Boolean).join('\n');
+              }
+              image = { type: 'image', mediaType: 'image/png', data: fullShot.toString('base64'), name: 'page.png', detail: 'high' as const };
+              shown = `screenshot attached${at}`;
+            }
+          } else {
+            image = { type: 'image', mediaType: 'image/png', data: fullShot.toString('base64'), name: 'page.png', detail: 'high' as const };
+            shown = `screenshot attached${at}`;
+          }
+        } else if (silentShot && outAbs) {
+          shown = 'no screenshot attached';
         }
       } catch (e) {
         ctx.signal.throwIfAborted();
@@ -1457,13 +1420,14 @@ export const browserTool: ToolDef<BrowserInput> = {
       }
       const log = b.takeLog();
       const events = b.takeEvents();
-      const zooms = ctx.model.vision ? b.takeZooms() : (b.takeZooms(), []);
+      const zooms = wantImages ? b.takeZooms() : (b.takeZooms(), []);
       const lines = [
         `${page.title ? `"${page.title}" · ` : ''}${page.url} at ${width}×${height}${shown ? ` (${shown})` : ''}${b.visible ? ' in a window on screen' : ''}`,
         done.length ? `Done: ${done.join('; ').replace(/drew a stroke(?:; drew a stroke)+/g, m => `drew ${m.split('; ').length} strokes`)}.` : '',
         failure ? `Stopped: ${failure}` : '',
         events.length ? `Also: ${events.join('; ')}.` : '',
         log.length ? `Page reported:\n${log.map((l) => `  ${l}`).join('\n')}` : 'No console errors or failed requests.',
+        ...fileOriginNotes(page.url, failure ? [...log, failure] : log),
         tabs.length > 1 ? `Tabs (* is this one): ${tabs.join('; ')}` : '',
         textLayout,
         page.text ? `Page text:\n${page.text}` : facts,
@@ -1478,112 +1442,3 @@ export const browserTool: ToolDef<BrowserInput> = {
     });
   },
 };
-
-/**
- * The browser already running on a profile (Chrome writes DevToolsActivePort there when started with a debugging
- * port), and whether it runs headless; null when none answers.
- */
-async function running(profileDir: string): Promise<{ endpoint: string; headless: boolean } | null> {
-  let port: string | undefined;
-  let wsPath: string | undefined;
-  try {
-    [port, wsPath] = fs.readFileSync(path.join(profileDir, 'DevToolsActivePort'), 'utf8').split(/\r?\n/);
-  } catch {
-    return null;
-  }
-  if (!port || !wsPath) return null;
-  try {
-    const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1200) });
-    if (!r.ok) return null;
-    // New headless names itself plain Chrome in Browser; only its user agent still says HeadlessChrome.
-    const version = (await r.json().catch(() => ({}))) as { Browser?: string; 'User-Agent'?: string };
-    return { endpoint: `ws://127.0.0.1:${port}${wsPath}`, headless: /headless/i.test(`${version.Browser} ${version['User-Agent']}`) };
-  } catch {
-    return null;
-  }
-}
-
-async function removeProfile(dir: string): Promise<void> {
-  try { await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 75 }); }
-  catch (e) { debug('browser', `temporary profile not removed: ${dir}`, String(e)); }
-}
-
-// Ownership is present from mkdtemp itself, even if the process dies before spawning Chrome.
-function sweepStaleProfiles(): void {
-  const tmp = os.tmpdir();
-  fs.readdir(tmp, { withFileTypes: true }, (err, entries) => {
-    if (err) return;
-    for (const e of entries) {
-      if (!e.isDirectory()) continue;
-      const owner = /^favilla-browser-(\d+)-(\d+)-[a-zA-Z0-9]{6}$/.exec(e.name);
-      if (!owner) continue; // A legacy profile has no reliable owner. Its age cannot prove it is unused.
-      const dir = path.join(tmp, e.name);
-      if (+owner[1] === process.pid && +owner[2] !== Math.floor(performance.timeOrigin)) void removeProfile(dir);
-      else try { process.kill(+owner[1], 0); }
-      catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') void removeProfile(dir); }
-    }
-  });
-}
-
-/** The DevTools address the port file of a browser's user data folder names, without asking the browser. */
-function portFileEndpoint(dir: string): string | null {
-  try {
-    const [port, wsPath] = fs.readFileSync(path.join(dir, 'DevToolsActivePort'), 'utf8').split(/\r?\n/);
-    return port && wsPath ? `ws://127.0.0.1:${port}${wsPath}` : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The DevTools address of a browser already running on a profile, or null when none answers. */
-export async function runningEndpoint(profileDir: string): Promise<string | null> {
-  return (await running(profileDir))?.endpoint ?? null;
-}
-
-/**
- * Favilla's browser for the user: a Chrome window on Favilla's kept profile, where signing in to a site once lets the
- * agent work there too. A window opens in the running one if it is up; otherwise it starts on its own, outliving
- * the session and Favilla, with a debugging port on localhost that the agent's sessions attach to.
- */
-export async function openFavillaBrowser(executable: string, profileDir: string, url = 'about:blank'): Promise<'opened' | 'started' | 'busy' | 'stale'> {
-  const up = await running(profileDir);
-  // An agent's headless browser holds the profile: a window opened in it would never show, and a new Chrome on
-  // the same profile hands its start over to that one.
-  if (up?.headless) return 'busy';
-  if (up) {
-    const ws = new WebSocket(up.endpoint);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener('open', () => resolve());
-      ws.addEventListener('error', () => reject(new Error('could not reach Favilla\'s browser')));
-    });
-    let next = 0;
-    const answers = new Map<number, (v: any) => void>();
-    ws.addEventListener('message', (m) => {
-      const d = JSON.parse(String(m.data));
-      answers.get(d.id)?.(d.result ?? {});
-      answers.delete(d.id);
-    });
-    const call = (method: string, params: Record<string, unknown>, sessionId?: string) =>
-      new Promise<any>((resolve) => {
-        const id = ++next;
-        answers.set(id, resolve);
-        ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-        setTimeout(() => resolve({}), 3000);
-      });
-    try {
-      const { targetId } = await call('Target.createTarget', { url, newWindow: true });
-      // One an earlier Favilla started without the switch still tells sites it is automated (BASE_FLAGS), and
-      // sign-in fails there until it starts again.
-      const { sessionId } = targetId ? await call('Target.attachToTarget', { targetId, flatten: true }) : {};
-      const r = sessionId ? await call('Runtime.evaluate', { expression: 'navigator.webdriver', returnByValue: true }, sessionId) : {};
-      if (sessionId) await call('Target.detachFromTarget', { sessionId });
-      return r.result?.value === true ? 'stale' : 'opened';
-    } finally {
-      ws.close();
-    }
-  }
-  fs.mkdirSync(profileDir, { recursive: true });
-  const child = spawn(executable, [`--user-data-dir=${profileDir}`, ...BASE_FLAGS, '--new-window', url], { detached: true, stdio: 'ignore' });
-  child.unref();
-  return 'started';
-}

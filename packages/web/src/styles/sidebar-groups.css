@@ -1,0 +1,299 @@
+/* ── choosing sessions and folding them into groups ─────────────────────────── */
+
+/* A sweep in progress: the pointer moves over the rows' words without selecting them as text. */
+.side-list.is-sweeping {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* While choosing in a folder, each of its rows has a small box in the gutter its sessions start after; a chosen row
+   is washed in the accent and its box filled. The box stands in the gutter, so nothing in the row moves. */
+.side-check {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  margin-top: -6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--sheet);
+  color: var(--accent-ink);
+  pointer-events: none;
+}
+
+.side-item.is-selected {
+  background: var(--accent-wash);
+}
+
+.side-item.is-selected .side-open {
+  color: var(--ink);
+}
+
+.side-item.is-selected .side-check {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.side-item.is-selecting:not(.is-selected):hover .side-check {
+  border-color: var(--ink-3);
+}
+
+/* A group of sessions: a row at the sessions' own indent, a caret and a stack before its name, its count after. It is
+   part of its folder's list, not a second folder: no heading weight, no box around what it holds. */
+.side-bundle {
+  margin: 1px 0;
+}
+
+.side-bundle-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-md);
+  transition: background var(--fast) var(--ease);
+}
+
+.side-bundle-head:hover,
+.side-bundle-head.is-menu {
+  background: var(--hover);
+}
+
+.side-bundle-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 22px;
+  border-radius: var(--r-md);
+  text-align: left;
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+}
+
+.side-bundle-head:hover .side-bundle-toggle {
+  color: var(--ink);
+}
+
+.side-bundle-caret {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform var(--fast) var(--ease);
+}
+
+.side-bundle:not(.is-folded) .side-bundle-caret {
+  transform: rotate(90deg);
+}
+
+.side-bundle-mark {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.side-bundle-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-bundle-count {
+  flex: none;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  background: var(--sheet-2);
+  color: var(--ink-3);
+  font: 400 10.5px / 16px var(--font-mono);
+  text-align: center;
+}
+
+/* The menu button takes the count's place on hover, as it takes a session's time. */
+.side-bundle-head:hover .side-more,
+.side-bundle-head.is-menu .side-more {
+  opacity: 1;
+}
+
+.side-bundle-head:hover .side-bundle-count,
+.side-bundle-head.is-menu .side-bundle-count,
+.side-bundle-head:has(.side-more:focus-visible) .side-bundle-count,
+.side-bundle-head:hover .side-live,
+.side-bundle-head.is-menu .side-live {
+  visibility: hidden;
+}
+
+/* Folded with the open session inside: the group is the open sheet, with a short accent mark at its left edge. */
+.side-bundle.is-folded.is-has-active .side-bundle-head {
+  background: var(--sheet);
+}
+
+.side-bundle.is-folded.is-has-active .side-bundle-head::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.side-bundle.is-folded.is-has-active .side-bundle-toggle {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.side-group.is-folder .side-bundle-head .side-rename {
+  height: 30px;
+  padding-left: 21px;
+}
+
+/* Opened, its sessions hang a step in, along one thin line from under the caret. */
+.side-bundle-body {
+  position: relative;
+}
+
+.side-bundle-body::before {
+  content: '';
+  position: absolute;
+  left: 27px;
+  top: 0;
+  bottom: 6px;
+  width: 1px;
+  background: var(--rule);
+  pointer-events: none;
+}
+
+.side-group.is-folder .side-bundle-body .side-open,
+.side-group.is-folder .side-bundle-body .side-rename,
+.side-group.is-folder .side-bundle-body .side-item.is-branch .side-open {
+  padding-left: 34px;
+}
+
+/* ── the choice's line over the sidebar's foot ─────────────────────────────── */
+
+.side-select {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 38px;
+  padding: 4px 6px 4px 8px;
+  overflow-x: hidden;
+  border-top: 1px solid var(--rule);
+  background: var(--sheet);
+}
+
+.side-select-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 2px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.side-select-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.side-select-btn:hover:not(:disabled),
+.side-select-btn[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.side-select-btn.is-icon {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  color: var(--ink-3);
+}
+
+.side-select-btn.is-all[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+.side-select-btn.is-delete:hover:not(:disabled) {
+  background: var(--fault-wash);
+  color: var(--fault-ink);
+}
+
+.side-select-btn:disabled {
+  color: var(--ink-3);
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Delete asks once, in the line itself: the question where the count stood, Cancel, and Delete in the fault's ink. */
+.side-select.is-asking .side-select-count {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.side-select-btn.is-danger {
+  margin-left: 2px;
+  padding: 0 10px;
+  background: var(--fault);
+  color: var(--sheet);
+  font-weight: 500;
+}
+
+.side-select-btn.is-danger:hover {
+  background: var(--fault-ink);
+  color: var(--sheet);
+}
+
+.side-select-btn.is-primary {
+  margin-left: 2px;
+  padding: 0 9px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-select-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--accent-ink);
+}
+
+.side-select-cancel {
+  flex: none;
+}
+
+/* A finger's buttons are 32 px each way; the line gives up its gaps and a step of type for them, in the same width. */
+@media (max-width: 720px) {
+  .side-select {
+    min-height: 44px;
+    gap: 0;
+    padding: 4px 4px 4px 8px;
+  }
+
+  .side-select-count {
+    font-size: var(--fs-xs);
+  }
+
+  .side-select-btn,
+  .side-select-cancel {
+    min-width: 32px;
+    min-height: 32px;
+    justify-content: center;
+  }
+}

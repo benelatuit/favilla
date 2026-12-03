@@ -36,7 +36,7 @@ interface Lock {
 export class SessionLocks {
   private held = new Set<string>();
 
-  constructor(private readonly root: string) {}
+  constructor(private readonly root: string, private readonly onRelease?: (id: string) => void) {}
 
   private file(id: string): string {
     return path.join(this.root, `${id}.lock`);
@@ -121,6 +121,7 @@ export class SessionLocks {
 
   release(id: string): void {
     if (!this.held.delete(id)) return;
+    this.onRelease?.(id);
     try {
       const lock = JSON.parse(fs.readFileSync(this.file(id), 'utf8')) as Lock;
       if (lock.pid === process.pid) fs.unlinkSync(this.file(id));

@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { handsOn, holdHands } from './hands';
 
 /** How close to the end still counts as being at it, in px. */
 const AT_END = 24;
@@ -109,6 +110,11 @@ function readOffsetDelta(refs: readonly TailRef[], contentEl: HTMLElement): numb
  * Keeps a scrolling view on its newest content while the reader is at the end, and lets go the instant they move
  * up: a wheel turn, a key, a finger or the scrollbar. Coming back to the end follows again.
  *
+ * A finger is the exception: while it is on the view, or what it threw still coasts, nothing here writes the view's
+ * position (lib/hands.ts). A position written then was drawn over the finger's, the view snapping back to the end
+ * under it on a phone, as text streamed in, the address bar came and went, or a drag passed near the end. Following
+ * takes up again only once the view rests on the end.
+ *
  * Height shrinkage from auto-folding steps or closing tails is absorbed by `--follow-runway` on `content` so
  * visible lines stay steady without bouncing or leaving blank voids.
  */
@@ -135,6 +141,9 @@ export function useFollow(
   spacerGetter.current = spacer;
   const anchor = useRef<{ el: Element; top: number; at: number; raf: number; pinned?: boolean } | null>(null);
   const glide = useRef<{ raf: number } | null>(null);
+  /** The view the effect was last set up for switched on, by its key. */
+  const viewKey = useRef<{ key: unknown } | null>(null);
+  const followNow = useRef<(instant?: boolean) => void>(() => {});
   const [shown, setShown] = useState({ following: true, away: false });
 
   const setRunway = useCallback((contentEl: HTMLElement | null | undefined, px: number) => {
@@ -159,7 +168,8 @@ export function useFollow(
 
   const syncOverflowAnchor = useCallback((el: HTMLElement | null | undefined) => {
     if (!el) return;
-    const want = following.current ? 'none' : '';
+    // Under a finger nothing pins the end, and the browser keeps what is read in place as entries above it are drawn.
+    const want = following.current && !handsOn(el) ? 'none' : '';
     if (el.style.overflowAnchor !== want) el.style.overflowAnchor = want;
   }, []);
 
@@ -179,7 +189,8 @@ export function useFollow(
   const settle = useCallback(() => {
     settleTimer.current = 0;
     const el = targetGetter.current();
-    if (!el?.isConnected || runway.current <= 0 || !following.current || anchor.current || glide.current) return;
+    // Under a finger it waits: the view's rest arms it again.
+    if (!el?.isConnected || runway.current <= 0 || !following.current || anchor.current || glide.current || handsOn(el)) return;
     const from = runway.current;
     const pin = () => {
       const top = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -200,7 +211,7 @@ export function useFollow(
     glide.current = state;
     const step = (now: number) => {
       if (glide.current !== state) return;
-      if (!following.current || !el.isConnected) {
+      if (!following.current || !el.isConnected || handsOn(el)) {
         glide.current = null;
         return;
       }
@@ -334,7 +345,8 @@ export function useFollow(
         return;
       }
       syncOverflowAnchor(el);
-      if (!following.current || glide.current) return;
+      // Under a finger, or while what it threw coasts, the view is the finger's: it comes down to the end at rest.
+      if (!following.current || glide.current || handsOn(el)) return;
       try {
         followBottom(el);
       } finally {
@@ -346,7 +358,13 @@ export function useFollow(
 
   useLayoutEffect(() => {
     const el = target();
-    following.current = true;
+    // A new view, the first or another session's, starts on its end. The same view switched off and on again (its
+    // drawn part taken away from the end, as the reader went up into what came before, and brought back) does not:
+    // it had been pinned to the end at once, past everything in between. It follows again as any view does, once the
+    // reader comes down to the end. A view is new until it has been set up switched on.
+    const fresh = viewKey.current === null || viewKey.current.key !== key;
+    if (enabled) viewKey.current = { key };
+    following.current = !!el && enabled && (fresh || following.current);
     lastUpAt.current = -1e9;
     syncedSize.current = { sh: -1, ch: -1 };
     widthChanged.current = false;
@@ -361,12 +379,36 @@ export function useFollow(
     }
     syncOverflowAnchor(el);
     // The layout effect on every commit pins the new view too. Start it without the old view's anchor.
-    last.current = 0;
+    last.current = fresh ? 0 : el.scrollTop;
 
     const gap = () => Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-    let touchY = 0;
-    let touchMovingUp = false;
+    // Not known until the finger moves: set up again under a finger (its end drawn again), the effect did not see where
+    // it came down, and a first move read against 0 let go as if the finger had gone down.
+    let touchY = Number.NaN;
     let scrollbarDragging = false;
+    /**
+     * Under a finger: whether the view last moved towards the end, and whether that move left it on the end, or within
+     * AT_END of it on the way there.
+     */
+    let towardEnd = false;
+    let endedOnEnd = false;
+
+    /** Following again: the cushion given back, and the end as it is taken as where the view was last kept. */
+    const engage = () => {
+      following.current = true;
+      if (runway.current > 0) setRunway(contentGetter.current?.(), 0);
+      syncOverflowAnchor(el);
+      syncedSize.current = { sh: el.scrollHeight, ch: el.clientHeight };
+      tailRefs.current = captureTailRefs(contentGetter.current?.());
+    };
+
+    /** Far enough up to be offered the way back, the cushion is given back: there is nothing under the reader to hold. */
+    const dropCushion = (g: number) => {
+      if (following.current || runway.current <= 0) return;
+      const cap = el.clientHeight > 0 ? Math.max(72, Math.round(el.clientHeight * 0.45)) : IDLE_AWAY_ENTER;
+      const enterAt = Math.min(liveRef.current ? LIVE_AWAY_ENTER : IDLE_AWAY_ENTER, cap);
+      if (g - runway.current > enterAt) setRunway(contentGetter.current?.(), 0);
+    };
 
     const stop = () => {
       lastUpAt.current = performance.now();
@@ -386,6 +428,21 @@ export function useFollow(
       if (glide.current) return;
       const top = el.scrollTop;
       const g = gap();
+      if (handsOn(el)) {
+        // The finger's own scroll: away from the end lets go at once, and towards it nothing follows until it rests.
+        // The rest goes by where the move left the view: on the end, or within AT_END of it after a move towards it,
+        // the reach from which the wheel takes up following at once. Text streaming in below after the move takes the
+        // end further on without the finger: measured at rest, a line in just before the last move and more while the
+        // finger was held read as the reader stopping short of an end the finger had reached.
+        const away = top < last.current - 0.5;
+        if (top > last.current + 0.5) towardEnd = true;
+        else if (away) towardEnd = false;
+        endedOnEnd = g <= 0.5 || (towardEnd && g <= AT_END);
+        last.current = top;
+        if (away) stop();
+        else show(g, el.clientHeight);
+        return;
+      }
       if (scrollbarDragging && top < last.current - 0.5) {
         last.current = top;
         stop();
@@ -393,17 +450,8 @@ export function useFollow(
       }
       const movedDown = top > last.current + 0.5;
       const settledAtExactEnd = g <= 0.5 && top >= last.current && performance.now() - lastUpAt.current > 120;
-      if (!following.current && !touchMovingUp && !scrollbarDragging && ((movedDown && g <= AT_END) || settledAtExactEnd)) {
-        following.current = true;
-        if (runway.current > 0) setRunway(contentGetter.current?.(), 0);
-        syncOverflowAnchor(el);
-        syncedSize.current = { sh: el.scrollHeight, ch: el.clientHeight };
-        tailRefs.current = captureTailRefs(contentGetter.current?.());
-      } else if (!following.current && runway.current > 0) {
-        const cap = el.clientHeight > 0 ? Math.max(72, Math.round(el.clientHeight * 0.45)) : IDLE_AWAY_ENTER;
-        const enterAt = Math.min(liveRef.current ? LIVE_AWAY_ENTER : IDLE_AWAY_ENTER, cap);
-        if (g - runway.current > enterAt) setRunway(contentGetter.current?.(), 0);
-      }
+      if (!following.current && !scrollbarDragging && ((movedDown && g <= AT_END) || settledAtExactEnd)) engage();
+      else dropCushion(g);
       last.current = el.scrollTop;
       show(gap(), el.clientHeight);
     };
@@ -414,11 +462,7 @@ export function useFollow(
       } else if (e.deltaY > 0 && !following.current && !nestedScrollConsumes(e.target, el, 1)) {
         const g = gap();
         if (g <= AT_END) {
-          following.current = true;
-          if (runway.current > 0) setRunway(contentGetter.current?.(), 0);
-          syncOverflowAnchor(el);
-          syncedSize.current = { sh: el.scrollHeight, ch: el.clientHeight };
-          tailRefs.current = captureTailRefs(contentGetter.current?.());
+          engage();
           show(g, el.clientHeight);
         }
       }
@@ -426,23 +470,42 @@ export function useFollow(
 
     const onTouchStart = (e: TouchEvent) => {
       touchY = e.touches[0]?.clientY ?? 0;
-      touchMovingUp = false;
+      towardEnd = false;
+      endedOnEnd = false;
+      // The finger has the view: a glide to the end stops where it is, a fold just toggled is no longer held in place,
+      // and the browser keeps what is read in place.
+      cancelAnchor();
+      cancelGlide();
+      if (el.style.overflowAnchor) el.style.overflowAnchor = '';
     };
     const onTouchMove = (e: TouchEvent) => {
       const now = e.touches[0]?.clientY ?? 0;
-      if (now > touchY + 2) {
-        if (!nestedScrollConsumes(e.target, el, -1)) {
-          touchMovingUp = true;
-          stop();
-        }
-      } else if (now < touchY - 2) {
-        touchMovingUp = false;
-      }
+      // A finger moving down takes the view back to what came before: following lets go before its scroll arrives.
+      if (now > touchY + 2 && !nestedScrollConsumes(e.target, el, -1)) stop();
       touchY = now;
     };
-    const onTouchEnd = () => {
-      touchMovingUp = false;
+    /**
+     * A finger lifted and what it threw has stopped. Left on the end, or just short of it after a move towards it, the
+     * view follows again; following all along, it comes down to what arrived meanwhile.
+     */
+    const onRest = () => {
+      if (!el.isConnected) return;
+      const g = gap();
+      last.current = el.scrollTop;
+      if (!following.current && (endedOnEnd || g <= 0.5 || (towardEnd && g <= AT_END))) engage();
+      towardEnd = false;
+      endedOnEnd = false;
+      syncOverflowAnchor(el);
+      if (!following.current) {
+        dropCushion(g);
+        show(g, el.clientHeight);
+        return;
+      }
+      if (g - runway.current > AT_END) followNow.current();
+      else syncBottom(el);
+      show(gap(), el.clientHeight);
     };
+    const releaseHands = holdHands(el, onRest);
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button === 1 && !nestedScrollConsumes(e.target, el, -1)) {
@@ -472,11 +535,7 @@ export function useFollow(
       if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey)) {
         stop();
       } else if (e.key === 'End' && !following.current) {
-        following.current = true;
-        if (runway.current > 0) setRunway(contentGetter.current?.(), 0);
-        syncOverflowAnchor(el);
-        syncedSize.current = { sh: el.scrollHeight, ch: el.clientHeight };
-        tailRefs.current = captureTailRefs(contentGetter.current?.());
+        engage();
         show(0, el.clientHeight);
       }
     };
@@ -534,25 +593,24 @@ export function useFollow(
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: true });
-    el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
     el.addEventListener('pointerdown', onPointerDown, { passive: true });
     el.addEventListener('click', onClickCapture, true);
     window.addEventListener('keydown', onKey);
+    // The same view brought back: offered the way to the end if it is far from it.
+    if (!fresh) show(gap(), el.clientHeight);
     return () => {
       cancelAnchor();
       cancelGlide();
       if (settleTimer.current) clearTimeout(settleTimer.current);
       settleTimer.current = 0;
       ro?.disconnect();
+      releaseHands();
       setRunway(contentGetter.current?.(), 0);
       el.style.overflowAnchor = '';
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchEnd);
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('click', onClickCapture, true);
       window.removeEventListener('keydown', onKey);
@@ -592,7 +650,7 @@ export function useFollow(
         if (!instant) return;
         let frames = 0;
         const pin = () => {
-          if (!following.current || !el.isConnected) return;
+          if (!following.current || !el.isConnected || handsOn(el)) return;
           el.scrollTop = el.scrollHeight;
           last.current = el.scrollTop;
           syncedSize.current = { sh: el.scrollHeight, ch: el.clientHeight };
@@ -607,7 +665,7 @@ export function useFollow(
       const state = { raf: 0 };
       glide.current = state;
       const step = (now: number) => {
-        if (glide.current !== state || !following.current || !el.isConnected) {
+        if (glide.current !== state || !following.current || !el.isConnected || handsOn(el)) {
           if (glide.current === state) glide.current = null;
           return;
         }
@@ -632,6 +690,7 @@ export function useFollow(
     // `target` reads refs when called.
     [cancelAnchor, cancelGlide, setRunway, show, syncOverflowAnchor],
   );
+  followNow.current = follow;
 
   return { ...shown, follow };
 }

@@ -1,6 +1,10 @@
 // 日本語, by the English text. Filled from the Chinese by scripts/translate-ui.mts, which keeps
 // what is here: a line corrected by hand stays.
 const words: Record<string, string> = {
+  "No such shell job in this session.": "このセッションに該当するシェルジョブがありません。",
+  "This shell job has already ended.": "このシェルジョブはすでに終了しています。",
+  "Use 1 to 200 lines and 1 to 65536 bytes.": "行数は1から200、バイト数は1から65536の範囲で指定してください。",
+  "This request method is not supported for this shell job action.": "このシェルジョブの操作では、このリクエストメソッドを使えません。",
   "Binary file: {before} → {after} bytes": "バイナリファイル：{before} → {after} バイト",
   "This would erase the folder {target}.": "フォルダー {target} が消去されます。",
   "This would destroy repository history at {target}.": "{target} のリポジトリ履歴が破壊されます。",

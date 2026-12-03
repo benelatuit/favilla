@@ -1,8 +1,9 @@
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { listenForBrowser } from '../src/net/browser-port';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { bestPassages, splitPassages, terms } from '../src/tools/passages';
+import { bestPassages, definitionAt, splitPassages, terms } from '../src/tools/passages';
 import { decodeText, forgetPages, fromHtml, linksIn, PageError, pageText, readPage } from '../src/tools/webpage';
+import { forgetFetchRefusals, webFetchTool } from '../src/tools/web';
 import { canonicalUrl, parseBing, parseDuckDuckGo, parseDuckDuckGoLite, queryLang, rankResults } from '../src/tools/websearch';
 
 const filler = (topic: string, n: number) =>
@@ -71,6 +72,18 @@ beforeAll(async () => {
       }
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end('answered the second time');
+    } else if (path.startsWith('/limited')) {
+      res.writeHead(429, { 'content-type': 'text/plain', ...(path.endsWith('/long') ? { 'retry-after': '180' } : {}) });
+      res.end('slow down');
+    } else if (path === '/precondition') {
+      res.writeHead(412, { 'content-type': 'text/plain' });
+      res.end('refused');
+    } else if (path === '/short3k') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('short-page-detail '.repeat(180));
+    } else if (path === '/long7k') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('long-page-detail '.repeat(420));
     } else if (path === '/missing') {
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('no such page');
@@ -79,8 +92,7 @@ beforeAll(async () => {
       res.end('{"a":1,"b":[1,2]}');
     }
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  base = `http://127.0.0.1:${await listenForBrowser(server)}`;
 });
 
 afterAll(() => {
@@ -89,12 +101,21 @@ afterAll(() => {
 
 beforeEach(() => {
   forgetPages();
+  forgetFetchRefusals();
   hits.clear();
 });
 
 const o = () => ({ signal: new AbortController().signal, proxy: false as const });
 
 describe('passages', () => {
+  it('reads a unique symbol and its fenced example up to the next definition', () => {
+    const text = 'class river.Stream\n\nOpens a river.\n\n```python\nclass river.Stream\n```\n\n## More\n\nOther text';
+    const url = 'https://docs.example/river#river.Stream';
+    expect(definitionAt(text, url, 100)?.text).toBe(text.split('\n\n##')[0]);
+    expect(definitionAt(text, url, 20)).toBeUndefined();
+    expect(definitionAt(text + '\nclass river.Stream', url, 100)).toBeUndefined();
+    expect(definitionAt(text, url.replace('Stream', 'Reader'), 100)).toBeUndefined();
+  });
   it('turns text into search terms: stems, stop words, Chinese character pairs', () => {
     expect(terms('Running the tests')).toEqual(['run', 'test']);
     expect(terms('parse parsed parsing')).toEqual(['pars', 'pars', 'pars']);
@@ -217,6 +238,13 @@ describe('reading pages', () => {
     expect(md).toContain('| limit-321 | 3210 |');
   });
 
+  it('keeps small headerless tables of labelled values and their links inside the article', () => {
+    const table = '<table><tr><td>Band:</td><td>UHF</td></tr><tr><td>Sector：</td><td>AE3</td></tr><tr><td>Charts:</td><td><a href="/maps">Station observation maps and seasonal indicators</a></td></tr></table>';
+    const page = fromHtml(`<html><body><div>${filler('field observations', 4)}<h2>Station details</h2>${table}${filler('the observers', 4)}</div></body></html>`, 'https://station.example/guide');
+    expect(page.markdown).toContain('| Sector： | AE3 |');
+    expect(page.links?.some(l => l.href === 'https://station.example/maps')).toBe(true);
+  });
+
   it('reads a GBK page in its own charset', async () => {
     const page = await readPage(`${base}/gbk`, o());
     expect(page.title).toBe('中文页面');
@@ -235,7 +263,15 @@ describe('reading pages', () => {
     expect(guarded.note).toMatch(/bot check/);
     expect(asked).toEqual([`${base}/app`, `${base}/guarded`]);
     forgetPages();
-    await expect(readPage(`${base}/guarded`, o())).rejects.toThrow(/bot check/);
+    await expect(readPage(`${base}/guarded`, o())).rejects.toThrow(`Request to this URL (${base}/guarded) was refused (HTTP 403); do not retry this exact URL. Other pages on 127.0.0.1 or public catalogs may still be readable.`);
+  });
+
+  it('distinguishes refusal of one URL from rate limiting with a suggested retry time', async () => {
+    const refusal = `${base}/precondition`;
+    await expect(readPage(refusal, o())).rejects.toThrow(`Request to this URL (${refusal}) was refused (HTTP 412); do not retry this exact URL. Other pages on 127.0.0.1 or public catalogs may still be readable.`);
+    for (const [suffix, sec] of [['/long', 180], ['', 60]]) {
+      await expect(readPage(`${base}/limited${suffix}`, o())).rejects.toThrow(`Host 127.0.0.1 is temporarily rate-limited (HTTP 429); wait ~${sec}s before retrying this host, or read from another source meanwhile.`);
+    }
   });
 
   it('reads a PDF as text and pretty-prints JSON', async () => {
@@ -253,6 +289,51 @@ describe('reading pages', () => {
     expect(err).toBeInstanceOf(PageError);
     expect(err.status).toBe(404);
     expect(err.message).toContain('no such page');
+  });
+
+  it('returns pages up to 5500 chars verbatim without calling extract, and short-circuits repeated session refusals', async () => {
+    let extractCalls = 0;
+    const ctx = (sessionId: string) => ({
+      sessionId,
+      signal: new AbortController().signal,
+      proxy: false as const,
+      cwd: process.cwd(),
+      outputChars: 24_000,
+      config: {},
+      extract: async (_q: string, text: string) => {
+        extractCalls++;
+        return `summary:${text.slice(0, 30)}`;
+      },
+    }) as never;
+
+    const shortRes = await webFetchTool.execute({ url: `${base}/short3k`, prompt: 'detail' }, ctx('s1'));
+    expect(shortRes.isError).toBeUndefined();
+    expect(shortRes.content).toContain('short-page-detail');
+    expect(shortRes.content).not.toContain('(summarized)');
+    expect(extractCalls).toBe(0);
+
+    const longRes = await webFetchTool.execute({ url: `${base}/long7k`, prompt: 'detail' }, ctx('s1'));
+    expect(longRes.content).toContain('(summarized)');
+    expect(extractCalls).toBe(1);
+
+    // Exact URL 412 refusal caches only that URL for the session, not other URLs on the host.
+    const r1 = await webFetchTool.execute({ url: `${base}/precondition` }, ctx('s2'));
+    expect(r1.isError).toBe(true);
+    expect(hits.get('/precondition')).toBe(1);
+    const r2 = await webFetchTool.execute({ url: `${base}/precondition#frag` }, ctx('s2'));
+    expect(r2.isError).toBe(true);
+    expect(hits.get('/precondition')).toBe(1);
+    const okOther = await webFetchTool.execute({ url: `${base}/article` }, ctx('s2'));
+    expect(okOther.isError).toBeUndefined();
+
+    // Host 429 cooldown short-circuits subsequent fetches to the same host in that session.
+    const l1 = await webFetchTool.execute({ url: `${base}/limited` }, ctx('s2'));
+    expect(l1.isError).toBe(true);
+    expect(hits.get('/limited')).toBe(1);
+    const l2 = await webFetchTool.execute({ url: `${base}/limited/long` }, ctx('s2'));
+    expect(l2.isError).toBe(true);
+    expect(l2.content).toContain('HTTP 429');
+    expect(hits.get('/limited/long')).toBeUndefined();
   });
 
   it('gives a long page in parts, with where to read on and the sections further down', () => {
@@ -320,6 +401,27 @@ describe('search results', () => {
     expect(queryLang('rust ownership')).toBeUndefined();
   });
 
+  it('ranks the subject above a bare year without losing an original in another language', () => {
+    const r = (host: string, title: string, snippet = '') => ({ url: `https://${host}.example/article`, title, snippet });
+    const calendar = r('calendar', '2030 年日历');
+    const list = [
+      { engine: 'A', results: [calendar, r('dates', '2030 年假期')] },
+      { engine: 'B', results: [r('press', '2030 春季候鸟普查', '候鸟数量和栖息地'), r('birds', 'Spring migration census 2030', 'The original count and survey methods.')] },
+    ];
+    expect(rankResults(list, '2030 春季候鸟普查 数量').results.map(r => r.url).slice(0, 2)).toEqual(list[1].results.map(r => r.url));
+    expect(rankResults(list, '2030', { allowed: ['calendar.example'] }).results.map(r => r.url)).toEqual([calendar.url]);
+    expect(rankResults(list, '2030 春季候鸟普查', { blocked: ['birds.example'] }).results.some(r => r.url.includes('birds'))).toBe(false);
+  });
+
+  it('rewards the complete symbol over unrelated pages about its project', () => {
+    const results = ['River download', 'River tutorial', 'Closing and reopening a stream'].map((title, i) =>
+      ({ title, snippet: i === 2 ? 'River stream.reopen restores pending writes.' : '', url: `https://river.example/${i}` }));
+    const rank = (q: string) => rankResults([{ engine: 'one', results }], q).results.map(r => r.title);
+    expect(rank('River stream.reopen pending writes')[0]).toBe(results[2].title);
+    expect(rank('River')).toEqual(results.map(r => r.title));
+    expect(rank('')).toEqual(results.map(r => r.title));
+  });
+
   // The junk of the 2026-11-02 sample: an old version's docs ranked second and quoted, off-topic pages ranked high.
   it("lowers an old version's docs beside the current ones, and results that hold little of the query", () => {
     const r = (url: string, title: string, snippet = '') => ({ title, url, snippet });
@@ -343,7 +445,7 @@ describe('search results', () => {
     expect(urls.at(-1)).toBe('https://example-recipes.com/best-pasta');
   });
 
-  // 2026-11-02: searches kept finding what was current half a year or a year before.
+  // Searches kept finding what was current half a year or a year before.
   it('puts this half-year first for a query that asks for the latest', () => {
     const day = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
     const r = (url: string, date: string) => ({ title: 'Vite release notes', url, snippet: 'vite latest release version notes', date });

@@ -293,10 +293,10 @@ const PLACE_SCRIPT = `(() => {
  * checker runs: in its own tests (2026-10) blind judges scored its pages about as high as pages made without it,
  * while its checker found 0 failures on them against 8 to 13 on the others.
  */
-const FINISH_SCRIPT = `(async () => {
+export const FINISH_SCRIPT = `(async () => {
   // Fonts still on their way are waited for, a little: a request that hangs must not hold up every browser call.
   await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
-  const hidden = [], fallback = [], placeholder = [], anchors = [], blurry = [], unfilled = [];
+  const hidden = [], fallback = [], placeholder = [], anchors = [], blurry = [], unfilled = [], seams = [], occluded = [], colliding = [], emptyBoxes = [], typeClash = [];
   const words = (s) => s.replace(/\\s+/g, ' ').trim();
   // A box's text as read, a space between its blocks (textContent runs a heading into the next paragraph).
   const textOf = (e) => { const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); const parts = []; while (w.nextNode() && parts.length < 40) parts.push(w.currentNode.textContent); return words(parts.join(' ')); };
@@ -320,16 +320,22 @@ const FINISH_SCRIPT = `(async () => {
   const cx = document.createElement('canvas').getContext('2d');
   const width = (f) => { cx.font = '72px ' + f; return cx.measureText('mmmmmmmmmmlli1WQ@#').width; };
   const generic = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-]+|emoji|math|fangsong|-apple-system|blinkmacsystemfont)$/i;
+  const faceCache = new Map();
+  const hasFace = (fam) => {
+    if (faceCache.has(fam)) return faceCache.get(fam);
+    const ok =
+      [...document.fonts].some((f) => f.family.replace(/^["']|["']$/g, '') === fam && f.status === 'loaded') ||
+      width('"' + fam + '", monospace') !== width('monospace') ||
+      width('"' + fam + '", serif') !== width('serif');
+    faceCache.set(fam, ok);
+    return ok;
+  };
   const asked = new Map();
   for (const tag of ['h1', 'h2', 'h3', 'p', 'li', 'button', 'a']) for (const e of [...document.getElementsByTagName(tag)].slice(0, 30)) {
     const r = e.getBoundingClientRect();
     if (r.width < 1 || r.height < 1 || !words(e.textContent || '')) continue;
-    const fam = getComputedStyle(e).fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '');
-    if (fam && !generic.test(fam) && !asked.has(fam)) asked.set(fam, tag);
-  }
-  for (const [fam, tag] of asked) {
-    if ([...document.fonts].some((f) => f.family.replace(/^["']|["']$/g, '') === fam && f.status === 'loaded')) continue;
-    if (width('"' + fam + '", monospace') === width('monospace') && width('"' + fam + '", serif') === width('serif')) fallback.push(tag + ' "' + fam + '"');
+    const fams = getComputedStyle(e).fontFamily.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter((f) => f && !generic.test(f));
+    if (fams.length && !fams.some(hasFace) && !asked.has(fams[0])) fallback.push(tag + ' "' + fams[0] + '"'), asked.set(fams[0], tag);
   }
   const text = document.body ? document.body.innerText : '';
   const PLACEHOLDER = /lorem ipsum[^.\\n]{0,30}|dolor sit amet|\\b(?:TODO|TBD|FIXME)\\b[^.\\n]{0,30}|your (?:company|brand|logo|name|text) here|\\[(?:insert|add|your|placeholder)[^\\]\\n]{0,30}\\]/gi;
@@ -360,7 +366,207 @@ const FINISH_SCRIPT = `(async () => {
     const name = /^data:/.test(src) ? 'an inline picture' : decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() || '').slice(0, 40);
     if (k > 1.25 && blurry.length < 3) blurry.push(name + ' ' + img.naturalWidth + '×' + img.naturalHeight + ' shown at ' + Math.round(r.width) + '×' + Math.round(r.height));
   }
-  return { hidden, fallback, placeholder, anchors, blurry, unfilled };
+  const parseBg = (s) => {
+    const m = /rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,/\\s]+([\\d.]+))?/.exec(s || '');
+    if (!m) return null;
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    return a >= 0.88 ? [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])] : null;
+  };
+  const hexOf = (r, g, b) => '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+  const ancestorBg = (el) => {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const c = parseBg(getComputedStyle(p).backgroundColor);
+      if (c) return c;
+    }
+    return parseBg(getComputedStyle(document.documentElement).backgroundColor) || [255, 255, 255];
+  };
+  const probeCv = document.createElement('canvas');
+  probeCv.width = 48; probeCv.height = 48;
+  const probeCx = probeCv.getContext('2d', { willReadFrequently: true });
+  if (probeCx) {
+    for (const el of document.querySelectorAll('img, canvas')) {
+      if (seams.length >= 3) break;
+      const r = el.getBoundingClientRect();
+      if (r.width < 120 || r.height < 80 || r.width >= innerWidth - 16 || r.bottom <= 0 || r.right <= 0) continue;
+      if (el.tagName === 'IMG' && (!el.naturalWidth || /\\.svg(\\?|#|$)|^data:image\\/svg/i.test(el.currentSrc || el.src || ''))) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.5 || cs.mixBlendMode !== 'normal' || cs.boxShadow !== 'none') continue;
+      if ((parseFloat(cs.borderTopWidth) || 0) >= 1 || (parseFloat(cs.borderLeftWidth) || 0) >= 1 || (parseFloat(cs.borderTopLeftRadius) || 0) >= 6) continue;
+      try {
+        probeCx.clearRect(0, 0, 48, 48);
+        probeCx.drawImage(el, 0, 0, 48, 48);
+        const px = probeCx.getImageData(0, 0, 48, 48).data;
+        const pts = [];
+        let trans = 0, total = 0;
+        const pushPt = (x, y) => {
+          const i = (y * 48 + x) * 4;
+          total++;
+          if (px[i + 3] < 242) trans++;
+          else pts.push([px[i], px[i + 1], px[i + 2]]);
+        };
+        for (let i = 0; i < 48; i++) { pushPt(i, 0); pushPt(i, 47); }
+        for (let i = 1; i < 47; i++) { pushPt(0, i); pushPt(47, i); }
+        if (trans > total * 0.12 || pts.length < 60) continue;
+        let mr = 0, mg = 0, mb = 0;
+        for (const p of pts) { mr += p[0]; mg += p[1]; mb += p[2]; }
+        mr /= pts.length; mg /= pts.length; mb /= pts.length;
+        let dev = 0;
+        for (const p of pts) dev += (Math.abs(p[0] - mr) + Math.abs(p[1] - mg) + Math.abs(p[2] - mb)) / 3;
+        dev /= pts.length;
+        const bg = ancestorBg(el);
+        const jump = Math.max(Math.abs(mr - bg[0]), Math.abs(mg - bg[1]), Math.abs(mb - bg[2]));
+        if (dev < 13.5 && jump >= 16 && jump <= 92) {
+          const rawSrc = el.tagName === 'IMG' ? (el.currentSrc || el.src || '') : '';
+          const label = el.tagName === 'CANVAS' ? 'canvas' : /^data:/.test(rawSrc) ? 'inline img' : decodeURIComponent(rawSrc.split(/[?#]/)[0].split('/').pop() || 'img').slice(0, 36);
+          seams.push(label + ' border ' + hexOf(mr, mg, mb) + ' vs ' + hexOf(bg[0], bg[1], bg[2]) + ' ground (Δ' + Math.round(jump) + ')');
+        }
+      } catch {}
+    }
+  }
+  // 1. Fixed bottom bar permanently occluding bottom-of-page flow content (missing body/main padding-bottom).
+  const pageH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+  const isPinned = (e) => { for (let a = e; a && a !== document.body; a = a.parentElement) if (/fixed|sticky/.test(getComputedStyle(a).position)) return true; return false; };
+  let bottomBarH = 0;
+  for (const e of all) {
+    const cs = getComputedStyle(e);
+    if (cs.position !== 'fixed' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width >= innerWidth * 0.45 && r.height >= 28 && r.height <= innerHeight * 0.45 && r.bottom >= innerHeight - 8 && r.top >= innerHeight * 0.55) {
+      bottomBarH = Math.max(bottomBarH, Math.round(innerHeight - r.top));
+    }
+  }
+  if (bottomBarH >= 28) {
+    const safeBottom = pageH - bottomBarH + 8;
+    for (const e of document.querySelectorAll('p, li, h2, h3, h4, td, label, button, a[href], input')) {
+      if (occluded.length >= 3) break;
+      if (isPinned(e) || (e.checkVisibility && !e.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width < 12 || r.height < 10) continue;
+      const docBottom = r.bottom + scrollY;
+      if (docBottom > safeBottom && r.top + scrollY < pageH + 4) {
+        const txt = textOf(e).slice(0, 32) || e.tagName.toLowerCase();
+        if (!occluded.some((s) => s.includes(txt))) occluded.push('"' + txt + '" covered by ' + bottomBarH + 'px fixed bottom bar');
+      }
+    }
+  }
+  // 2. Sibling/adjacent interactive controls overlapping each other's bounding boxes (e.g. cramped mobile pill rows).
+  const ctrls = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="tab"]')].filter((e) => {
+    if (e.checkVisibility && !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const r = e.getBoundingClientRect();
+    return r.width >= 16 && r.height >= 16 && r.bottom > 0 && r.right > 0 && r.left < innerWidth;
+  });
+  for (let i = 0; i < ctrls.length && colliding.length < 3; i++) {
+    const a = ctrls[i], ra = a.getBoundingClientRect(), pa = isPinned(a);
+    for (let j = i + 1; j < ctrls.length && colliding.length < 3; j++) {
+      const b = ctrls[j];
+      if (a.contains(b) || b.contains(a) || pa !== isPinned(b)) continue;
+      const rb = b.getBoundingClientRect();
+      const ow = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+      const oh = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+      if (ow >= 2 && oh >= 4) {
+        const ta = (textOf(a) || a.getAttribute('aria-label') || a.tagName.toLowerCase()).slice(0, 20);
+        const tb = (textOf(b) || b.getAttribute('aria-label') || b.tagName.toLowerCase()).slice(0, 20);
+        colliding.push('"' + ta + '" overlaps "' + tb + '" (' + Math.round(ow) + '×' + Math.round(oh) + 'px)');
+      }
+    }
+  }
+  // 3. Large bordered/filled mount containers left completely empty (unmounted JS / broken data render).
+  for (const e of document.querySelectorAll('main, section, [id], [data-panel], [data-view]')) {
+    if (emptyBoxes.length >= 3) break;
+    if (/^(canvas|img|svg|video|iframe|input|textarea|hr|br|table|thead|tbody|tr|td|th)$/i.test(e.tagName)) continue;
+    if (e.closest('[hidden], dialog:not([open]), details:not([open]), [aria-hidden="true"]')) continue;
+    if (e.checkVisibility && !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width < 180 || r.height < 140) continue;
+    const cs = getComputedStyle(e);
+    const hasBox = (parseFloat(cs.borderTopWidth) || 0) >= 0.8 || !!parseBg(cs.backgroundColor);
+    if (!hasBox || textOf(e).length > 0) continue;
+    const hasVisualChild = [...e.querySelectorAll('canvas, img, svg, video, input, button, iframe')].some((c) => {
+      const cr = c.getBoundingClientRect();
+      return cr.width > 8 && cr.height > 8;
+    });
+    if (!hasVisualChild) {
+      const name = e.id ? '#' + e.id : (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\\s+/)[0] : e.tagName.toLowerCase());
+      emptyBoxes.push(name + ' (' + Math.round(r.width) + '×' + Math.round(r.height) + 'px empty)');
+    }
+  }
+  // 4. Medium clash: smooth anti-aliased vector DOM text floating raw over upscaled pixel-art canvas/img.
+  const shownUi = (el) => {
+    if (!el || el.closest('dialog,[role=dialog],[role=menu],[role=tooltip],[aria-hidden=true],details:not([open]),[hidden]')) return false;
+    for (let a = el; a && a !== document.documentElement; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) < 0.05) return false;
+    }
+    return true;
+  };
+  const pixSurfaces = [...document.querySelectorAll('canvas, img')].filter((m) => {
+    if (!shownUi(m)) return false;
+    const r = m.getBoundingClientRect();
+    if (r.width < 160 || r.height < 120) return false;
+    const ir = getComputedStyle(m).imageRendering || '';
+    if (/pixelated|crisp-edges/i.test(ir)) return true;
+    if (m.tagName === 'CANVAS' && m.width > 0 && r.width >= m.width * 1.9) return true;
+    if (m.tagName === 'IMG' && m.naturalWidth > 0 && r.width >= m.naturalWidth * 1.9) return true;
+    return false;
+  });
+  if (pixSurfaces.length) {
+    for (const e of document.querySelectorAll('h1, h2, h3, p, blockquote, span, div')) {
+      if (typeClash.length >= 3) break;
+      if (e.children.length > 2 || !shownUi(e)) continue;
+      const t = textOf(e);
+      if (!t || t.length > 80) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width < 12 || r.height < 10) continue;
+      const overPix = pixSurfaces.some((m) => {
+        const mr = m.getBoundingClientRect();
+        const ox = Math.max(0, Math.min(r.right, mr.right) - Math.max(r.left, mr.left));
+        const oy = Math.max(0, Math.min(r.bottom, mr.bottom) - Math.max(r.top, mr.top));
+        return ox * oy >= r.width * r.height * 0.6;
+      });
+      if (!overPix) continue;
+      let backed = false;
+      for (let a = e; a && a !== document.body; a = a.parentElement) {
+        const bg = parseBg(getComputedStyle(a).backgroundColor);
+        if (bg) { backed = true; break; }
+      }
+      if (backed) continue;
+      const cs = getComputedStyle(e);
+      const fam = cs.fontFamily || '';
+      if (parseFloat(cs.fontSize) >= 14 && !/pixel|press start|silkscreen|dotgothic|vt323|ark|zpix|fusion|unifont|monospace/i.test(fam)) {
+        typeClash.push('"' + t.slice(0, 22) + '" (' + Math.round(parseFloat(cs.fontSize)) + 'px vector font over pixel art)');
+      }
+    }
+  }
+  // 5. README / how-to instructional hints or cliché left-pinned title+subtitle poster stamp over artwork.
+  const readmeCopy = [], leftArtStamp = [];
+  const readmeRe = /(?:点击(?:任意|上方|下方|左侧|右侧|此|行|卡片|节点|步骤|事件)[^。！？\\n]{1,18}(?:查看|切换|关联|展开|筛选|预览)|支持(?:键盘快捷键|触摸点击|响应式适配)|click (?:any|a) (?:row|card|item|node|step|event) to (?:inspect|view|filter|toggle))/i;
+  for (const p of document.querySelectorAll('p, small, span, div')) {
+    if (readmeCopy.length >= 2) break;
+    if (p.children.length > 1 || p.closest('button,a,label,pre,code') || !shownUi(p)) continue;
+    const t = textOf(p);
+    if (t && t.length <= 90 && readmeRe.test(t)) readmeCopy.push('"' + t.slice(0, 36) + '"');
+  }
+  const artPlates = [...document.querySelectorAll('canvas, img, video')].filter((m) => {
+    if (!shownUi(m)) return false;
+    const r = m.getBoundingClientRect();
+    return r.width >= (window.innerWidth || 1280) * 0.65 && r.height >= 260;
+  });
+  for (const m of artPlates) {
+    if (leftArtStamp.length >= 1) break;
+    const mr = m.getBoundingClientRect();
+    for (const hd of document.querySelectorAll('h1, h2')) {
+      if (!shownUi(hd)) continue;
+      const hr = hd.getBoundingClientRect(), sib = hd.nextElementSibling;
+      if (!sib || hr.width < 40 || hr.left < mr.left || hr.left > mr.left + mr.width * 0.32 || hr.right > mr.left + mr.width * 0.62) continue;
+      if (hr.top < mr.top || hr.bottom > mr.bottom) continue;
+      const sr = sib.getBoundingClientRect(), st = textOf(sib);
+      if (st && st.length <= 90 && sr.top >= hr.bottom - 4 && sr.top <= hr.bottom + 24 && parseFloat(getComputedStyle(sib).fontSize) <= parseFloat(getComputedStyle(hd).fontSize) * 0.72) {
+        leftArtStamp.push('"' + textOf(hd).slice(0, 18) + ' / ' + st.slice(0, 22) + '"');
+        break;
+      }
+    }
+  }
+  return { hidden, fallback, placeholder, anchors, blurry, unfilled, seams, occluded, colliding, emptyBoxes, typeClash, readmeCopy, leftArtStamp };
 })()`;
 
 interface PageView {
@@ -389,7 +595,7 @@ export async function pageFacts(b: BrowserSession, phone: boolean, opts?: PageFa
     v: PageView; wide: { sw: number; w: number }; below: string[];
     place: { edge: string[]; cut: string[]; onText: string[]; covered: string[] };
     low: string[]; small: string[]; broken: string[];
-    unfinished: { hidden: string[]; fallback: string[]; placeholder: string[]; anchors: string[]; blurry: string[]; unfilled: string[] } | null;
+    unfinished: { hidden: string[]; fallback: string[]; placeholder: string[]; anchors: string[]; blurry: string[]; unfilled: string[]; seams?: string[]; occluded?: string[]; colliding?: string[]; emptyBoxes?: string[]; typeClash?: string[]; readmeCopy?: string[]; leftArtStamp?: string[] } | null;
   }>(`(async () => {
     const v = ${VIEW_SCRIPT};
     const wide = ${OVERFLOW_SCRIPT};
@@ -443,6 +649,13 @@ export async function pageFacts(b: BrowserSession, phone: boolean, opts?: PageFa
   if (unfinished?.unfilled?.length) problems.push(`values a script did not fill in, shown as they came out: ${unfinished.unfilled.join(', ')}`);
   if (unfinished?.anchors.length) problems.push(`links to anchors the page does not have: ${unfinished.anchors.join(', ')}`);
   if (unfinished?.blurry.length) problems.push(`pictures blown up past their own size (blurry): ${unfinished.blurry.join(', ')}`);
+  if (unfinished?.seams?.length) problems.push(`picture box seam clashing with page ground (harmonize with paint s.gradeForUi or edgeFade): ${unfinished.seams.join(', ')}`);
+  if (unfinished?.occluded?.length) problems.push(`bottom content permanently occluded by fixed bar (add padding-bottom >= bar height): ${unfinished.occluded.join(', ')}`);
+  if (unfinished?.colliding?.length) problems.push(`interactive controls overlapping each other: ${unfinished.colliding.join(', ')}`);
+  if (unfinished?.emptyBoxes?.length) problems.push(`unpopulated empty stage/panel container (check script mount/data): ${unfinished.emptyBoxes.join(', ')}`);
+  if (unfinished?.typeClash?.length) problems.push(`smooth vector text floating raw over pixel art (use s.px.text on pixel grid, a bitmap/pixel font, or a framed UI box outside the pixel canvas): ${unfinished.typeClash.join(', ')}`);
+  if (unfinished?.readmeCopy?.length) problems.push(`README-style tutorial/spec copy printed in UI (convey affordance visually instead of prose instructions): ${unfinished.readmeCopy.join(', ')}`);
+  if (unfinished?.leftArtStamp?.length) problems.push(`cliché left-pinned heading+subtitle block stamped over artwork (omit unrequested poster text, or place outside the plate / vary anchor): ${unfinished.leftArtStamp.join(', ')}`);
   if (problems.length) out.push(`Measured: ${problems.join('; ')}.`);
   return out.join('\n');
 }

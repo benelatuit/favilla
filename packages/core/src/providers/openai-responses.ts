@@ -1,10 +1,10 @@
 import { debug } from '../util/log';
 import type { Message, Part, ReasoningPart, ToolCallPart, Usage } from '../types';
 import { emptyUsage } from '../types';
-import { http, readSse, errorFromResponse, errorFromStatus, isContextOverflow } from '../net/http';
+import { http, readSse, errorFromResponse, isContextOverflow } from '../net/http';
 import { parseToolArgs } from '../util/json';
 import { ProviderError, networkError } from './errors';
-import { dataUrl, imageDetail, USER_AGENT } from './shared';
+import { dataUrl, imageDetail, USER_AGENT, wireToolArguments } from './shared';
 import type { ProviderAdapter, ProviderCall, ProviderResult, StreamEvent, ToolSpec } from './types';
 
 /**
@@ -25,7 +25,14 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     };
     let res: Response;
     try {
-      res = await http(`${call.provider.baseUrl}/responses`, { method: 'POST', headers, body: JSON.stringify(buildBody(call)), signal: call.signal, proxy: call.provider.proxy });
+      res = await http(`${call.provider.baseUrl}/responses`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildBody(call)),
+        signal: call.signal,
+        proxy: call.provider.proxy,
+        onRequestSent: call.onRequestSent,
+      });
     } catch (e) {
       throw networkError(e, call.provider.name);
     }
@@ -193,8 +200,8 @@ function finishItem(part: Part, item: any, call: ProviderCall): Part {
 }
 
 /**
- * OpenAI hosted search can leave its marks in the answer text: "citeturn0search0" for a
- * citation, and entity, navlist, image_group and others, which only OpenAI's own pages turn into chips. Shown as they
+ * The ChatGPT backend's hosted search leaves its marks in the answer text: "citeturn0search0" for a
+ * citation, and entity, navlist, image_group and others, which only ChatGPT's own page turns into chips. Shown as they
  * are they read "citeturn576729search0turn272430search0" (2026-11-03). An entity mark keeps its name; the others go,
  * with the space before them unless the text has already been shown with it.
  */
@@ -276,7 +283,7 @@ export function buildBody(call: ProviderCall): Record<string, unknown> {
   if (effort && call.model.efforts.length) body.reasoning = { effort, summary: 'auto' };
   const verbosity = call.options?.verbosity;
   if (verbosity) body.text = { verbosity };
-  body.max_output_tokens = call.maxOutputTokens;
+  if (call.maxOutputTokens !== undefined) body.max_output_tokens = call.maxOutputTokens;
   return body;
 }
 
@@ -334,7 +341,7 @@ export function toResponsesInput(messages: Message[], providerId: string, vision
       } else if (p.type === 'tool_call') {
         const itemId = typeof p.meta?.itemId === 'string' ? p.meta.itemId : undefined;
         if (p.custom) items.push({ type: 'custom_tool_call', call_id: p.id, name: p.name, input: p.raw ?? String(p.input.input ?? ''), ...(itemId ? { id: itemId } : {}) });
-        else items.push({ type: 'function_call', call_id: p.id, name: p.name, arguments: p.raw || JSON.stringify(p.input ?? {}), ...(itemId ? { id: itemId } : {}) });
+        else items.push({ type: 'function_call', call_id: p.id, name: p.name, arguments: wireToolArguments(p), ...(itemId ? { id: itemId } : {}) });
       } else if (p.type === 'opaque' && p.provider === providerId) {
         items.push(p.data);
       }

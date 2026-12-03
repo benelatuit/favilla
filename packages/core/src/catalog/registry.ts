@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Effort } from '../types';
 import { EFFORT_ORDER } from '../types';
+import type { Pricing } from '../config/config';
 import { isObject } from '../config/schema';
 import { http } from '../net/http';
 import { writeFileAtomic } from '../auth/store';
@@ -33,10 +34,12 @@ export interface SlimModel {
   k?: string;
   /** It reads pictures (models.dev lists image among its inputs). */
   i?: true;
+  /** Per-million USD pricing: [input, output, cacheRead?, cacheWrite?] (negative slot means omitted). */
+  p?: number[];
 }
 
-/** The slim copy's format: a copy in an older one is fetched again (version 2 keeps which models read pictures). */
-export const SLIM_VERSION = 2;
+/** The slim copy's format: a copy in an older one is fetched again (version 3 keeps per-million pricing). */
+export const SLIM_VERSION = 3;
 
 export interface SlimRegistry {
   v?: number;
@@ -52,6 +55,8 @@ export interface RegistryHit {
   context?: number;
   /** It reads pictures; absent when the catalogue does not say. */
   vision?: boolean;
+  /** Per-million USD pricing from the catalogue; absent when unlisted. */
+  pricing?: Pricing;
 }
 
 const LEVELS = new Set<string>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -76,7 +81,14 @@ export function slimRegistry(raw: unknown, now = Date.now()): SlimRegistry {
     if (!prov || typeof prov !== 'object' || !prov.models || typeof prov.models !== 'object') continue;
     const models: Record<string, SlimModel> = {};
     for (const [mid, m] of Object.entries(prov.models as Record<string, unknown>)) {
-      const model = m as { reasoning?: unknown; reasoning_options?: unknown; limit?: { context?: unknown }; canonical_model_id?: unknown; modalities?: { input?: unknown } };
+      const model = m as {
+        reasoning?: unknown;
+        reasoning_options?: unknown;
+        limit?: { context?: unknown };
+        canonical_model_id?: unknown;
+        modalities?: { input?: unknown };
+        cost?: { input?: unknown; output?: unknown; cache_read?: unknown; cache_write?: unknown };
+      };
       if (!model || typeof model !== 'object') continue;
       const s: SlimModel = {};
       if (model.reasoning === false) s.n = true;
@@ -95,11 +107,31 @@ export function slimRegistry(raw: unknown, now = Date.now()): SlimRegistry {
       if (Number.isFinite(ctx) && ctx >= 1024) s.c = Math.round(ctx);
       if (typeof model.canonical_model_id === 'string' && model.canonical_model_id.includes('/')) s.k = model.canonical_model_id.toLowerCase();
       if (Array.isArray(model.modalities?.input) && model.modalities.input.includes('image')) s.i = true;
+      const cin = Number(model.cost?.input);
+      const cout = Number(model.cost?.output);
+      if (Number.isFinite(cin) && cin >= 0 && Number.isFinite(cout) && cout >= 0 && (cin > 0 || cout > 0)) {
+        const cr = Number(model.cost?.cache_read);
+        const cw = Number(model.cost?.cache_write);
+        const hasCr = Number.isFinite(cr) && cr >= 0;
+        const hasCw = Number.isFinite(cw) && cw >= 0;
+        if (hasCw) s.p = [cin, cout, hasCr ? cr : -1, cw];
+        else if (hasCr) s.p = [cin, cout, cr];
+        else s.p = [cin, cout];
+      }
       if (Object.keys(s).length) models[mid.toLowerCase()] = s;
     }
     providers[pid.toLowerCase()] = { ...(typeof prov.api === 'string' ? { api: prov.api } : {}), models };
   }
   return { v: SLIM_VERSION, fetched: now, providers };
+}
+
+/** Decode a slim pricing tuple back into Favilla's Pricing shape. */
+function decodePricing(p: number[] | undefined): Pricing | undefined {
+  if (!p || p.length < 2) return undefined;
+  const out: Pricing = { input: p[0], output: p[1] };
+  if (p.length >= 3 && p[2] >= 0) out.cacheRead = p[2];
+  if (p.length >= 4 && p[3] >= 0) out.cacheWrite = p[3];
+  return out;
 }
 
 /** How a slim entry's thinking is steered, or nothing when it says nothing usable. */
@@ -181,11 +213,19 @@ export class Registry {
     const own = this.provider({ id: p.id.toLowerCase(), baseUrl: p.baseUrl });
     const direct = own?.models[id] ?? own?.models[tail];
     // models.dev lists every model's inputs, so an entry without image is one that reads none.
-    const mine = direct ? { ...steering(direct), context: direct.c, vision: !!direct.i } : undefined;
+    const minePricing = decodePricing(direct?.p);
+    const mine = direct ? { ...steering(direct), context: direct.c, vision: !!direct.i, ...(minePricing ? { pricing: minePricing } : {}) } : undefined;
     if (mine?.efforts) return mine;
     const elsewhere = this.elsewhere(tail);
     if (!mine && !elsewhere) return undefined;
-    return { efforts: elsewhere?.efforts, toggle: elsewhere?.toggle, context: mine?.context ?? elsewhere?.context, vision: mine?.vision ?? elsewhere?.vision };
+    const pricing = mine?.pricing ?? elsewhere?.pricing;
+    return {
+      efforts: elsewhere?.efforts,
+      toggle: elsewhere?.toggle,
+      context: mine?.context ?? elsewhere?.context,
+      vision: mine?.vision ?? elsewhere?.vision,
+      ...(pricing ? { pricing } : {}),
+    };
   }
 
   /** The vendor's own entry for a model, found through any entry that names it; else what most entries say. */
@@ -196,13 +236,18 @@ export class Registry {
       if (!m.k) continue;
       const cut = m.k.indexOf('/');
       const vendor = this.data.providers[m.k.slice(0, cut)]?.models[m.k.slice(cut + 1)];
-      if (vendor && (steering(vendor) || vendor.c)) return { ...steering(vendor), context: vendor.c, vision: !!vendor.i };
+      if (vendor && (steering(vendor) || vendor.c)) {
+        const vp = decodePricing(vendor.p);
+        return { ...steering(vendor), context: vendor.c, vision: !!vendor.i, ...(vp ? { pricing: vp } : {}) };
+      }
     }
+    const mp = decodePricing(mostCommon(others.map((m) => m.p).filter((x): x is number[] => !!x)));
     return {
       ...mostCommon(others.map(steering).filter((x): x is NonNullable<typeof x> => !!x)),
       context: mostCommon(others.map((m) => m.c).filter((c): c is number => !!c)),
       // Served with pictures anywhere, the model reads them.
       vision: others.some((m) => m.i),
+      ...(mp ? { pricing: mp } : {}),
     };
   }
 }
@@ -234,6 +279,7 @@ export function readRegistry(): SlimRegistry | undefined {
         || (m.e !== undefined && (!Array.isArray(m.e) || !m.e.every((e) => EFFORT_ORDER.includes(e))))
         || (m.k !== undefined && typeof m.k !== 'string')
         || (m.c !== undefined && !Number.isFinite(m.c))
+        || (m.p !== undefined && (!Array.isArray(m.p) || m.p.length < 2 || m.p.length > 4 || !m.p.every((n) => typeof n === 'number' && Number.isFinite(n))))
         || ['t', 'b', 'n', 'x', 'i'].some((key) => m[key] !== undefined && m[key] !== true))) return undefined;
     }
     return data;

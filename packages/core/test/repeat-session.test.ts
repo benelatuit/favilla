@@ -48,7 +48,7 @@ const fake = http.createServer((req, res) => {
       return;
     }
     const last = JSON.stringify(json.messages.at(-1));
-    chunk({ choices: [{ index: 0, delta: { role: 'assistant', content: last.includes('stopped and dropped') ? 'Wrote the cases with a loop instead.' : 'Done.' } }] });
+    chunk({ choices: [{ index: 0, delta: { role: 'assistant', content: last.includes('Stopped and dropped') ? 'Wrote the cases with a loop instead.' : 'Done.' } }] });
     chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
     chunk({ choices: [], usage: { prompt_tokens: 900, completion_tokens: 5 } });
     res.end('data: [DONE]\n\n');
@@ -82,7 +82,7 @@ describe('a reply that falls into repeating itself', () => {
     expect(loopChunksSent).toBeLessThan(LOOP_CHUNKS / 4);
     expect(s.messages.some((m) => m.parts.some((p) => p.type === 'tool_call'))).toBe(false);
     const notes = s.messages.filter((m) => m.origin === 'harness').map((m) => m.parts.map((p) => (p as { text?: string }).text ?? '').join(''));
-    expect(notes.some((n) => n.includes('stopped and dropped') && n.includes('RoundUp'))).toBe(true);
+    expect(notes.some((n) => n.includes('Stopped and dropped') && n.includes('RoundUp'))).toBe(true);
     expect(s.messages.at(-1)!.parts.map((p) => (p as { text?: string }).text ?? '').join('')).toBe('Wrote the cases with a loop instead.');
   }, 30_000);
 });

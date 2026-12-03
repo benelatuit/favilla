@@ -11,6 +11,8 @@ export class ApiError extends Error {
     message: string,
     readonly replacementId?: string,
     readonly settingsConflict = false,
+    /** The answer's body as the server sent it, for a refusal that says more than its words (a file not found says where it was looked for). */
+    readonly body?: unknown,
   ) {
     super(message);
   }
@@ -19,14 +21,15 @@ export class ApiError extends Error {
 function apiError(status: number, data: { error?: string; replacementId?: string; problem?: SettingsMessage } | null, fallback: string): ApiError {
   const lang = resolveLang(getState().info?.config.language);
   const text = data?.problem ? settingText(data.problem, (key) => translate(lang, key)) : data?.error || fallback;
-  return new ApiError(status, text, data?.replacementId, data?.problem?.key === settingsWords.conflict);
+  return new ApiError(status, text, data?.replacementId, data?.problem?.key === settingsWords.conflict, data ?? undefined);
 }
 
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   init.signal?.throwIfAborted();
   if (remoteMode) {
     // On a phone: the same request, sealed, over the channel to the computer.
-    const r = await remote.request(init.method ?? (init.body !== undefined ? 'POST' : 'GET'), path, init.body);
+    // A request let go (another session opened) leaves the channel's queue at once instead of waiting its turn.
+    const r = await remote.request(init.method ?? (init.body !== undefined ? 'POST' : 'GET'), path, init.body, init.signal);
     init.signal?.throwIfAborted();
     const data = r.b ?? (r.text !== undefined ? r.text : null);
     if (r.s >= 400) throw apiError(r.s, data as Parameters<typeof apiError>[1], String(r.s));
@@ -65,16 +68,110 @@ interface WindowEvents {
 }
 
 /** Live events over SSE; reconnects on its own and reports whether it could replay the gap. */
-export function connectEvents(onEvent: (e: ServerEvent) => void, onState: (s: ConnectionState, resumed?: boolean) => void | Promise<boolean>, windowEvents: WindowEvents): EventConnection {
+export function connectEvents(
+  onEvent: (e: ServerEvent) => void,
+  onState: (s: ConnectionState, resumed?: boolean) => void | Promise<boolean>,
+  windowEvents: WindowEvents,
+  onBatch?: (events: ServerEvent[]) => void,
+): EventConnection {
   if (remoteMode) {
-    // On a phone the channel carries the events; its state is the connection's.
-    const map: Record<RemoteState, ConnectionState> = { open: 'open', connecting: 'connecting', offline: 'closed', unpaired: 'unauthorized', refused: 'unauthorized' };
-    const off = remote.onState((s) => onState(map[s]));
-    const unsub = remote.subscribe((e) => onEvent(e as ServerEvent));
-    return () => {
-      off();
-      unsub();
+    // On a phone the channel carries the events with window-scoped active filtering, draft snapshots, and journal cursors.
+    const map: Record<RemoteState, ConnectionState> = { 'confirm-pair': 'unauthorized', open: 'open', connecting: 'connecting', offline: 'closed', unpaired: 'unauthorized', refused: 'unauthorized' };
+    let active = windowEvents.session;
+    let version = 0;
+    let sent = 0;
+    let acknowledged = 0;
+    let cursor: string | undefined;
+    let covered: number | undefined;
+    let trusted = false;
+    let readySeen = false;
+    let missed: ServerEvent[] | undefined;
+    let legacyFallback: ReturnType<typeof setTimeout> | undefined;
+    let sub: ReturnType<typeof remote.subscribeScoped> | undefined;
+
+    const announceOpen = (resumed: boolean) => {
+      clearTimeout(legacyFallback);
+      readySeen = true;
+      const done = onState('open', resumed);
+      void Promise.resolve(done).then((ok) => {
+        if (ok === false) return;
+        trusted = true;
+        covered = acknowledged;
+      }, () => {});
     };
+
+    sub = remote.subscribeScoped({
+      initialActive: active,
+      openPayload: () => {
+        const resumeAfter = cursor && version === covered ? cursor : undefined;
+        sent = version;
+        acknowledged = sent;
+        trusted = false;
+        readySeen = false;
+        missed = undefined;
+        clearTimeout(legacyFallback);
+        legacyFallback = setTimeout(() => {
+          if (!readySeen && remote.state === 'open') announceOpen(false);
+        }, 500);
+        return { t: 'sub', scope: sent, active, ...(resumeAfter ? { after: resumeAfter } : {}) };
+      },
+      onBatch: (raw, nextCursor) => {
+        const list = raw as ServerEvent[];
+        if (missed) {
+          missed.push(...list);
+          if (nextCursor) cursor = nextCursor;
+          return;
+        }
+        if (!readySeen) announceOpen(false);
+        if (nextCursor) cursor = nextCursor;
+        if (!list.length) return;
+        if (onBatch) onBatch(list);
+        else for (const e of list) onEvent(e);
+      },
+      onSync: (sync) => {
+        if (sync.kind === 'replay') {
+          clearTimeout(legacyFallback);
+          missed = [];
+          return;
+        }
+        if (sync.kind === 'ready') {
+          if (missed?.length) windowEvents.replay(missed);
+          missed = undefined;
+          cursor = sync.cursor;
+          covered = undefined;
+          announceOpen(sync.resumed && sent === version);
+          if (sent !== version) sub?.follow(version, active);
+          return;
+        }
+        if (sync.kind === 'draft') {
+          if (sync.version !== version) return;
+          acknowledged = sync.version;
+          if (trusted) covered = acknowledged;
+          if (sync.session && sync.draft) windowEvents.draft(sync.session, sync.draft as StreamDraft);
+        }
+      },
+    });
+
+    const off = remote.onState((s) => {
+      if (s === 'open') onState('connecting');
+      else {
+        clearTimeout(legacyFallback);
+        onState(map[s]);
+      }
+    });
+
+    const stop: EventConnection = () => {
+      clearTimeout(legacyFallback);
+      off();
+      sub?.close();
+    };
+    stop.follow = (next) => {
+      if (next === active) return;
+      active = next;
+      version++;
+      sub?.follow(version, active);
+    };
+    return stop;
   }
   let es: EventSource | null = null;
   let stopped = false;
@@ -199,10 +296,27 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onState: (s: Co
   return stop;
 }
 
-export async function fileToImage(file: File): Promise<{ mediaType: string; data: string; name: string }> {
-  const buf = await file.arrayBuffer();
+function base64(bytes: Uint8Array): string {
   let binary = '';
-  const bytes = new Uint8Array(buf);
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return { mediaType: file.type || 'image/png', data: btoa(binary), name: file.name || 'pasted.png' };
+  return btoa(binary);
+}
+
+export async function fileToImage(file: File): Promise<{ mediaType: string; data: string; name: string }> {
+  return { mediaType: file.type || 'image/png', data: base64(new Uint8Array(await file.arrayBuffer())), name: file.name || 'pasted.png' };
+}
+
+/** Where the page loads a stored picture from, by its blob id. */
+export const blobUrl = (blob: string): string => `/api/blob/${encodeURIComponent(blob)}`;
+
+/** A stored picture's bytes, as base64, from its /api address: from the server here, over the sealed channel on a phone. */
+export async function pictureData(url: string): Promise<string> {
+  if (remoteMode) {
+    const r = await remote.request('GET', url.replace(/^\/api/, ''));
+    if (r.s >= 400 || !r.b64) throw new ApiError(r.s, `picture ${r.s}`);
+    return r.b64;
+  }
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+  return base64(new Uint8Array(await res.arrayBuffer()));
 }

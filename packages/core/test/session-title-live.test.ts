@@ -97,6 +97,66 @@ describe('a session’s name', () => {
     await s.send('继续');
     expect(s.meta.title).toBe('继续');
   });
+
+  it('upgrades a vague opening from criteria objective, primary domain file over package.json, or read-only inspection, while respecting manual renames', async () => {
+    // 1. Criteria objective set on Turn 1 refines a vague prompt at zero extra LLM cost
+    const sGoal = await rt.start({ cwd: project, model: 'fake/m1', interactive: true });
+    plan = [
+      {
+        call: {
+          name: 'criteria',
+          args: { objective: '重构一体化双栏模型选择器与设置图标', criteria: ['完成双栏布局', '通过单测'] },
+        },
+      },
+      { text: 'All set.' },
+    ];
+    await sGoal.send('按刚才说的方案开始做吧');
+    expect(sGoal.meta.title).toBe('重构一体化双栏模型选择器与设置图标');
+
+    // 2. Primary domain file beats package.json / test files when multiple files change
+    const sPrimary = await rt.start({ cwd: project, model: 'fake/m1', interactive: true });
+    plan = [
+      { call: { name: 'write', args: { path: 'package.json', content: '{"name":"tally"}\n' } } },
+      { call: { name: 'write', args: { path: 'src/ledger.ts', content: 'export const ok = true;\n' } } },
+      { text: 'Updated.' },
+    ];
+    await sPrimary.send('修一下这里');
+    expect(sPrimary.meta.title).toBe('修一下这里 · ledger.ts');
+
+    // 3. Read-only investigation turn refines vague prompt with the inspected module
+    const sRead = await rt.start({ cwd: project, model: 'fake/m1', interactive: true });
+    plan = [
+      { call: { name: 'read', args: { paths: ['src/ledger.ts'] } } },
+      { text: 'It exports ok.' },
+    ];
+    await sRead.send('看看这是怎么回事');
+    expect(sRead.meta.title).toBe('这是怎么回事 · ledger.ts');
+
+    // 4. Empty/image-only first message adopts reply heading when no files were touched or read
+    const sEmpty = await rt.start({ cwd: project, model: 'fake/m1', interactive: true });
+    plan = [{ text: '### 登录二维码过期原因分析\n\n原因在于签名时间戳超出了窗口。' }];
+    await sEmpty.send('');
+    expect(sEmpty.meta.title).toBe('登录二维码过期原因分析');
+
+    // 5. Greeting-only Turn 1 stays empty so Turn 2's real ask names the session
+    const sGreet = await rt.start({ cwd: project, model: 'fake/m1', interactive: true });
+    plan = [{ text: '你好！请告诉我需要做什么。' }];
+    await sGreet.send('你好');
+    expect(sGreet.meta.title).toBe('');
+    plan = [{ text: 'Done.' }];
+    await sGreet.send('帮我给导出表格加上汇总公式');
+    expect(sGreet.meta.title).toBe('给导出表格加上汇总公式');
+
+    // 6. Manual rename locks `titleCustom` so automatic naming never overwrites it (until cleared)
+    const sManual = await rt.start({ cwd: project, model: 'fake/m1', interactive: true });
+    sManual.setTitle('我的固定会话名');
+    expect(sManual.meta.titleCustom).toBe(true);
+    plan = [writeParser, { text: 'Done.' }];
+    await sManual.send('fix it');
+    expect(sManual.meta.title).toBe('我的固定会话名');
+    sManual.setTitle('');
+    expect(sManual.meta.titleCustom).toBeUndefined();
+  });
 });
 
 describe('how a session’s last turn ended', () => {

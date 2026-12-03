@@ -32,8 +32,11 @@
   box-shadow: var(--highlight);
 }
 
+/* Readable while unavailable: the third ink a quarter faded, over 3.2:1 on the darkest sheet (Lampblack). The fourth
+   ink had read at 2.5:1 there. */
 .btn:disabled {
-  color: var(--ink-4);
+  color: var(--ink-3);
+  opacity: 0.75;
   box-shadow: none;
 }
 
@@ -174,17 +177,134 @@
     box-shadow var(--fast) var(--ease);
 }
 
-.field input:focus,
-.feedback:focus {
+/* A longer answer: the same pressed sheet, taller, its lines spaced as prose, stretched downwards only. A textarea that
+   is already a rule's text (settings.css, .rule-text) keeps its own size. */
+.field textarea:not(.rule-text) {
+  width: 100%;
+  min-height: 84px;
+  padding: 10px 12px;
+  resize: vertical;
+  border-radius: var(--r-md);
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: 1.55;
+  box-shadow: var(--inset);
+  transition:
+    border-color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease);
+}
+
+/* Under the pointer a field's edge firms a step, as a box's does; focused, the accent line takes over. */
+.field input:hover:not(:focus-visible, :disabled),
+.field textarea:hover:not(:focus-visible, :disabled),
+.feedback:hover:not(:focus-visible) {
+  border-color: var(--ink-4);
+}
+
+/* A field's focus is its edge in the accent line and its caret, the same in every field: no halo round it. */
+.field input:focus-visible,
+.field textarea:focus-visible,
+.feedback:focus-visible {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
+  border-color: var(--accent-line);
+}
+
+/* A field the browser filled in (base.css) keeps its pressed-in shadow over the sheet laid on the browser's wash. */
+:is(.field input, .field textarea, .set-input, .window-entry input):-webkit-autofill {
+  box-shadow:
+    var(--inset),
+    0 0 0 1000px var(--sheet) inset !important;
+}
+
+/* A field that cannot be changed now is on the disabled fill, its words a step lighter. */
+:is(.field input, .field textarea, .set-input, .rule-text, .feedback):disabled {
+  border-color: var(--rule);
+  background: var(--sheet-3);
+  box-shadow: none;
+  color: var(--ink-3);
+  cursor: default;
+}
+
+/* ── check boxes ───────────────────────────────────────────────────────── */
+
+/* Every box is drawn like the fields, never the system's: a fine edge on the sheet, pressed in; checked, the accent
+   with a tick in its ink; off, the disabled fill. The keys' focus is a thin line round it, never the page's heavy ring.
+   A box sets its own size where it stands beside smaller words (--tick is the tick's size inside it). */
+input[type='checkbox'] {
+  --tick: 10px;
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-xs);
+  background: var(--sheet);
+  box-shadow: var(--inset);
+  cursor: pointer;
+}
+
+input[type='checkbox']::before {
+  content: '';
+  width: var(--tick);
+  height: var(--tick);
+  background: var(--accent-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.6 5.2 4 7.5 8.4 2.6' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.6 5.2 4 7.5 8.4 2.6' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  opacity: 0;
+}
+
+input[type='checkbox']:hover:not(:checked, :disabled),
+label:hover > input[type='checkbox']:not(:checked, :disabled) {
+  border-color: var(--ink-4);
+}
+
+input[type='checkbox']:checked {
+  border-color: var(--accent-hover);
+  background: var(--accent);
+  box-shadow: none;
+}
+
+input[type='checkbox']:checked::before {
+  opacity: 1;
+}
+
+input[type='checkbox']:disabled {
+  border-color: var(--rule);
+  background: var(--sheet-3);
+  box-shadow: none;
+  cursor: default;
+}
+
+input[type='checkbox']:checked:disabled {
+  border-color: var(--ink-4);
+  background: var(--ink-4);
+}
+
+input[type='checkbox']:checked:disabled::before {
+  background: var(--sheet);
+}
+
+input[type='checkbox']:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: 2px;
 }
 
 .field-row {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+/* A button beside a field stands as tall as the field, so their edges meet on one line whichever way the row aligns. */
+.field-row > .btn {
+  flex: none;
+  height: 34px;
 }
 
 .field-grid {
@@ -264,6 +384,10 @@
   color: var(--ink);
   font-weight: 400;
   font-size: var(--fs-ui);
+  box-shadow: var(--inset);
+  transition:
+    border-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
 }
 
 .select.is-field .select-value {
@@ -279,6 +403,13 @@
 .select.is-field:hover:not(:disabled) {
   background: var(--sheet);
   border-color: var(--ink-4);
+}
+
+/* Focused, a field select is a field like the others: its edge in the accent line, no halo round it. Not lost under
+   the pointer: the hover's edge gives way to it. */
+.select.is-field:focus-visible:not(:disabled) {
+  outline: none;
+  border-color: var(--accent-line);
 }
 
 /* A choice of one among a few. The chosen option is a plate with a drawn edge in the strong rule and the full ink, the
@@ -359,6 +490,7 @@
   z-index: var(--z-popover);
   min-width: 200px;
   max-width: min(380px, calc(100vw - 16px));
+  max-height: var(--pop-max-h, calc(100vh - 16px));
   padding: 4px;
   border-radius: var(--r-lg);
   border: 1px solid var(--rule-strong);
@@ -381,7 +513,7 @@
   display: flex;
   flex-direction: column;
   outline: none;
-  max-height: min(460px, calc(100vh - 32px));
+  max-height: min(460px, calc(var(--pop-max-h, 100vh - 16px) - 10px));
   overflow-y: auto;
 }
 
@@ -444,11 +576,7 @@
   white-space: nowrap;
 }
 
-.menu-hint {
-  font-size: var(--fs-xs);
-  color: var(--ink-3);
-}
-
+.menu-hint,
 .menu-meta {
   font-size: var(--fs-xs);
   color: var(--ink-3);
@@ -463,56 +591,6 @@
   font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--ink-3);
-}
-
-/* A provider's heading in the model list folds its models away; folded, it still names the current model. */
-.pop-fold {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 7px 8px 5px;
-  border-radius: var(--r-sm);
-  text-align: left;
-  transition:
-    color var(--fast) var(--ease),
-    background var(--fast) var(--ease);
-}
-
-.pop-fold:not(:disabled):hover {
-  color: var(--ink-2);
-  background: var(--hover);
-}
-
-.pop-fold:disabled {
-  cursor: default;
-}
-
-.pop-fold-caret {
-  flex: none;
-  transition: transform var(--fast) var(--ease);
-}
-
-.pop-fold-caret.is-open {
-  transform: rotate(90deg);
-}
-
-.pop-fold-name {
-  flex: none;
-}
-
-.pop-fold-current {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 400;
-  color: var(--accent);
-}
-
-.pop-fold-count {
-  margin-left: auto;
-  font-weight: 400;
 }
 
 .menu-sep {
@@ -541,28 +619,11 @@
 }
 
 .pop-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: min(380px, calc(100vh - 160px));
   overflow-y: auto;
   padding: 4px;
-}
-
-.pop-group + .pop-group {
-  margin-top: 4px;
-}
-
-.pop-foot {
-  display: block;
-  width: 100%;
-  padding: 9px 12px;
-  border-top: 1px solid var(--rule);
-  text-align: left;
-  color: var(--accent);
-  font-size: var(--fs-ui);
-  font-weight: 500;
-}
-
-.pop-foot:hover {
-  background: var(--sheet-2);
 }
 
 .pop-empty {
@@ -580,24 +641,6 @@
   margin: 0;
 }
 
-.model-pop {
-  width: 340px;
-  padding: 0;
-  overflow: hidden;
-}
-
-.model-pop .pop-scroll {
-  position: relative;
-}
-
-.model-option-shell {
-  height: var(--model-option-height, 30px);
-}
-
-.model-option-shell.is-two-line {
-  height: var(--model-option-hint-height, 44px);
-}
-
 .folder-menu {
   min-width: 280px;
 }
@@ -610,22 +653,39 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 320px;
-  padding: 5px 8px;
-  border-radius: var(--r-sm);
-  background: var(--ink);
-  color: var(--paper);
-  font-size: var(--fs-sm);
-  font-weight: 500;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: 4px 8px;
+  /* A slip of the same paper as the page, on a fine rule: an inverted block flashed at every pointer. */
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  font-weight: 450;
   line-height: 1.45;
   pointer-events: none;
   box-shadow: var(--shadow-1);
   animation: fade var(--fast) var(--ease);
 }
 
+.tooltip > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+/* A tip of several paths, one to a line. */
+.tooltip.is-lines > span:first-child {
+  white-space: pre-line;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
 .tooltip .keys {
-  color: inherit;
-  opacity: 0.7;
+  color: var(--ink-3);
 }
 
 /* ── scrims, dialogs ───────────────────────────────────────────────────── */
@@ -682,20 +742,36 @@
 
 /* ── toasts ────────────────────────────────────────────────────────────── */
 
-/* Notes come in at the top, centred under the title bar, where they cover no control: at the bottom right they lay
-   over the composer's send button (on a phone over the whole composer, for the nine seconds an error stays), and at
-   the top right they would cover the side panel's tabs and the settings' close button. */
+/* Notes dock at the bottom right, over any sheet or dialog (--z-toast) and clear of their heads: from the top they had
+   covered the settings' title and close button. On a phone they stand across the screen over the composer's row,
+   inset from its edges. Only a note itself takes the pointer; the space between them passes it through. */
 .toasts {
   position: fixed;
-  top: calc(var(--titlebar-h) + 10px);
-  left: 16px;
-  right: 16px;
+  bottom: 20px;
+  right: 20px;
+  left: auto;
+  transform: none;
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
+  max-width: calc(100vw - 40px);
   pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .toasts {
+    bottom: 76px;
+    left: 12px;
+    right: 12px;
+    align-items: stretch;
+    max-width: none;
+  }
+
+  .toasts .toast {
+    max-width: none;
+  }
 }
 
 .toast {
@@ -739,108 +815,11 @@
   padding-top: 1px;
 }
 
-/* ── command palette ───────────────────────────────────────────────────── */
-
-.palette {
-  width: min(620px, 100%);
-  border-radius: var(--r-lg);
-  border: 1px solid var(--rule-strong);
-  background: var(--sheet);
-  box-shadow: var(--highlight), var(--shadow-2);
-  overflow: hidden;
-  animation: pop var(--fast) var(--ease);
-}
-
-.palette-search {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 52px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--rule);
-  color: var(--ink-3);
-}
-
-.palette-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  font-size: var(--fs-title);
-  outline: none;
-  color: var(--ink);
-}
-
-.palette-list {
-  max-height: min(440px, 60vh);
-  overflow-y: auto;
-  padding: 6px;
-}
-
-.palette-group {
-  padding: 10px 10px 4px;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  color: var(--ink-3);
-}
-
-.palette-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 36px;
-  padding: 4px 10px;
-  border-radius: var(--r-sm);
-  text-align: left;
-  color: var(--ink);
-  font-size: var(--fs-ui);
-}
-
-.palette-item.is-active {
-  background: var(--sheet-2);
-}
-
-.palette-icon {
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-}
-
-.palette-item.is-active .palette-icon {
-  color: var(--accent);
-}
-
-.palette-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.palette-hint {
-  flex: none;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-3);
-  font-size: var(--fs-sm);
-}
-
-.palette-empty {
-  margin: 0;
-  padding: 24px;
-  text-align: center;
-  color: var(--ink-3);
-}
-
 /* A field's list unfolds from the field: as wide as it, rows lined up with its text, the chosen one in
    accent with a check at its end, and the field itself showing that it is open. */
-.select.is-field.is-open {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
+.select.is-field.is-open:not(:disabled) {
+  background: var(--sheet);
+  border-color: var(--accent-line);
 }
 
 .select-caret {
@@ -867,6 +846,13 @@
   transform-origin: bottom center;
 }
 
+/* A field's own menu takes the field's width exactly (set where it opens): no floor or cap of a menu's own moves its
+   edges off the field's. */
+.popover.is-field-list:has(> .menu) {
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+}
+
 .is-field-list .menu-item {
   min-height: 32px;
   padding: 5px 6px;
@@ -878,20 +864,26 @@
   font-weight: 500;
 }
 
+/* The name and its hint share a line when the field is wide enough; in a narrow one the hint takes the next line
+   whole rather than being cut to a few letters, and a long name wraps rather than running past the edge. */
 .is-field-list .menu-text {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 0;
 }
 
 .is-field-list .menu-name {
-  flex: none;
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .is-field-list .menu-hint {
-  flex: 1;
-  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
   font-weight: 400;
 }
 
@@ -926,4 +918,24 @@
   height: min(480px, calc(100vh - 150px));
   gap: 20px;
   padding: 14px 16px 16px;
+}
+
+/* ── the model picker (ModelPicker.tsx; the rest of its rules are in model-picker.css) ── */
+
+/* One plate: the search over the list and a quiet foot under it. With two providers or more it has a set height, so
+   picking a provider or typing never moves its edges; with one it is as tall as its list, up to the same cap. The cap
+   is its own, and the room the window leaves (--pop-max-h, from Popover) only ever lowers it. */
+.popover.model-pop {
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: min(380px, var(--pop-max-h, calc(100vh - 16px)));
+  padding: 0;
+  overflow: hidden;
+}
+
+.popover.model-pop.is-split {
+  width: min(440px, calc(100vw - 16px));
+  height: min(380px, var(--pop-max-h, calc(100vh - 16px)));
 }

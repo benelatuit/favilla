@@ -3,7 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 // A model that nothing describes is planned at a guessed window. When its server refuses a request for size, the
 // session plans a tenth under what was refused; this keeps that figure for the sessions after it.
@@ -11,6 +11,11 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-window-'));
 process.env.FAVILLA_HOME = path.join(home, 'favilla');
 const project = path.join(home, 'project');
 fs.mkdirSync(project, { recursive: true });
+const cache = path.join(home, 'favilla', 'cache', 'windows-learned.json');
+beforeEach(() => {
+  fs.mkdirSync(path.dirname(cache), { recursive: true });
+  fs.writeFileSync(cache, '{}');
+});
 
 // A relay whose model takes less than anyone says: it refuses the first request of each model, then answers.
 const refusedOnce = new Set<string>();
@@ -60,7 +65,6 @@ afterAll(async () => {
 describe('a window nobody states, refused by the server', () => {
   it('is planned smaller for the rest of the session and from the first request of the next', async () => {
     const { createRuntime } = await import('../src/runtime');
-    const cache = path.join(process.env.FAVILLA_HOME!, 'cache', 'windows-learned.json');
     let learned = 0;
     const rt = createRuntime(project, { interactive: true });
     try {
@@ -68,7 +72,8 @@ describe('a window nobody states, refused by the server', () => {
       const s = await rt.start({ cwd: project, interactive: true });
       const windows: number[] = [];
       s.on((e) => e.type === 'usage' && windows.push(e.usage.contextWindow));
-      await s.send('Say hello.');
+      // Keep the refused input above the learning threshold regardless of installed tools.
+      await s.send('Summarize this sample: ' + 'example input '.repeat(2200));
       learned = JSON.parse(fs.readFileSync(cache, 'utf8'))['relay/brand-new-7'].window;
       // A tenth under what the refused request held: more than the tools and the prompt, far less than the guess.
       expect(learned).toBeGreaterThan(8192);
@@ -87,11 +92,10 @@ describe('a window nobody states, refused by the server', () => {
 
   it('is not kept past the session when the window was set by hand', async () => {
     const { createRuntime } = await import('../src/runtime');
-    const cache = path.join(process.env.FAVILLA_HOME!, 'cache', 'windows-learned.json');
     const rt = createRuntime(project, { interactive: true });
     try {
       const s = await rt.start({ cwd: project, interactive: true, model: 'relay/set-by-hand' });
-      await s.send('Say hello.');
+      await s.send('Summarize this sample: ' + 'example input '.repeat(2200));
       expect(JSON.parse(fs.readFileSync(cache, 'utf8'))['relay/set-by-hand']).toBeUndefined();
       expect(rt.catalog.resolve('relay/set-by-hand').contextWindow).toBe(200_000);
     } finally {

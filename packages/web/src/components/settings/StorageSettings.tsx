@@ -85,7 +85,7 @@ export function StorageSettings() {
   if (!info) return null;
   const home = dataDir(info.config.globalConfig);
   const seal = view?.seal;
-  const sealOn = seal?.on ?? true;
+  const sealOn = seal?.on ?? false;
   const sweep = view && (view.scratch.confirmed ? t('Scratch folders are swept once a day: what is two weeks old, copies over 300 MB not touched for two days, and the oldest past 3 GB a project. Nothing changed in the last six hours is touched.') : t('Scratch folders are swept once a day of what is two weeks old. Nothing changed in the last six hours is touched.'));
   return (
     <Page title={t('Storage')} lede={t('What Favilla keeps on this computer. Nothing here touches your projects.')}>

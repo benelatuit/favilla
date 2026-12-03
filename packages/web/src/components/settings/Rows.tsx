@@ -1,6 +1,7 @@
 import type { SettingBasis } from '@favilla/core/types';
 import { createContext, useCallback, useContext, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../../lib/api';
+import { errorText } from '../../lib/format';
 import { actions, settingSaveError, toast, useStore, type SettingsPage } from '../../lib/store';
 import { fill, useT } from '../../lib/i18n';
 import { CaretRight, WarningCircle } from '../icons';
@@ -55,7 +56,7 @@ export function useView<T>(path: string): { view: T | null; error: string | null
     setError(null);
     api<T>(path)
       .then((v) => live && setView(v))
-      .catch((e) => live && setError((e as Error).message));
+      .catch((e) => live && setError(errorText(e)));
     return () => {
       live = false;
     };
@@ -65,6 +66,23 @@ export function useView<T>(path: string): { view: T | null; error: string | null
 
 /** What goes between a sentence and the next one or a link after it: a space after English, none after a Chinese stop. */
 export const sep = (text: string) => (/[。！？]$/.test(text) ? '' : ' ');
+
+export function ApplyRules({ id }: { id: string }) {
+  const t = useT();
+  const apply = async () => {
+    try {
+      await api(`/sessions/${id}/reload-rules`, { body: {} });
+      toast(t('The open session now follows the saved rules.'), 'info');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+  return <button type="button" className="link" onClick={apply}>{t('Apply to the open session now')}</button>;
+}
+
+export function SessionNote({ text, id }: { text: string; id?: string }) {
+  return <p className="set-note">{text}{id !== undefined && <>{sep(text)}<ApplyRules id={id} /></>}</p>;
+}
 
 /** A page: its title, one line under it, and its groups. */
 export function Page({ title, lede, action, children }: { title: string; lede?: string; action?: ReactNode; children: ReactNode }) {

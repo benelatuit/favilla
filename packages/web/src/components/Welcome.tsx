@@ -4,9 +4,11 @@ import { actions, folderKey, setUi, toast, useStore } from '../lib/store';
 import { count, resolveLang, useT } from '../lib/i18n';
 import { plainTitle, shortTime } from '../lib/format';
 import type { SessionListItem } from '../lib/types';
+import { warmOn } from '../lib/warm';
 import { Warning } from './icons';
 import { Composer, compose } from './Composer';
 import { FolderSwitcher } from './Folders';
+import { FavillaMark } from './LaunchIntro';
 
 const STARTERS = [
   { label: 'Explain how this project is put together', prompt: 'Explain how this project is put together: the main parts, how they connect, and where to start reading.' },
@@ -164,7 +166,7 @@ function Recent() {
           const state = stateOf(s, t);
           const title = plainTitle(s.title) || t('Untitled session');
           return (
-            <button key={s.id} type="button" className="recent-row" title={title} onClick={() => actions.open(s.id).catch((e) => toast(String(e), 'error'))}>
+            <button key={s.id} type="button" className="recent-row" {...warmOn(s.id)} onClick={() => actions.open(s.id).catch((e) => toast(String(e), 'error'))}>
               <span className="recent-title">{title}</span>
               <span className={`recent-state ${state?.waiting ? 'is-waiting' : ''}`}>{state?.text}</span>
               <span className="recent-time num">{shortTime(s.updated, lang)}</span>
@@ -189,6 +191,7 @@ export function Welcome() {
   return (
     <div className="welcome">
       <div className="welcome-inner">
+        <FavillaMark size={36} showGrid className="welcome-mark" />
         <h1>{t('What are we working on?')}</h1>
         <div className="welcome-where">
           <FolderSwitcher variant="welcome" />

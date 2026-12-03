@@ -12,7 +12,7 @@ describe('the Chinese of both front ends', () => {
   ] as const) {
     const entries = Object.entries(table).filter(([k]) => !LEAVING.test(k));
 
-    // 预设 and 提示词 are what the Chinese community of presets and prompts says (2026-11-06): they are
+    // 预设 and 提示词 are what the Chinese community of presets and prompts says: they are
     // Chinese here, as the words no one says in Chinese stay English.
     it(`keeps the words developers say in English (${name})`, () => {
       const over = entries.filter(([, v]) => /智能体|子代理|主代理|分叉|技能/.test(v));

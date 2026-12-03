@@ -12,6 +12,8 @@ export interface ToolSpec {
 
 export interface CallOptions {
   verbosity?: 'low' | 'medium' | 'high';
+  /** Optional provider-specific top-level request fields supplied by an installed extension. */
+  extraBody?: Record<string, unknown>;
 }
 
 export interface ProviderCall {
@@ -22,12 +24,15 @@ export interface ProviderCall {
   tools: ToolSpec[];
   messages: Message[];
   effort: Effort;
-  maxOutputTokens: number;
+  /** Explicit limit or remaining context when the full output would not fit. */
+  maxOutputTokens?: number;
   sessionId: string;
   turnId: string;
   /** Index into `messages` of the user message that started the current turn. */
   turnStart: number;
   signal: AbortSignal;
+  /** The transport finished writing this model request. A cold turn can now start its folder scan. */
+  onRequestSent?: () => void;
   toolChoice?: 'auto' | 'none';
   options?: CallOptions;
   /** Offer the provider's own web search tool (OpenAI Responses, Anthropic). Fixed per session like the tools. */

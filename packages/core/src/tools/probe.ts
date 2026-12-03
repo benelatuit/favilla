@@ -8,7 +8,7 @@ import { isCode } from '../agent/turn-checks';
 import { displayPath } from '../util/paths';
 import { copyTree, isTestFile } from './before';
 import { agentEnv, runShell } from './shell';
-import type { ToolContext } from './types';
+import { foregroundTimeout, type ToolContext } from './types';
 
 interface Revert {
   path: string;
@@ -77,8 +77,8 @@ export async function probeChanges(ctx: ToolContext, root: string, command: stri
       ctx.progress(`$ ${command}   (probe ${index + 1}: partial revert of ${displayPath(ctx.cwd, v.path)}:${v.line})\n`);
       if (ctx.signal.aborted) { report.skipped = 'Probe interrupted.'; break; }
       const run = await runShell(ctx.shell, command, {
-        cwd: runRoot, signal: ctx.signal, timeoutMs: Math.min(30_000, ctx.config.bashTimeoutMs ?? 30_000),
-        env: agentEnv({ CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }), logFile: logPath, memoryGuard: ctx.config.memoryGuard !== false,
+        cwd: runRoot, signal: ctx.signal, timeoutMs: foregroundTimeout(ctx, Math.min(30_000, ctx.config.bashTimeoutMs ?? 30_000)),
+        env: agentEnv({ ...ctx.childEnv, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1', ...(/^python3? -m pytest\b/.test(command) ? { PYTHONPATH: [runRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) } : {}) }), logFile: logPath, memoryGuard: ctx.config.memoryGuard !== false,
       });
       if (!run.logPath) {
         fs.mkdirSync(ctx.outputDir, { recursive: true });

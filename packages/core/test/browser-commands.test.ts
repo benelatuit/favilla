@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BrowserSession, browserTool } from '../src/tools/browser';
+import { BrowserSession, browserTool, confinedBrowserInputs } from '../src/tools/browser';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { ToolContext } from '../src/tools/types';
 
 // A socket that never emits close or answers: cleanup must not depend on another event arriving.
@@ -24,6 +26,19 @@ const browser = () => {
 };
 
 describe('browser command lifecycle', () => {
+  it('checks workspace URLs, tab URLs and every upload before browsing', async () => {
+    const cwd = process.cwd();
+    const outside = path.dirname(cwd);
+    expect(confinedBrowserInputs(cwd, { url: 'package.json' })).toBeUndefined();
+    expect(confinedBrowserInputs(cwd, { url: 'https://example.org' })).toBeUndefined();
+    expect(confinedBrowserInputs(cwd, { url: pathToFileURL(outside).href })).toMatch(/Refused/);
+    expect(confinedBrowserInputs(cwd, { actions: [{ tab: 'new', url: pathToFileURL(outside).href }] })).toMatch(/Refused/);
+    expect(confinedBrowserInputs(cwd, { actions: [{ upload: 'form', files: ['package.json', outside] }] })).toMatch(/Refused/);
+    const acquire = vi.fn();
+    const ctx = { cwd, config: { confine: true }, browser: acquire } as unknown as ToolContext;
+    expect(await browserTool.execute({ url: 'about:blank', actions: [{ tab: 'new', url: pathToFileURL(outside).href }] }, ctx)).toMatchObject({ isError: true });
+    expect(acquire).not.toHaveBeenCalled();
+  });
   it.each([{ visible: true }, { attachDir: 'user' }, { profileDir: 'saved' }])('rejects %j before checking or starting that browser', async (opts) => {
     const session = new BrowserSession('', false, opts);
     const start = vi.spyOn(session, 'start');

@@ -1,6 +1,10 @@
 // 繁體中文, by the English text. Filled from the Chinese by scripts/translate-ui.mts, which keeps
 // what is here: a line corrected by hand stays.
 const words: Record<string, string> = {
+  "No such shell job in this session.": "在此工作階段中找不到這個 shell 工作。",
+  "This shell job has already ended.": "這個 shell 工作已結束。",
+  "Use 1 to 200 lines and 1 to 65536 bytes.": "行數可選 1 到 200，位元組數可選 1 到 65536。",
+  "This request method is not supported for this shell job action.": "此 shell 工作操作不支援這個請求方法。",
   "Binary file: {before} → {after} bytes": "二進位檔案：{before} → {after} 位元組",
   "This would erase the folder {target}.": "這會清空資料夾 {target}。",
   "This would destroy repository history at {target}.": "這會破壞 {target} 的儲存庫歷史。",

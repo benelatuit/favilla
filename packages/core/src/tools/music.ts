@@ -1,13 +1,12 @@
+import { attackAdvance, BOWED_INSTRUMENTS, SEAT, SOLOIST_INSTRUMENTS, ENSEMBLE_INSTRUMENTS, RECORDED_VIB_INSTRUMENTS, KEYBOARD_SPREAD_INSTRUMENTS, REFERENCE_DB, NOISE_PERC_SEND, NOISE_PERC_TRIM, INSTRUMENT_EQ, type EqBand } from '../music/mix-profile';
+import { serveMusicRender, loadMusicEngineHtml, rollPage } from '../music/roll';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
-import { listenForBrowser } from '../net/browser-port';
 import type { ImagePart } from '../types';
-import { arrange, type Arrangement, type PlayedNote } from '../music/arrange';
-import { isBedScore, parseScore, ScoreError, type Score } from '../music/score';
-import { catalogue, ensureSounds, pickZone, type Zone } from '../music/sounds';
-import { pitchName } from '../music/theory';
-import { assetsDir, displayPath, resolvePath } from '../util/paths';
+import type { Arrangement } from '../music/arrange';
+import type { Part, Score } from '../music/score';
+import { catalogue, ensureSounds, pickEnsembleMate, pickZone, type Pick, type Zone } from '../music/sounds';
+import { displayPath, resolvePath } from '../util/paths';
 import { parseCuts } from './watch';
 import type { ToolContext, ToolDef, ToolOutput } from './types';
 
@@ -25,87 +24,32 @@ export interface MusicInput {
   doc?: string;
   /** Only the timing: bar times and frames, for animating to the music before it is rendered. */
   plan?: boolean;
+  /** Optional [fromBar, toBar] 1-based bar range for fast phrase auditioning without rendering the entire cue. */
+  bars?: [number, number];
   /** Where the WAV goes; beside the score by default. */
   out?: string;
 }
 
-/** How each part sits in the mix against the tune: level (dB), a dip where the ear follows a tune, darkening, room. */
-const SEAT: Record<string, { level: number; carve: number; lowpass?: number; send: number; pan: number; duck?: number }> = {
-  tune: { level: 0, carve: 0, send: 0.22, pan: 0 },
-  // An answer speaks between the tune's notes and is often a bright bell: it sits well down to stay an answer.
-  answer: { level: -16, carve: 2, send: 0.3, pan: 0.25 },
-  // A held pad sounds all the time while struck notes die away: it sits far lower to read as quieter.
-  pad: { level: -19, carve: 4, lowpass: 5000, send: 0.38, pan: 0, duck: 6 },
-  arp: { level: -11, carve: 3, send: 0.26, pan: -0.22, duck: 3 },
-  strike: { level: -10, carve: 3, lowpass: 7000, send: 0.25, pan: -0.15, duck: 3 },
-  bass: { level: -7, carve: 0, lowpass: 3000, send: 0.12, pan: 0, duck: 2 },
-  line: { level: -7, carve: 2, send: 0.25, pan: 0.15, duck: 3 },
-  hits: { level: -3, carve: 0, send: 0.32, pan: 0 },
-};
-
 const err = (content: string): ToolOutput => ({ content, isError: true });
-
-/** The level (dBFS, loudest 300 ms RMS of the loudest layer) every instrument is brought to before the mix. */
-const REFERENCE_DB = -18;
-
-/** A local page for the browser: the renderer, the samples from the cache, and a place to hand the render back. */
-async function serve(files: Map<string, string>, out: string): Promise<{ base: string; close: () => void; received: () => boolean }> {
-  const script = fs.readFileSync(path.join(assetsDir(), 'music', 'render.js'), 'utf8');
-  let got = false;
-  const server = http.createServer((req, res) => {
-    const url = req.url ?? '/';
-    if (req.method === 'GET' && url === '/render.html') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return void res.end(`<!doctype html><html><head><meta charset="utf-8"></head><body><script>${script}</script></body></html>`);
-    }
-    const z = /^\/z\/([0-9a-f]{40})$/.exec(url);
-    if (req.method === 'GET' && z && files.has(z[1])) {
-      const f = files.get(z[1])!;
-      res.writeHead(200, { 'Content-Type': f.endsWith('.wav') ? 'audio/wav' : f.endsWith('.m4a') ? 'audio/mp4' : 'audio/ogg' });
-      return void fs.createReadStream(f).pipe(res);
-    }
-    if (req.method === 'POST' && url === '/out') {
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      const w = fs.createWriteStream(out);
-      req.pipe(w);
-      w.on('finish', () => {
-        got = true;
-        res.writeHead(200);
-        res.end('ok');
-      });
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  const port = await listenForBrowser(server);
-  return { base: `http://127.0.0.1:${port}`, close: () => server.close(), received: () => got };
+interface RenderPart {
+  role: string; instrument: string; sustained: boolean; unpitched: boolean; soloist: boolean; recordedVib: boolean; bowed: boolean;
+  depth: 'front' | 'mid' | 'back'; levelDb: number; carve: number; lowpass?: number; eq?: EqBand[]; send: number; duck?: number;
+  sound?: Part['sound']; fx?: Part['fx']; automate?: Part['automate']; notes: unknown[];
 }
 
-/** The piano roll: bars, chords, the parts by colour, the film's moments and the loudness over time. */
-function rollPage(score: Score, a: Arrangement, loud: [number, number][]): { html: string; width: number; height: number } {
-  const W = 1600;
-  const H = 520;
-  const L = 50;
-  const notes = a.notes.filter((n) => n.key !== null);
-  const lo = Math.min(...notes.map((n) => n.key!), 36) - 2;
-  const hi = Math.max(...notes.map((n) => n.key!), 84) + 2;
-  const x = (t: number) => L + ((W - L - 20) * t) / a.length;
-  const y = (k: number) => 60 + ((H - 160) * (hi - k)) / (hi - lo);
-  const colours: Record<string, string> = { tune: '#c0392b', answer: '#d68910', pad: '#7fb3d5', arp: '#5b8c5a', bass: '#5d4e75', strike: '#8e7cc3', hits: '#555' };
-  const roleOf = (n: PlayedNote) => (colours[n.role] ? n.role : (score.parts.find((p) => p.role === n.role)?.texture.kind ?? 'line'));
-  const parts: string[] = [];
-  for (const b of a.beatSheet) parts.push(`<line x1="${x(b.time)}" x2="${x(b.time)}" y1="40" y2="${H - 100}" stroke="#ddd"/><text x="${x(b.time) + 2}" y="52" font-size="10" fill="#888">${b.bar}</text>`);
-  for (const c of score.chords) parts.push(`<text x="${x(a.tempo.time((c.bar - 1) * score.beatsPerBar + c.beat - 1)) + 2}" y="30" font-size="11" fill="#333">${c.chord.symbol}</text>`);
-  for (let k = Math.ceil(lo / 12) * 12; k <= hi; k += 12) parts.push(`<line x1="${L}" x2="${W - 20}" y1="${y(k)}" y2="${y(k)}" stroke="#eee"/><text x="4" y="${y(k) + 4}" font-size="10" fill="#999">${pitchName(k)}</text>`);
-  for (const n of notes) parts.push(`<rect x="${x(n.t)}" y="${y(n.key!) - 2}" width="${Math.max(1.5, x(n.t + n.dur) - x(n.t))}" height="4" fill="${colours[roleOf(n)] ?? '#888'}" opacity="${0.35 + (0.6 * n.vel) / 127}"/>`);
-  for (const s of a.sync) parts.push(`<line x1="${x(s.time)}" x2="${x(s.time)}" y1="36" y2="${H - 100}" stroke="#2f6fd6" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${x(s.time) + 3}" y="${H - 104}" font-size="11" fill="#2f6fd6">${s.name}</text>`);
-  if (loud.length) {
-    const ly = (v: number) => H - 20 - Math.max(0, Math.min(1, (v + 40) / 35)) * 60;
-    parts.push(`<polyline points="${loud.map(([t, v]) => `${x(t).toFixed(1)},${ly(v).toFixed(1)}`).join(' ')}" fill="none" stroke="#333" stroke-width="1.2"/><text x="4" y="${H - 50}" font-size="10" fill="#666">loudness</text>`);
-  }
-  const key = Object.entries(colours).map(([r, c], i) => `<rect x="${L + i * 110}" y="${H - 14}" width="10" height="10" fill="${c}"/><text x="${L + i * 110 + 14}" y="${H - 5}" font-size="11" fill="#333">${r}</text>`).join('');
-  return { html: `<!doctype html><html><body style="margin:0;background:#fff"><svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" font-family="sans-serif">${parts.join('')}${key}</svg></body></html>`, width: W, height: H };
+function timedAutomation(lanes: Part['automate'], score: Score, a: Arrangement, start: number): Part['automate'] {
+  if (!lanes) return;
+  return Object.fromEntries(Object.entries(lanes).map(([key, points]) => {
+    const timed = points.map(([bar, v]): [number, number] => [a.tempo.time((bar - 1) * score.beatsPerBar) - start, v]);
+    const future = timed.filter(([t]) => t > 0);
+    const before = timed.filter(([t]) => t <= 0).at(-1);
+    if (before) {
+      const after = future[0], u = after ? -before[0] / (after[0] - before[0]) : 0;
+      const v = !after ? before[1] : key === 'cutoff' ? before[1] * (after[1] / before[1]) ** u : before[1] + u * (after[1] - before[1]);
+      future.unshift([0, v]);
+    }
+    return [key, future];
+  }));
 }
 
 export const musicTool: ToolDef<MusicInput> = {
@@ -125,6 +69,7 @@ export const musicTool: ToolDef<MusicInput> = {
       ctx.files.recordWrite(abs);
     }
     if (!fs.existsSync(abs)) return err(`${shown} does not exist; give doc to write it.`);
+    const [{ arrange }, { isBedScore, parseScore, ScoreError }] = await Promise.all([import('../music/arrange'), import('../music/score')]);
     let score: Score;
     try {
       score = parseScore(fs.readFileSync(abs, 'utf8'));
@@ -132,10 +77,10 @@ export const musicTool: ToolDef<MusicInput> = {
       return err(`${shown}: ${(e as Error).message}`);
     }
     const cat = catalogue();
-    const palette = cat.palettes[score.palette];
-    if (!palette) return err(`palette: ${score.palette} is not one of ${Object.keys(cat.palettes).join(', ')} (${Object.entries(cat.palettes).map(([k, v]) => `${k}: ${v.join(', ')}`).join('; ')}).`);
-    const unknown = score.parts.filter((p) => !cat.instruments[p.instrument]);
-    if (unknown.length) return err(`No instrument called ${unknown.map((p) => p.instrument).join(', ')}. The instruments: ${Object.keys(cat.instruments).join(', ')}.`);
+    const palette = Object.hasOwn(cat.palettes, score.palette) ? cat.palettes[score.palette] : cat.palettes.hybrid;
+    const usedInsts = score.parts.flatMap((p) => (p.double ? [p.instrument, p.double.instrument] : [p.instrument]));
+    const unknown = usedInsts.filter(inst => !Object.hasOwn(cat.instruments, inst));
+    if (unknown.length) return err(`No instrument called ${[...new Set(unknown)].join(', ')}. The instruments: ${Object.keys(cat.instruments).join(', ')}.`);
     // The film's moments from its cut list: those the score has not pinned are placed and reported.
     if (score.cutsFile) {
       try {
@@ -161,31 +106,156 @@ export const musicTool: ToolDef<MusicInput> = {
     ctx.files.recordWrite(beatsFile);
     const syncText = [`SYNC    ${a.report.sync.join(' ')}`, ...a.report.notes.map((l) => `        ${l}`)];
     if (input.plan) {
-      return { content: [`Timed ${shown}: ${score.bars} bars, ${a.length.toFixed(1)} s. Bar times and frames are in ${displayPath(ctx.cwd, beatsFile)}, for timing the pictures to the music.`, ...syncText].join('\n') };
+      const hasTune = score.parts.some((p) => p.role === 'tune');
+      const planLines = [
+        `Timed ${shown}: ${score.bars} bars, ${a.length.toFixed(1)} s. Bar times and frames are in ${displayPath(ctx.cwd, beatsFile)}.`,
+        ...syncText,
+        `WRITING ${a.report.writing.join(' ')}`,
+        ...(hasTune ? [`TUNE    ${a.report.tune.join(' ')}`] : []),
+        ...(a.report.ear.length ? [`EAR     ${a.report.ear.join(' ')}`] : []),
+        'PLAN    Score check complete (no audio rendered yet). Fix any WRITING/EAR issues now, then call music without plan to render WAV and check MIX.',
+      ];
+      return { content: planLines.join('\n') };
     }
 
-    const outside = [...new Set(score.parts.map((p) => p.instrument).filter((i) => !palette.includes(i)))];
     const browser = ctx.browser?.();
     if (!browser) return err('Rendering music needs Chrome, Chromium or Edge, and none was found (Settings > Tools sets its path).');
     // Every note's sample, its pitch shift and its gain; the parts by role with their seat in the mix.
     const used = new Map<string, { source: string; zone: Zone }>();
-    const parts = new Map<string, { role: string; sustained: boolean; levelDb: number; carve: number; lowpass?: number; send: number; duck?: number; notes: unknown[] }>();
+    const parts = new Map<string, RenderPart>();
+    const rrState = new Map<string, { lastT: number; count: number }>();
+    const barSlice = Array.isArray(input.bars) && input.bars.length === 2
+      ? [Math.max(1, Math.min(score.bars, Math.floor(input.bars[0]))), Math.max(1, Math.min(score.bars, Math.floor(input.bars[1])))] as [number, number]
+      : null;
+    if (barSlice && barSlice[1] < barSlice[0]) return err(`bars [${input.bars![0]}, ${input.bars![1]}] has end before start.`);
+    const sliceStartSec = barSlice ? a.tempo.time((barSlice[0] - 1) * score.beatsPerBar) : 0;
+    const sliceEndSec = barSlice ? Math.min(a.length, a.tempo.time(barSlice[1] * score.beatsPerBar) + 0.6) : a.length;
+    const activeNotes = barSlice
+      ? a.notes
+          .filter((n) => n.t + n.dur > sliceStartSec + 0.005 && n.t < sliceEndSec - 0.005)
+          .map((n) => ({ ...n, t: Math.max(0, +(n.t - sliceStartSec).toFixed(4)) }))
+      : a.notes;
+
+    const maxTempo = Math.max(score.tempo, ...score.tempoChanges.map((t) => t.tempo));
+    const fastCue = maxTempo >= 136;
     let stretched = 0;
-    for (const n of a.notes) {
+    for (const written of activeNotes) {
+      const n = written.articulation === 'pizz' && BOWED_INSTRUMENTS.has(written.instrument)
+        ? { ...written, instrument: 'pizzicato' } : written;
       const ins = cat.instruments[n.instrument];
       if (!ins) continue;
-      const pick = pickZone(ins, n.key, n.vel, n.swell);
-      if (n.key !== null && pick.zone.key !== null && Math.abs(n.key - pick.zone.key) > 4) stretched++;
-      used.set(pick.zone.sha, { source: ins.source, zone: pick.zone });
+      const rrKey = `${n.role}|${n.instrument}|${n.key ?? 'hit'}`;
+      const prevRr = rrState.get(rrKey);
+      const rrCount = prevRr && n.t - prevRr.lastT < 1.6 ? prevRr.count + 1 : 0;
+      rrState.set(rrKey, { lastT: n.t, count: rrCount });
+      const isEnsembleIns = ENSEMBLE_INSTRUMENTS.has(n.instrument);
+      const dynamicPhrase = ins.kind === 'sustained';
+      const pickOpts = { rebow: n.rebow, dur: n.dur, legato: n.legato, rr: rrCount, dynamicPhrase, ensemble: isEnsembleIns };
       const kind = score.parts.find((p) => p.role === n.role)?.texture.kind ?? 'line';
-      const seat = SEAT[n.role] ?? SEAT[kind] ?? SEAT.line;
+      const isBassIns = n.role === 'bass' || ['bass', 'sub bass', 'reese bass', 'electric bass'].includes(n.instrument);
+      const isSkinDrum = n.key === null && n.role !== 'hits';
+      const drumSeat: (typeof SEAT)[string] = {
+        level: -4.2,
+        carve: 0,
+        send: n.instrument === 'cymbal' ? 0.28 : 0.12,
+        pan: n.instrument === 'frame drum' ? -0.14 : n.instrument === 'timpani' ? 0.14 : 0,
+        duck: 0.4,
+      };
+      const seat = isBassIns ? SEAT.bass : isSkinDrum ? (SEAT[n.instrument] ?? drumSeat) : (SEAT[n.role] ?? SEAT[kind] ?? SEAT.line);
       const part = score.parts.find((p) => p.role === n.role);
       const key = `${n.role}|${n.instrument}`;
-      if (!parts.has(key)) parts.set(key, { role: n.role, sustained: ins.kind === 'sustained', levelDb: seat.level + (part?.level ?? 0), carve: seat.carve, lowpass: seat.lowpass, send: seat.send, duck: seat.duck, notes: [] });
-      const spread = kind === 'pad' && n.key !== null ? Math.max(-0.5, Math.min(0.5, (n.key - 64) / 40)) : 0;
+      const isSoloist = SOLOIST_INSTRUMENTS.has(n.instrument);
+      const isSecondaryDouble = Boolean(n.doubled && part && n.instrument !== part.instrument);
+      const extraLevel = isSecondaryDouble ? (part?.double ? (part.double.levelDb ?? -5) : -10) : 0;
+      const noiseTrim = NOISE_PERC_TRIM[n.instrument] ?? 0;
+      const rawSend = NOISE_PERC_SEND[n.instrument] ?? seat.send;
+      const tightRhythm = fastCue && (kind === 'ostinato' || kind === 'dance' || kind === 'strike' || isBassIns || (isSkinDrum && n.instrument !== 'cymbal'));
+      const effSend = tightRhythm ? +(rawSend * 0.76).toFixed(3) : rawSend;
+      const depth: 'front' | 'mid' | 'back' =
+        n.role === 'tune' || n.role === 'counter'
+          ? 'front'
+          : kind === 'pad' || isEnsembleIns || n.instrument === 'horn' || n.instrument === 'cymbal'
+            ? 'back'
+            : 'mid';
+      if (!parts.has(key)) parts.set(key, { role: n.role, instrument: n.instrument, sustained: ins.kind === 'sustained', unpitched: n.key === null, soloist: isSoloist, recordedVib: RECORDED_VIB_INSTRUMENTS.has(n.instrument), bowed: BOWED_INSTRUMENTS.has(n.instrument), depth, levelDb: seat.level + (part?.level ?? 0) + extraLevel + noiseTrim, carve: seat.carve, lowpass: seat.lowpass, eq: INSTRUMENT_EQ[n.instrument], send: part?.fx?.reverbSend ?? effSend, duck: seat.duck,
+        sound: part?.sound, fx: part?.fx, automate: timedAutomation(part?.automate, score, a, sliceStartSec), notes: [] });
+      const spread = n.key === null || n.role === 'bass'
+        ? 0
+        : kind === 'pad'
+          ? Math.max(-0.5, Math.min(0.5, (n.key - 64) / 36))
+          : KEYBOARD_SPREAD_INSTRUMENTS.has(n.instrument)
+            ? Math.max(-0.32, Math.min(0.32, (n.key - 64) / (n.role === 'tune' ? 68 : 48)))
+            : kind === 'arp' || kind === 'ostinato' || kind === 'dance' || kind === 'strike'
+              ? Math.max(-0.22, Math.min(0.22, (n.key - 60) / 60))
+              : 0;
       // Libraries record at levels 25 dB apart: every instrument first comes to one reference, then the mix seats it.
+      const panOverride = part?.sound?.pan !== undefined || part?.automate?.pan;
+      const basePan = (panOverride ? 0 : seat.pan) + (isSecondaryDouble ? 0.16 : 0) + spread;
+      const modeled = ins.source === 'favilla-synth-v33' ? n.instrument : BOWED_INSTRUMENTS.has(written.instrument)
+        ? (written.instrument === 'cello' || written.instrument === 'viola' ? 'modeled cello' : 'modeled violin') : undefined;
+      const blend = !modeled ? 0 : !ins.zones.length ? 1 : (part?.sound?.modelBlend ?? 0);
+      if (blend > 0) {
+        parts.get(key)!.notes.push({ ...n, synth: modeled, gainDb: 20 * Math.log10(blend), seed: rrCount,
+          release: part?.sound?.release ?? 1, pan: basePan });
+        if (blend === 1) continue;
+      }
+      const pick = pickZone(ins, n.key, n.vel, n.swell, pickOpts);
+      if (n.key !== null && pick.zone.key !== null && Math.abs(n.key - pick.zone.key) > 4) stretched++;
       const calibrate = REFERENCE_DB - (ins.level ?? REFERENCE_DB);
-      parts.get(key)!.notes.push({ url: `/z/${pick.zone.sha}`, rate: pick.rate, gainDb: pick.gainDb + calibrate, t: n.t, dur: n.swell ?? n.dur, attack: ins.kind === 'sustained' ? (ins.attack ?? 0.1) : 0.003, release: ins.release ?? 0.3, pan: seat.pan + spread });
+      const crispRel = KEYBOARD_SPREAD_INSTRUMENTS.has(n.instrument) ? Math.min(ins.release ?? 0.25, 0.145) : Math.min(ins.release ?? 0.2, 0.085);
+      const minBodyDur = ins.kind === 'hit' && n.instrument !== 'shaker'
+        ? (n.instrument === 'cymbal' ? 1.4 : n.instrument === 'timpani' ? 0.52 : n.instrument === 'bass drum' ? 0.38 : 0.26)
+        : n.instrument === 'spiccato'
+          ? 0.135
+          : n.instrument === 'pizzicato'
+            ? 0.155
+            : 0;
+      const effDur = n.instrument === 'shaker' ? Math.min(n.dur, 0.082) : (n.swell ?? Math.max(n.dur, minBodyDur));
+      const vibCents = RECORDED_VIB_INSTRUMENTS.has(n.instrument) ? 0 : n.instrument === 'clarinet' || n.instrument === 'horn' ? 4 : 8;
+      const deskBlend = Boolean(pick.blend && !pick.blend.cc1 && ins.kind === 'sustained');
+      const advance = attackAdvance(n.t, pick.leadCompSec ?? 0, Boolean(barSlice));
+      const baseNote = {
+        articulation: n.articulation, glideFromPitch: n.glideFromPitch, glideSec: n.glideSec,
+        key: n.key,
+        vel: n.vel,
+        t: n.t - advance,
+        dur: effDur + advance,
+        attack: part?.sound?.attack ?? (ins.kind === 'sustained'
+          ? (n.crisp ? 0.024 : Math.min(ins.attack ?? 0.045, 0.085))
+          : 0.003),
+        release: part?.sound?.release ?? (ins.kind === 'hit' ? (ins.release ?? 0.32) : n.crisp ? crispRel : (ins.release ?? 0.3)),
+        pan: deskBlend ? basePan - 0.01 : basePan,
+        ...(n.legato ? { legato: true } : {}),
+        ...(n.phraseEnd ? { phraseEnd: true } : {}),
+        ...(n.crisp ? { crisp: true } : {}),
+        ...(n.rebow ? { rebow: true } : {}),
+        ...(n.exprStart !== undefined ? { exprStart: n.exprStart, exprPeak: n.exprPeak, exprEnd: n.exprEnd } : {}),
+        ...(isSoloist && vibCents > 0 ? { vibCents, vibRate: +(((n.key ?? 60) * 7 % 11) / 11).toFixed(2) } : {}),
+      };
+      const schedule = (layer: Pick, pan: number, cc1Layer?: 'soft' | 'loud') => {
+        const mate = isEnsembleIns ? pickEnsembleMate(ins, layer, n.key, n.vel, pickOpts) : undefined;
+        for (const voice of mate ? [layer, mate] : [layer]) {
+          used.set(voice.zone.sha, { source: ins.source, zone: voice.zone });
+          const side = mate ? (voice === mate ? 1 : -1) : 0;
+          const note = { ...baseNote, pan: pan + side * 0.38, cc1Layer,
+            url: `/z/${voice.zone.sha}`, zoneKey: voice.zone.key, rate: voice.rate,
+            fromRate: n.fromKey !== undefined && voice.zone.key !== null ? 2 ** ((n.fromKey - voice.zone.key) / 12) : undefined,
+            offset: voice.offset, detuneCents: (voice.detuneCents ?? 0) + side * 2.2 + (part?.sound?.detune ?? 0) * 12,
+            gainDb: voice.gainDb + calibrate - (mate ? 2.2 : 0) + 20 * Math.log10(1 - blend), calibDb: (voice.zoneTrimDb ?? 0) + calibrate,
+            ...(deskBlend && layer !== pick ? { layerGroup: 'desk' } : {}),
+          };
+          const unison = part?.sound?.unison ?? 0;
+          const notes = parts.get(key)!.notes;
+          if (unison > 0) {
+            note.gainDb -= 20 * Math.log10(1 + unison);
+            for (const hand of [-1, 1]) notes.push({ ...note, gainDb: note.gainDb + 20 * Math.log10(unison / 2),
+              detuneCents: note.detuneCents + hand * (4 + 9 * unison), pan: Math.max(-1, Math.min(1, note.pan + hand * .33)) });
+          }
+          notes.push(note);
+        }
+      };
+      schedule(pick, baseNote.pan, pick.blend?.cc1 ? 'soft' : undefined);
+      if (pick.blend) schedule(pick.blend, basePan + (deskBlend ? 0.09 : 0), pick.blend.cc1 ? 'loud' : undefined);
     }
     let fetched: { files: Map<string, string>; fetched: number; bytes: number };
     try {
@@ -193,20 +263,36 @@ export const musicTool: ToolDef<MusicInput> = {
     } catch (e) {
       return err(`The instruments could not be fetched: ${(e as Error).message}. They come from GitHub the first time; check the network or the proxy.`);
     }
-    const out = resolvePath(ctx.cwd, input.out ?? `${stem}.wav`);
+    const defaultWav = barSlice ? `${stem}.bars-${barSlice[0]}-${barSlice[1]}.wav` : `${stem}.wav`;
+    const out = resolvePath(ctx.cwd, input.out ?? defaultWav);
     ctx.checkpoints.capture(ctx.turn, out);
-    const server = await serve(fetched.files, out);
-    let m: { seconds: number; lufs: number; truePeak: number; range: number; limited: number; highShare: number; front: { role: string; median: number; worst: number; over: number; overall: number }[]; apart?: { role: string; overall: number }[]; shortTerm: [number, number][]; samples: number };
+    const renderSpanSec = barSlice ? Math.max(0.5, +(sliceEndSec - sliceStartSec).toFixed(3)) : a.length;
+    const wavBytes = 44 + Math.max(1, Math.round(renderSpanSec * 48000)) * 6;
+    const server = await serveMusicRender(fetched.files, wavBytes);
+    let m: { seconds: number; lufs: number; truePeak: number; range: number; limited: number; highShare: number; mudShare?: number; specStrip?: number[][]; clicks?: number; seamDb?: number; front: { role: string; median: number; worst: number; over: number; overall: number }[]; apart?: { role: string; overall: number }[]; shortTerm: [number, number][]; samples: number };
     try {
-      const tune = a.notes.filter((n) => n.role === 'tune');
-      const job = { tuneSpans: tune.map((n) => [n.t, n.t + 0.5 * n.dur]), tuneNotes: tune.map((n) => [n.t, n.dur]), length: a.length, room: score.room, lufs: score.loudness.lufs, peak: score.loudness.peak, fade: score.end.fade, out: `${server.base}/out`, parts: [...parts.values()] };
-      m = (await browser.evaluatePage(`${server.base}/render.html`, `window.__music(${JSON.stringify(job)})`, 600_000)) as typeof m;
+      const tune = activeNotes.filter((n) => n.role === 'tune' && !n.doubled);
+      const loopStartSec = !barSlice && score.loop && score.loopFrom && score.loopFrom > 1 ? a.tempo.time((score.loopFrom - 1) * score.beatsPerBar) : 0;
+      const tempos = a.tempo.segments.map(s => [Math.max(0, s.fromTime - sliceStartSec), s.bpm]);
+      const job = { base: server.base, tempos, tempo: score.tempo, master: score.master, tuneSpans: tune.map((n) => [n.t, n.t + 0.5 * n.dur]), tuneNotes: tune.map((n) => [n.t, +(n.t + n.dur).toFixed(4)]), length: renderSpanSec, loop: barSlice ? false : score.loop, loopStartSec, room: score.room, lufs: score.loudness.lufs, peak: score.loudness.peak, fade: barSlice ? Math.min(0.25, score.end.fade) : score.end.fade, parts: [...parts.values()] };
+      const engineHtml = loadMusicEngineHtml();
+      const warmRes = await browser.paint(engineHtml, {
+        width: 32,
+        height: 32,
+        warmKey: 'music-engine',
+        skipShot: true,
+        probe: `window.__music(${JSON.stringify(job)})`,
+      });
+      m = warmRes.probe as typeof m;
     } catch (e) {
       return err(`Rendering failed: ${(e as Error).message.slice(0, 600)}`);
     } finally {
       server.close();
     }
-    if (!server.received() || !fs.existsSync(out)) return err('Rendering finished but no sound came back.');
+    const wav = server.received();
+    if (!wav) return err('Rendering finished but no sound came back.');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, wav);
     ctx.files.recordWrite(out);
 
     const isBed = isBedScore(score);
@@ -216,33 +302,54 @@ export const musicTool: ToolDef<MusicInput> = {
     const inFront = isBed ? [] : front.filter((f) => f.role !== 'answer' && (f.worst < 3 || f.over > 0.02));
     const gap = score.loudness.lufs - m.lufs;
     const atCeiling = m.truePeak >= score.loudness.peak - 0.2 && gap >= 0.25 && gap <= 4.5;
+    const earLines = [...a.report.ear];
+    if (!isBed && score.bars >= 8 && m.shortTerm.length >= 4) {
+      const qCount = 4;
+      const qLufs: { label: string; lufs: number }[] = [];
+      for (let q = 0; q < qCount; q++) {
+        const b0 = Math.floor((q * score.bars) / qCount) + 1;
+        const b1 = Math.floor(((q + 1) * score.bars) / qCount);
+        const t0 = a.tempo.time((b0 - 1) * score.beatsPerBar);
+        const t1 = a.tempo.time(b1 * score.beatsPerBar);
+        const pts = m.shortTerm.filter(([ts, lv]) => ts >= t0 && ts <= t1 + 0.5 && lv > -60);
+        if (pts.length) qLufs.push({ label: `${b0}-${b1}`, lufs: +(pts.reduce((s, [, lv]) => s + lv, 0) / pts.length).toFixed(1) });
+      }
+      if (qLufs.length >= 3) {
+        const span = +(Math.max(...qLufs.map((q) => q.lufs)) - Math.min(...qLufs.map((q) => q.lufs))).toFixed(1);
+        earLines.push(`Loudness arc: ${qLufs.map((q) => `bars ${q.label} ${q.lufs} LUFS`).join(' -> ')}${span < 2.5 ? ` (only ${span} LU contrast across sections; vary part entries or dynamics so tension builds and releases)` : ''}.`);
+      }
+    }
     const mix = [
-      `${m.lufs.toFixed(1)} LUFS (target ${score.loudness.lufs}${atCeiling ? `; at the ${score.loudness.peak} dBTP peak ceiling, ${gap.toFixed(1)} LU below target — ready to deliver, do not keep re-rendering for loudness` : ''}), true peak ${m.truePeak.toFixed(1)} dBTP (ceiling ${score.loudness.peak}); 3 s loudness range ${m.range.toFixed(1)} dB${!isBed && m.range > 15 ? ' (wide: the quiet bars may vanish on a phone speaker)' : ''}; ${(m.highShare * 100).toFixed(1)}% of the energy above 8 kHz${m.limited > (atCeiling ? 0.06 : 0.02) ? `; the limiter worked on ${(m.limited * 100).toFixed(0)}% of the samples (thin the loudest bars)` : ''}.`,
+      `${m.lufs.toFixed(1)} LUFS (target ${score.loudness.lufs}${atCeiling ? `; at the ${score.loudness.peak} dBTP peak ceiling, ${gap.toFixed(1)} LU below target — ready to deliver, do not keep re-rendering for loudness` : ''}), true peak ${m.truePeak.toFixed(1)} dBTP (ceiling ${score.loudness.peak}); 3 s loudness range ${m.range.toFixed(1)} dB${!isBed && m.range > 15 ? ' (wide: the quiet bars may vanish on a phone speaker)' : ''}; ${(m.highShare * 100).toFixed(1)}% of the energy above 8 kHz${(m.mudShare ?? 0) > 0.46 ? `; ${((m.mudShare ?? 0) * 100).toFixed(0)}% in 180-420 Hz low-mids (cloudy: thin low-mid inner chord voicings or pad density if muddy)` : ''}${m.limited > (atCeiling ? 0.06 : 0.02) ? `; the limiter worked on ${(m.limited * 100).toFixed(0)}% of the samples (thin the loudest bars)` : ''}${m.clicks ? `; ${m.clicks} click jump(s) detected` : ''}${score.loop && m.seamDb !== undefined ? `; loop seam ${m.seamDb.toFixed(1)} dBFS${m.seamDb <= -36 ? ' (seamless)' : ' (audible wrap step)'}` : ''}.`,
       isBed
         ? 'Voiceover bed balance: accompaniment-over-tune checks are off so soft textures stay warm under speech.'
         : inFront.length
           ? `In front of the tune where the ear follows it: ${inFront.map((f) => `${f.role} (${f.worst.toFixed(0)} dB under it at its closest${f.over > 0.02 ? `, over it ${Math.round(f.over * 100)}% of the time` : ''})`).join(', ')}: lower that part's level, thin it, or move it away from the tune's register.`
-          : 'Nothing in front of the tune.',
+          : score.groove && !hasTune ? 'Groove mix without a lead tune.' : 'Nothing in front of the tune.',
       !isBed && front.length ? `Each part under the tune where the ear follows it (1-4 kHz, typical/closest; 8 dB or more keeps the tune in front) and overall: ${front.map((f) => `${f.role} ${f.median.toFixed(0)}/${f.worst.toFixed(0)} dB, ${f.overall.toFixed(0)} dB overall`).join('; ')}.${front.some((f) => f.overall > 18) ? ` ${front.filter((f) => f.overall > 18).map((f) => f.role).join(', ')} barely heard: raise its level.` : ''}` : '',
       !isBed && m.apart?.length ? `Speaking in the tune's gaps: ${m.apart.map((x) => `${x.role} ${x.overall.toFixed(0)} dB under the tune when it speaks`).join('; ')}.` : '',
     ].filter(Boolean);
     const credits = [...new Set([...used.values()].map((u) => u.source))].map((s) => cat.sources[s]?.credit).filter(Boolean);
-    const sounds = `${[...new Set(score.parts.map((p) => p.instrument))].join(', ')}${outside.length ? ` (${outside.join(', ')} from outside the ${score.palette} palette: one family of sounds per piece)` : ''}; ${m.samples} samples${fetched.fetched ? `, ${fetched.fetched} fetched now (${(fetched.bytes / 1e6).toFixed(1)} MB)` : ''}${stretched ? `; ${stretched} note${stretched === 1 ? '' : 's'} pitched more than 4 semitones from its sample` : ''}. Credits: ${credits.join('; ')}.`;
+    const sounds = `${[...new Set(score.parts.map((p) => p.instrument))].join(', ')}; ${m.samples} recorded samples${fetched.fetched ? `, ${fetched.fetched} fetched now (${(fetched.bytes / 1e6).toFixed(1)} MB)` : ''}${stretched ? `; ${stretched} note${stretched === 1 ? '' : 's'} pitched more than 4 semitones from its sample` : ''}.${credits.length ? ` Credits: ${credits.join('; ')}.` : ''}`;
+    const renderedSpan = barSlice ? +(sliceEndSec - sliceStartSec).toFixed(1) : +a.length.toFixed(1);
     const lines = [
-      `Rendered ${displayPath(ctx.cwd, out)} (${a.length.toFixed(1)} s, 48 kHz, 24-bit) in ${m.seconds.toFixed(0)} s, and ${displayPath(ctx.cwd, beatsFile)} (bar times and frames).`,
+      `Rendered ${displayPath(ctx.cwd, out)}${barSlice ? ` (audition bars ${barSlice[0]}-${barSlice[1]})` : ''} (${renderedSpan.toFixed(1)} s, 48 kHz, 24-bit) in ${m.seconds.toFixed(1)} s, and ${displayPath(ctx.cwd, beatsFile)} (bar times and frames).`,
       ...syncText,
       `WRITING ${a.report.writing.join(' ')}`,
       ...(hasTune ? [`TUNE    ${a.report.tune.join(' ')}`] : []),
+      ...(earLines.length ? [`EAR     ${earLines.join(' ')}`] : []),
       `MIX     ${mix.join(' ')}`,
       `SOUNDS  ${sounds}`,
       isBed && !hasTune
         ? 'What no number judges: whether the bed stays warm and steady without pulling attention from speech.'
+        : score.groove && !hasTune ? 'Listen for the pulse and the space between the hits.'
         : 'What no number judges: whether the tune is good and fun to hum. Read the music skill\'s list before calling it done; the person\'s ear decides.',
     ];
     let images: ImagePart[] | undefined;
     if (ctx.model.vision) {
       try {
-        const page = rollPage(score, a, m.shortTerm);
+        const mappedLoud = barSlice ? m.shortTerm.map(([t, v]) => [+(t + sliceStartSec).toFixed(2), v] as [number, number]) : m.shortTerm;
+        const page = rollPage(score, a, mappedLoud, barSlice ? undefined : m.specStrip);
         const shot = await browser.paint(page.html, { width: page.width, height: page.height });
         images = [{ type: 'image', mediaType: 'image/png', data: shot.png.toString('base64'), name: `${path.basename(stem)} piano roll` }];
         lines[0] += ' The piano roll is attached.';

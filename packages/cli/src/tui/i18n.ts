@@ -3,7 +3,7 @@
  * names, effort levels, file paths, commands, keys) are never translated. Notices from the engine carry their
  * English template as `key`, so they are translated here too.
  */
-import { extensionString } from '@favilla/core';
+import { extensionString } from '@favilla/core/extensions/registry';
 import { catastropheZh } from '@favilla/core/guard/i18n';
 import { coreWords, FALLBACK, isLanguage, languageForLocale, settingText, sharedZh, type Language, type SettingsMessage, type SettingsNotice } from '@favilla/core/i18n';
 import de from './locales/de';
@@ -68,6 +68,27 @@ export const zh: Record<string, string> = {
   ...catastropheZh,
   ...sharedZh,
   Working: '运行中',
+  'inspect background shell jobs, read output or stop a command': '查看后台 Shell 任务、读取输出或停止命令',
+  'rename this session: /rename TITLE': '重命名当前会话：/rename 标题',
+  'choose a voice and answer format': '选择回答语气和格式',
+  'Voice and answer format': '回答语气和格式',
+  'Answer format': '回答格式',
+  'Usage: /rename TITLE': '用法：/rename 标题',
+  natural: '自然',
+  structured: '结构化',
+  prose: '散文',
+  '── Background shell {id} returned · continuing ──': '── 后台 Shell {id} 已返回 · 自动继续 ──',
+  'No background shell jobs.': '没有后台 Shell 任务。',
+  'Background shell jobs': '后台 Shell 任务',
+  'View output': '查看输出',
+  'Stop command': '停止命令',
+  'Stop requested.': '已请求停止。',
+  'This command is no longer running.': '命令已结束。',
+  'No output yet.': '暂无输出。',
+  running: '运行中',
+  ended: '已结束',
+  previous: '此前运行',
+  unavailable: '不可用',
   'The background sub-agent "{n}" is done.': '后台 Sub-agent「{n}」已完成。',
   'SillyTavern presets: /preset lists them, /preset import FILE, use NAME, inherit, none, show, copy, delete; --global for every folder': 'SillyTavern 预设：/preset 列出，/preset import FILE、use NAME、inherit、none、show、copy、delete，--global 作用于所有文件夹',
   prompts: '条提示词',
@@ -220,6 +241,7 @@ export const zh: Record<string, string> = {
   session: '会话',
   'branch of': '分支自',
   account: '账号',
+  'not signed in to ChatGPT': '未登录 ChatGPT',
   limits: '额度',
   approvals: '命令确认',
   shell: 'shell',
@@ -227,7 +249,6 @@ export const zh: Record<string, string> = {
   requests: '次请求',
   cached: '命中缓存',
   current: '当前',
-  'security key ✓': '安全密钥 ✓',
   'in {n}': '输入 {n}',
   'out {n}': '输出 {n}',
   'not run': '未运行',
@@ -269,7 +290,7 @@ export const zh: Record<string, string> = {
 
 
   // Commands.
-  'No configured providers. Set an API key in /settings or in its environment variable.': '尚未配置供应商。请在 /settings 或环境变量中设置 API 密钥。',
+  'No configured providers. Use /login or set an API key.': '尚未配置供应商。运行 /login 登录，或设置 API 密钥。',
   'Switch model': '切换模型',
   'This model has no reasoning effort setting.': '当前模型不支持设置思考强度。',
   'This session has not changed any files (in this run).': '当前会话在本次运行中尚未修改文件。',
@@ -279,6 +300,7 @@ export const zh: Record<string, string> = {
   'No file changes to undo.': '没有可撤销的文件改动。',
   'No other sessions in this folder.': '当前文件夹暂无其他会话。',
   'Resume a session': '恢复会话',
+  'Opening the browser to sign in to ChatGPT…': '正在打开浏览器登录 ChatGPT…',
   Usage: '用量',
   'Unknown command {n}. /help lists them; // at the start sends a message that begins with /.': '未知命令 {n}。输入 /help 查看命令列表，开头输入 // 可发送以 / 开头的消息。',
   'switch model': '切换模型',
@@ -299,6 +321,8 @@ export const zh: Record<string, string> = {
   'model, limits, folder, settings': '模型、额度、文件夹、设置',
   'language, approvals, web search, browser': '语言、命令确认、联网搜索、浏览器',
   'tokens, cache and cost': 'token、缓存与费用',
+  'sign in with ChatGPT (passkeys and security keys work)': '用 ChatGPT 登录，支持通行密钥和安全密钥',
+  'ChatGPT cyber access program on/off': '开关 ChatGPT 网络安全访问计划',
   'keys and commands': '快捷键与命令',
   quit: '退出',
 
@@ -399,6 +423,13 @@ export const zh: Record<string, string> = {
   'Nothing to try again: the last turn did not fail.': '上一轮没有失败，无需重试。',
   'try a failed turn again from where it stopped': '从中断处重试失败的一轮',
   '… 1 line above': '… 上方还有 1 行',
+  Context: '上下文',
+  Tokens: 'token',
+  Speed: '速度',
+  Cost: '花费',
+  '{n} last': '最近 {n}',
+  '{n} avg': '平均 {n}',
+  'no price configured': '未配置价格',
 };
 
 /** The terminal's words by language; Chinese is the table above, the others are filled from it by the model. */

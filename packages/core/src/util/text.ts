@@ -269,12 +269,42 @@ export function oneLine(text: string, max = 120): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+/**
+ * Flatten a shell command onto one line while folding multi-line heredoc bodies (`<<'PY' ... PY`)
+ * and separating newline-joined statements with `; ` so trailing test/check commands stay visible.
+ */
+export function compactShellCommand(command: string, max = 180): string {
+  if (!command) return '';
+  const folded = command.replace(
+    /(<<-?\s*)(['"]?)([A-Za-z_]\w*)\2([^\r\n]*)\r?\n[\s\S]*?\r?\n[ \t]*\3(?=[ \t]*(?:\r?\n|$))/g,
+    (_, op: string, q: string, tag: string, rest: string) => `${op}${q}${tag}${q} … ${tag}${rest}`,
+  );
+  const lines = folded
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  const joined = lines
+    .reduce((acc, line) => {
+      if (!acc) return line;
+      if (/(?:&&|\|\||[;|\\{[(])$/.test(acc)) return `${acc} ${line}`;
+      return `${acc}; ${line}`;
+    }, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (joined.length <= max) return joined;
+  if (max < 16) return oneLine(joined, max);
+  const tailLen = Math.floor((max - 1) * 0.55);
+  const headLen = max - 1 - tailLen;
+  return `${joined.slice(0, headLen).trimEnd()}…${joined.slice(joined.length - tailLen).trimStart()}`;
+}
+
 export function isProbablyBinary(buf: Buffer): boolean {
   const len = Math.min(buf.length, 8000);
   let suspicious = 0;
   for (let i = 0; i < len; i++) {
     const c = buf[i];
     if (c === 0) return true;
+    if (c === 27 && i + 1 < len && buf[i + 1] >= 32 && buf[i + 1] <= 126) continue;
     if (c < 7 || (c > 13 && c < 32)) suspicious++;
   }
   return len > 0 && suspicious / len > 0.1;

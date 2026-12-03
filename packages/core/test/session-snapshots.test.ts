@@ -1,10 +1,13 @@
 import fs from 'node:fs';
+import { channel } from 'node:diagnostics_channel';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Deferred } from '../src/util/async';
+import { Shadow } from '../src/agent/shadow';
+import { adapterFor, ProviderError } from '../src/providers';
 
 // A whole turn against a scripted model: a command changes files, the turn's undo puts them back.
 process.env.FAVILLA_FOLDER_SNAPSHOTS = '1';
@@ -14,18 +17,19 @@ const project = path.join(home, 'project');
 fs.mkdirSync(project, { recursive: true });
 fs.writeFileSync(path.join(project, 'notes.txt'), 'first draft\n');
 
-type Reply = { text?: string; call?: { name: string; args: Record<string, unknown> } };
+type Reply = { text?: string; call?: { name: string; args: Record<string, unknown> }; ready?: () => Promise<unknown> | null };
 let script: Reply[] = [];
 const fake = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
-  req.on('end', () => {
+  req.on('end', async () => {
     if (req.url?.endsWith('/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ data: [{ id: 'm1' }] }));
       return;
     }
     const r = script.shift() ?? { text: 'Done.' };
+    if (r.ready) await r.ready();
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const chunk = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
     if (r.call) {
@@ -57,6 +61,21 @@ afterAll(async () => {
 });
 
 describe('undo after a turn whose command changed files', () => {
+  it('settles an unsent turn without starting Git and retries the cold folder on the next send', async () => {
+    const cwd = fs.mkdtempSync(path.join(home, 'unsent-'));
+    const s = await rt.start({ cwd, model: 'fake/m1' });
+    const transport = vi.spyOn(adapterFor('openai-chat'), 'stream').mockRejectedValueOnce(new ProviderError('auth', 'fixture', { retryable: false }));
+    const snapshots = vi.spyOn(Shadow.prototype, 'snapshot');
+    try {
+      await s.send('First message.');
+      await s['pointEnd'];
+      expect(snapshots).not.toHaveBeenCalled();
+      script = [{ text: 'Done.', ready: () => s['pointTaken'] }];
+      await s.send('Try again.');
+      await s['pointEnd'];
+      expect(snapshots.mock.calls.filter(([, background]) => background)).toHaveLength(1);
+    } finally { transport.mockRestore(); snapshots.mockRestore(); }
+  });
   it('holds a new turn until an asynchronous restore has finished', async () => {
     const cwd = fs.mkdtempSync(path.join(home, 'restore-race-'));
     const s = await rt.start({ cwd, model: 'fake/m1' });
@@ -69,6 +88,7 @@ describe('undo after a turn whose command changed files', () => {
     const undo = s.undoFiles('turn');
     await entered.promise;
     const next = s.send('Read the restored notes.');
+    script = [{ text: 'Done.', ready: () => s['pointTaken'] }];
     expect(s.queued.map(q => q.text)).toContain('Read the restored notes.');
     await expect(s.undoFiles('turn')).rejects.toThrow(/wait/i);
     released.resolve([]);
@@ -78,10 +98,21 @@ describe('undo after a turn whose command changed files', () => {
     await s['pointEnd'];
   });
 
-  it('puts back what the command changed and removes what it made, with no file tool involved', async () => {
-    script = [{ call: { name: 'shell', args: { command: 'echo rewritten > notes.txt && echo made > extra.txt' } } }, { text: 'Changed them.' }];
+  it('puts back command-only changes when the starting snapshot was ready before the model replied', async () => {
     const s = await rt.start({ cwd: project, model: 'fake/m1', effort: 'medium' });
-    await s.send('Rewrite the notes.');
+    script = [{ ready: () => s['pointTaken'], call: { name: 'shell', args: { command: 'echo rewritten > notes.txt && echo made > extra.txt' } } }, { text: 'Changed them.' }];
+    const wire = channel('undici:request:bodySent');
+    const snapshots = vi.spyOn(Shadow.prototype, 'snapshot');
+    const atSend: number[] = [];
+    const sent = (event: unknown) => {
+      if ((event as { request: { path: string } }).request.path.endsWith('/chat/completions')) atSend.push(snapshots.mock.calls.length);
+    };
+    wire.subscribe(sent);
+    try {
+      await s.send('Rewrite the notes.');
+      expect(atSend[0]).toBe(0);
+      expect(snapshots.mock.calls[0]).toEqual([expect.stringMatching(/^before /), true]);
+    } finally { wire.unsubscribe(sent); snapshots.mockRestore(); }
     expect(fs.readFileSync(path.join(project, 'notes.txt'), 'utf8').trim()).toBe('rewritten');
     expect(fs.existsSync(path.join(project, 'extra.txt'))).toBe(true);
     // The turn's after snapshot comes in once the turn is over; undo waits for it.

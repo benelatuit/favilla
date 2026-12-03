@@ -6,6 +6,8 @@ import type { ToolResultPart } from '../../lib/types';
 export interface SessionScopeValue {
   sessionId?: string;
   cwd: string;
+  /** The user's home folder, which a path outside the project is told from as ~. */
+  home?: string;
   getResults: () => ReadonlyMap<string, ToolResultPart>;
 }
 
@@ -24,6 +26,7 @@ export function SessionScopeProvider({
 }) {
   const parentScope = useContext(SessionScopeContext);
   const fallbackCwd = useStore((s) => s.session?.meta.cwd ?? s.folder);
+  const home = useStore((s) => s.info?.home);
   const resolvedCwd = cwd ?? (parentScope && parentScope.sessionId === sessionId ? parentScope.cwd : fallbackCwd);
   const resultsRef = useRef(results);
   resultsRef.current = results;
@@ -31,9 +34,10 @@ export function SessionScopeProvider({
     () => ({
       sessionId,
       cwd: resolvedCwd,
+      home,
       getResults: () => resultsRef.current ?? getState().results,
     }),
-    [sessionId, resolvedCwd],
+    [sessionId, resolvedCwd, home],
   );
   return (
     <OwnerSession.Provider value={sessionId}>
@@ -50,6 +54,7 @@ export function useSessionScope(): SessionScopeValue {
   return {
     sessionId: owner ?? st.session?.meta.id,
     cwd: st.session?.meta.cwd ?? st.folder,
+    home: st.info?.home,
     getResults: () => getState().results,
   };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../src/types';
 import { failingTests, workRecord } from '../src/context/record';
+import { planPrune } from '../src/context/prune';
 
 const call = (id: string, name: string, input?: Record<string, unknown>): Message => ({ id: `a${id}`, role: 'assistant', parts: [{ type: 'tool_call', id, name, input: input as Record<string, unknown> }], time: 1 });
 const result = (id: string, name: string, content: string, isError = false): Message => ({ id: `r${id}`, role: 'user', origin: 'tool', parts: [{ type: 'tool_result', callId: id, name, content, isError }], time: 1 });
@@ -225,5 +226,63 @@ describe('when more than sixty files are touched', () => {
     expect(text).toContain('`node --test test/core.test.mjs` (2 runs): exit 0, # fail 0. The first: exit 1, failing: handles boundary window (recall call_id suite_fail)');
     expect(text).not.toContain('src/old_probe.ts');
     expect(text).toContain('`grep -n "tok_44" src/index.ts`');
+  });
+
+  it('preserves recent passing build/test verification commands even when 35 earlier one-off probes failed', () => {
+    const msgs: Message[] = [
+      ...Array.from({ length: 35 }, (_, i) => [
+        call(`bad_${i}`, 'shell', { command: `python -c "bad_${i}"` }),
+        result(`bad_${i}`, 'shell', `SyntaxError: bad_${i}\n[exit 1 · 0.02s]`, true),
+      ]).flat(),
+      call('tc_ok', 'shell', { command: 'pnpm typecheck' }),
+      result('tc_ok', 'shell', '> tsc --noEmit\n[exit 0 · 1.2s]'),
+      call('vt_ok', 'shell', { command: 'npx vitest run test/core.test.ts' }),
+      result('vt_ok', 'shell', 'Test Files  1 passed (1)\n[exit 0 · 0.8s]'),
+      ...Array.from({ length: 15 }, (_, i) => [
+        call(`ls_${i}`, 'shell', { command: `ls dir_${i}` }),
+        result(`ls_${i}`, 'shell', `a.ts\n[exit 0 · 0.01s]`),
+      ]).flat(),
+    ];
+    const text = workRecord(msgs);
+    expect(text).toContain('`pnpm typecheck`: exit 0');
+    expect(text).toContain('`npx vitest run test/core.test.ts`: exit 0');
+  });
+
+  it('marks earlier ranged or pre-overwrite reads as superseded when a later whole-file read or write lands', () => {
+    const big = Array.from({ length: 80 }, (_, i) => `${i + 1}\tconst line_${i} = ${i};`).join('\n');
+    const msgs: Message[] = [
+      call('r_part', 'read', { paths: ['src/app.ts:1-40'] }),
+      result('r_part', 'read', big),
+      call('r_old_cfg', 'read', { paths: ['src/config.ts'] }),
+      result('r_old_cfg', 'read', big),
+      call('r_untouched', 'read', { paths: ['src/keep.ts:1-40'] }),
+      result('r_untouched', 'read', big),
+      call('r_whole', 'read', { paths: ['src/app.ts'] }),
+      result('r_whole', 'read', big),
+      call('w_cfg', 'write', { path: 'src/config.ts', content: 'export const x = 2;\n' }),
+      result('w_cfg', 'write', 'Wrote src/config.ts'),
+      call('tail1', 'shell', { command: 'echo 1' }),
+      result('tail1', 'shell', '1'),
+      call('tail2', 'shell', { command: 'echo 2' }),
+      result('tail2', 'shell', '2'),
+    ];
+    const pruned = planPrune(msgs, 0, 2);
+    const ids = pruned.map((p) => p.callId);
+    expect(ids).toContain('r_part');
+    expect(ids).toContain('r_old_cfg');
+    expect(ids).not.toContain('r_untouched');
+  });
+
+  it('records checkpoint restores and git restore rollbacks in workRecord while staying silent when none occurred', () => {
+    const cleanText = workRecord([call('r1', 'read', { path: 'a.ts' }), result('r1', 'read', '1\tconst a = 1;')]);
+    expect(cleanText).not.toContain('Rolled back earlier attempts');
+
+    const rolledText = workRecord([
+      call('cp1', 'checkpoint', { action: 'restore', point: 'turn-3', paths: ['src/parser.ts'] }),
+      result('cp1', 'checkpoint', 'Restored src/parser.ts'),
+      call('sh1', 'shell', { command: 'git restore src/cache.ts' }),
+      result('sh1', 'shell', '[exit 0 · 0.05s]'),
+    ]);
+    expect(rolledText).toContain('Rolled back earlier attempts: checkpoint turn-3 (src/parser.ts); `git restore src/cache.ts` (recall call_id sh1)');
   });
 });

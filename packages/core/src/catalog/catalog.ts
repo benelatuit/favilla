@@ -4,6 +4,7 @@ import type { Effort } from '../types';
 import { EFFORT_ORDER } from '../types';
 import type { ApiKind, FavillaConfig, ModelSettings, Pricing, ProviderSettings, Quirks, ToolProfileName } from '../config/config';
 import { isObject } from '../config/schema';
+import { settingFileVersion } from '../config/document';
 import { DEFAULTS, deepMerge } from '../config/config';
 
 /** The configured tool surface for every model, or undefined for each family's own (auto). */
@@ -54,6 +55,8 @@ export interface ResolvedProvider {
   baseUrl: string;
   auth: 'key' | 'none';
   keys: string[];
+  /** Where each of `keys` came from, in the same order: what the settings say about the key in use. */
+  keyFrom?: KeySource[];
   headers: Record<string, string>;
   proxy: string | false;
   discover: ProviderSettings['discover'];
@@ -63,6 +66,13 @@ export interface ResolvedProvider {
   serial: boolean;
   enabled: boolean;
   settings: ProviderSettings;
+}
+
+/** A key's place: the config file (`apiKey`, `apiKeys`), an environment variable, the provider's key file, or saved in Favilla. */
+export interface KeySource {
+  from: 'config' | 'env' | 'file' | 'saved';
+  /** The variable's name, for a key from the environment or the key file. */
+  name?: string;
 }
 
 interface DiscoveredModel {
@@ -93,6 +103,16 @@ interface DiscoveryCache {
   fetched: number;
   models: DiscoveredModel[];
   error?: string;
+  baseUrl?: string;
+}
+
+function validModels(models: DiscoveredModel[]): boolean {
+  return Array.isArray(models) && models.every((m) => typeof m?.id === 'string' && m.id.length > 0
+    && (m.efforts == null || (Array.isArray(m.efforts) && m.efforts.every((e) => SUPPORTED_EFFORTS.has(e))))
+    && [m.apiId, m.name, m.description, m.family].every((v) => v === undefined || typeof v === 'string')
+    && [m.contextWindow, m.maxOutput].every((v) => v === undefined || Number.isFinite(v))
+    && [m.vision, m.hidden].every((v) => v === undefined || typeof v === 'boolean')
+    && (m.defaultEffort === undefined || SUPPORTED_EFFORTS.has(m.defaultEffort)));
 }
 
 /** A provider's listed models by id and by the id the server answers to, in list order. */
@@ -103,6 +123,27 @@ interface DiscoveryIndex {
 
 const REMOTE_TTL = 12 * 3600_000;
 const LOCAL_TTL = 60_000;
+const LOOPBACK_TTL = 5 * 60_000;
+const DISCOVERY_RETRY = 60_000;
+
+function discoveryTtl(p: ResolvedProvider): number {
+  if (p.local) return LOCAL_TTL;
+  const host = URL.canParse(p.baseUrl) ? new URL(p.baseUrl).hostname.replace(/\.$/, '') : '';
+  return host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host) ? LOOPBACK_TTL : REMOTE_TTL;
+}
+
+/** Match the whole model ID, including slashes. Only * and ? have special meaning. */
+function matchesModel(id: string, pattern: string): boolean {
+  let i = 0, j = 0, star = -1, restart = 0;
+  while (i < id.length) {
+    if (pattern[j] === '*') { star = j++; restart = i; }
+    else if (pattern[j] === '?' || pattern[j] === id[i]) { i++; j++; }
+    else if (star !== -1) { j = star + 1; i = ++restart; }
+    else return false;
+  }
+  while (pattern[j] === '*') j++;
+  return j === pattern.length;
+}
 const SUPPORTED_EFFORTS = new Set<Effort>(EFFORT_ORDER.filter((e) => e !== 'ultra'));
 /** How long the copy of models.dev is used before it is fetched again, and how long to wait after a failed fetch. */
 const REGISTRY_TTL = 3 * 24 * 3600_000;
@@ -120,9 +161,28 @@ interface LearnedEfforts {
 interface FamilyRule extends ModelSettings {
   match: string;
   family: string;
+  variants?: { match: string; efforts: Effort[]; defaultEffort?: Effort }[];
 }
 
-const FAMILY_RULES: { re: RegExp; rule: FamilyRule }[] = (families as FamilyRule[]).map((rule) => ({ re: new RegExp(rule.match, 'i'), rule }));
+const FAMILY_RULES = (families as FamilyRule[]).flatMap((rule) => [
+  ...(rule.variants ?? []).map((variant) => ({ re: new RegExp(variant.match, 'i'), rule: { ...rule, ...variant } })),
+  { re: new RegExp(rule.match, 'i'), rule },
+]);
+
+/** Closest supported level, with the lower level winning a tie. */
+export function fitEffort(model: Pick<ModelInfo, 'efforts' | 'defaultEffort'>, wish: Effort | undefined): Effort {
+  const want = wish ?? model.defaultEffort;
+  if (!model.efforts.length || model.efforts.includes(want)) return want;
+  const at = EFFORT_ORDER.indexOf(want);
+  const score = (e: Effort) => 2 * Math.abs(EFFORT_ORDER.indexOf(e) - at) + Number(EFFORT_ORDER.indexOf(e) > at);
+  return model.efforts.reduce((best, e) => score(e) < score(best) ? e : best);
+}
+
+function routeEffort(provider: string, id: string): Effort | undefined {
+  // Gemini routes on some gateways encode the level in the model id.
+  const main = /^gemini-/i.test(id) ? id : '';
+  return effortName(main.match(/-(none|off|minimal|low|medium|high|xhigh|max)(?:-(?:lightning|priority|search|fast|1m))*$/i)?.[1]);
+}
 
 export function familyDefaults(modelId: string): FamilyRule {
   const id = modelId.toLowerCase();
@@ -159,7 +219,18 @@ export class Catalog {
   private discovered = new Map<string, DiscoveryCache>();
   /** Built once per list: a model's details were looked up by walking the whole list, twice a model. */
   private indexes = new WeakMap<DiscoveryCache, DiscoveryIndex>();
-  private inflight = new Map<string, Promise<DiscoveredModel[]>>();
+  private inflight = new Map<string, Promise<void>>();
+  private fileVersions = new Map<string, string>();
+  private retryAfter = new Map<string, number>();
+  private discoveryChanges = { revision: 0 };
+  private modelListeners = new Set<(provider: string) => void>();
+
+  onModelsChanged(listener: (provider: string) => void): () => void {
+    this.modelListeners.add(listener);
+    return () => this.modelListeners.delete(listener);
+  }
+
+  get discoveryRevision(): number { return this.discoveryChanges.revision; }
   private registry?: Registry | null;
   private registryJob?: Promise<boolean>;
   private registryFailed = 0;
@@ -201,16 +272,39 @@ export class Catalog {
     return this.resolveProvider(id, merged[id], readAuthFile());
   }
 
+  hasExplicitBaseUrl(id: string): boolean {
+    const url = this.config.providers?.[id]?.baseUrl;
+    return typeof url === 'string' && url.trim().length > 0;
+  }
+
   private resolveProvider(id: string, s: ProviderSettings, authFile: AuthFile): ResolvedProvider {
     const auth = s.auth ?? 'key';
     const keys: string[] = [];
+    const keyFrom: KeySource[] = [];
+    // The first place a key is found in stays its place: the same key in two places is used, and said to be, once.
+    const add = (found: string[], from: KeySource) => {
+      for (const k of found) {
+        if (keys.includes(k)) continue;
+        keys.push(k);
+        keyFrom.push(from);
+      }
+    };
     if (auth === 'key') {
-      if (s.apiKey) keys.push(...(s.apiKey.startsWith('env:') ? splitKeys(process.env[s.apiKey.slice(4)]) : [s.apiKey]));
-      if (s.apiKeys) keys.push(...s.apiKeys);
+      if (s.apiKey?.startsWith('env:')) add(splitKeys(process.env[s.apiKey.slice(4)]), { from: 'env', name: s.apiKey.slice(4) });
+      else if (s.apiKey) add([s.apiKey], { from: 'config' });
+      if (s.apiKeys) add(s.apiKeys, { from: 'config' });
       const fileVars = s.keyFile ? parseDotenv(s.keyFile) : {};
-      for (const name of s.env ?? []) keys.push(...splitKeys(process.env[name] ?? fileVars[name]));
+      for (const name of s.env ?? []) {
+        const env = process.env[name];
+        add(splitKeys(env ?? fileVars[name]), { from: env != null ? 'env' : 'file', name });
+      }
       const stored = authFile.keys?.[id];
-      if (typeof stored === 'string') keys.push(...splitKeys(stored));
+      if (typeof stored === 'string') add(splitKeys(stored), { from: 'saved' });
+    }
+    let baseUrl = s.baseUrl ?? '';
+    if (id === 'local' && !this.hasExplicitBaseUrl(id)) {
+      const disc = this.loadDiscovery(id);
+      baseUrl = disc?.baseUrl && !disc.error && disc.models.length ? disc.baseUrl : builtinProviders.local.baseUrl;
     }
     const local = !!s.local;
     const proxy = s.proxy === false ? false : typeof s.proxy === 'string' ? s.proxy : local ? false : (this.config.proxy ?? envProxy() ?? false);
@@ -219,9 +313,10 @@ export class Catalog {
       name: s.name ?? id,
       description: s.description,
       api: s.api ?? 'openai-chat',
-      baseUrl: (s.baseUrl ?? '').replace(/\/+$/, ''),
+      baseUrl: baseUrl.replace(/\/+$/, ''),
       auth,
-      keys: [...new Set(keys)],
+      keys,
+      keyFrom,
       headers: s.headers ?? {},
       proxy,
       discover: s.discover ?? false,
@@ -247,8 +342,11 @@ export class Catalog {
   }
 
   /** Ask every provider that can be reached which models it serves (local servers fail fast when down). */
-  async discoverAll(force = false): Promise<void> {
-    await Promise.all(this.providers().filter((p) => this.canRequest(p)).map((p) => this.discover(p.id, force).catch(() => [])));
+  async discoverAll(force = false, checked?: () => void): Promise<void> {
+    await Promise.all(this.providers().filter((p) => this.canRequest(p)).map(async (p) => {
+      await this.refreshDiscovery(p, force);
+      checked?.();
+    }));
   }
 
   /** Every model of the providers that can be used now (signed in, or a local server that answers). */
@@ -256,6 +354,20 @@ export class Catalog {
     return this.providers()
       .filter((p) => this.isConfigured(p))
       .flatMap((p) => this.modelsOf(p, this.loadDiscovery(p.id)));
+  }
+
+  /** Borrow an already discovered local engine only when the main session is not using a local or single-slot server. */
+  localSidecarModel(mainProviderId?: string): ModelInfo | undefined {
+    const main = mainProviderId ? this.providers().find((p) => p.id === mainProviderId) : undefined;
+    if (main?.local || main?.serial) return undefined;
+    for (const id of ['local', 'ollama']) {
+      const p = this.provider(id);
+      if (!p.enabled || !p.local) continue;
+      const disc = this.loadDiscovery(id);
+      if (!disc || disc.error || !disc.models.length) continue;
+      const model = this.modelsOf(p, disc).find(m => m.discovered);
+      if (model) return model;
+    }
   }
 
   /** All known models of a provider (built-in, discovered, configured). */
@@ -267,11 +379,17 @@ export class Catalog {
    * What the provider list shows of one provider, from one look at its discovery. A provider whose cache file is
    * missing was asked for it again for every model, three times over: 3,004 reads for 1,000 configured models.
    */
-  providerListing(p: ResolvedProvider): { configured: boolean; models: ModelInfo[]; error?: string } {
+  providerListing(p: ResolvedProvider): { configured: boolean; models: ModelInfo[]; error?: string; fetched?: number } {
     const discovery = this.loadDiscovery(p.id);
     const models = this.modelsOf(p, discovery);
     const configured = this.canRequest(p) && (p.auth !== 'none' || models.length > 0);
-    return { configured, models, error: this.discoveryProblem(p, discovery?.error) };
+    // When the list in hand was fetched, for the settings to say; none for a list never fetched.
+    return { configured, models, error: this.discoveryProblem(p, discovery?.error), fetched: discovery?.fetched || undefined };
+  }
+
+  /** Whether the provider's model list is being fetched now. */
+  discovering(providerId: string): boolean {
+    return this.inflight.has(providerId);
   }
 
   private modelsOf(p: ResolvedProvider, disc: DiscoveryCache | undefined): ModelInfo[] {
@@ -308,7 +426,7 @@ export class Catalog {
     const quirks: Quirks = { ...(fam.quirks ?? {}), ...p.quirks, ...(configured.quirks ?? {}) };
     // Where the provider says nothing, what models.dev says about the model (on this provider, or from its vendor).
     const reg = disc?.efforts && disc.contextWindow ? undefined : this.loadRegistry()?.lookup(p, id);
-    const learned = this.learnedEfforts(`${p.id}/${id}`);
+    const learned = this.learnedEfforts(`${p.id}/${id}`, disc?.efforts ? this.discovered.get(p.id)?.fetched : undefined);
     // A model nobody describes: not the settings, not the server, not models.dev, not its name. It used to get
     // 32768 everywhere, a quarter of the smallest window any named family has: a new model on a hosted endpoint or
     // a relay compacted every few requests with nothing to say why (one ran in 32k beside its siblings' 131k). There
@@ -317,9 +435,10 @@ export class Catalog {
     // figure: it cuts a prompt that does not fit without a word.
     // Once its server has refused a request for size, what that showed stands in for the guess (learnWindow).
     const undescribed = this.learnedWindow(`${p.id}/${id}`) ?? (p.discover === 'ollama' || p.discover === 'llamacpp' ? 32768 : 128_000);
-    let efforts = (configured.efforts ?? learned ?? disc?.efforts ?? offered(reg, p.api, quirks) ?? fam.efforts ?? []).filter((e) => SUPPORTED_EFFORTS.has(e));
-    const defaultEffort = configured.defaultEffort ?? disc?.defaultEffort ?? fam.defaultEffort ?? 'high';
-    if (efforts.length && !efforts.includes(defaultEffort) && defaultEffort !== 'off') efforts = efforts;
+    const fixed = routeEffort(p.id, id);
+    const fallback = p.api === 'openai-chat' && ['qwen', 'llamacpp'].includes(quirks.thinkingParam ?? '') ? ['off', 'high'] as Effort[] : fam.efforts;
+    const efforts = (fixed ? [fixed] : configured.efforts ?? learned ?? disc?.efforts ?? offered(reg, p.api, quirks) ?? fallback ?? []).filter((e) => SUPPORTED_EFFORTS.has(e));
+    const defaultEffort = fitEffort({ efforts, defaultEffort: configured.defaultEffort ?? disc?.defaultEffort ?? fam.defaultEffort ?? 'high' }, undefined);
     return {
       ref: `${p.id}/${id}`,
       provider: p.id,
@@ -336,10 +455,10 @@ export class Catalog {
       // What the catalogue says too when the provider described the rest: a relay lists no inputs.
       vision: configured.vision ?? disc?.vision ?? (reg ?? this.loadRegistry()?.lookup(p, id))?.vision ?? fam.vision ?? false,
       toolProfile: configured.toolProfile ?? surface(this.config.tools ?? DEFAULTS.tools) ?? fam.toolProfile ?? 'claude',
-      pricing: configured.pricing,
+      pricing: configured.pricing ?? (p.local ? undefined : (reg ?? this.loadRegistry()?.lookup(p, id))?.pricing),
       quirks,
       description: configured.description ?? disc?.description,
-      hidden: configured.hidden ?? disc?.hidden,
+      hidden: configured.hidden ?? (p.settings.hideModels?.some((pattern) => matchesModel(id, pattern)) ? true : disc?.hidden),
       thinkingDisplay: configured.thinkingDisplay,
       discovered: !!disc,
     };
@@ -395,52 +514,67 @@ export class Catalog {
   }
 
   private loadDiscovery(providerId: string): DiscoveryCache | undefined {
-    let c = this.discovered.get(providerId);
-    if (!c) {
+    const cached = this.discovered.get(providerId);
+    const file = this.cacheFile(providerId);
+    const version = settingFileVersion(file);
+    if (version !== this.fileVersions.get(providerId)) {
       try {
-        c = JSON.parse(fs.readFileSync(this.cacheFile(providerId), 'utf8')) as DiscoveryCache;
-        if (!Number.isFinite(c?.fetched) || !Array.isArray(c.models) || (c.error !== undefined && typeof c.error !== 'string')
-          || c.models.some((m) => typeof m?.id !== 'string'
-            || (m.efforts != null && (!Array.isArray(m.efforts) || m.efforts.some((e) => !SUPPORTED_EFFORTS.has(e))))
-            || [m.apiId, m.name, m.description, m.family].some((v) => v !== undefined && typeof v !== 'string')
-            || [m.contextWindow, m.maxOutput].some((v) => v !== undefined && !Number.isFinite(v))
-            || [m.vision, m.hidden].some((v) => v !== undefined && typeof v !== 'boolean')
-            || (m.defaultEffort !== undefined && !SUPPORTED_EFFORTS.has(m.defaultEffort)))) return undefined;
-        this.discovered.set(providerId, c);
-      } catch {
-        return undefined;
+        const c = JSON.parse(fs.readFileSync(file, 'utf8')) as DiscoveryCache;
+        this.fileVersions.set(providerId, version);
+        if (!Number.isFinite(c?.fetched) || !validModels(c.models) || (c.error !== undefined && typeof c.error !== 'string')
+          || (c.baseUrl !== undefined && typeof c.baseUrl !== 'string')) return cached;
+        if (!cached || c.fetched >= cached.fetched) {
+          this.keepDiscovery(providerId, c);
+          if (!c.error) this.retryAfter.delete(providerId);
+          return c;
+        }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT' || e instanceof SyntaxError) this.fileVersions.set(providerId, version);
       }
     }
-    return c;
+    return cached;
+  }
+
+  private keepDiscovery(id: string, entry: DiscoveryCache): void {
+    const old = this.discovered.get(id);
+    this.discovered.set(id, entry);
+    const changed = old?.baseUrl !== entry.baseUrl || (old?.models !== entry.models && JSON.stringify(old?.models ?? []) !== JSON.stringify(entry.models));
+    if (changed || old?.error !== entry.error) this.discoveryChanges.revision++;
+    if (changed) queueMicrotask(() => { for (const listener of this.modelListeners) listener(id); });
   }
 
   /** Ask the provider which models it serves; cached on disk. */
   async discover(providerId: string, force = false): Promise<ModelInfo[]> {
     const p = this.provider(providerId);
-    if (!p.discover || !this.canRequest(p)) return this.models(providerId);
-    const file = this.cacheFile(providerId);
-    const cached = this.loadDiscovery(providerId);
-    const ttl = p.local ? LOCAL_TTL : REMOTE_TTL;
-    if (!force && cached && Date.now() - cached.fetched < ttl && !cached.error) return this.models(providerId);
-    let job = this.inflight.get(providerId);
-    if (!job) {
-      job = runDiscovery(p, this).finally(() => this.inflight.delete(providerId));
-      this.inflight.set(providerId, job);
-    }
-    try {
-      const models = await job;
-      const entry: DiscoveryCache = { fetched: Date.now(), models };
-      this.discovered.set(providerId, entry);
+    if (this.canRequest(p)) await this.refreshDiscovery(p, force);
+    return this.modelsOf(p, this.loadDiscovery(providerId));
+  }
+
+  private async refreshDiscovery(p: ResolvedProvider, force: boolean): Promise<void> {
+    const cached = this.loadDiscovery(p.id);
+    if (!p.discover) return;
+    const pending = this.inflight.get(p.id);
+    if (pending) return pending;
+    const now = Date.now();
+    if (!force && (now < (this.retryAfter.get(p.id) ?? 0) || (cached && !cached.error && now - cached.fetched < discoveryTtl(p)))) return;
+    const job = runDiscovery(p, this).then(({ models, baseUrl }) => {
+      if (!validModels(models)) throw new Error('Invalid model list');
+      const latest = this.loadDiscovery(p.id);
+      if (latest && latest !== cached && latest.fetched > now) return;
+      const entry = { fetched: Date.now(), models, baseUrl };
+      const file = this.cacheFile(p.id);
+      this.keepDiscovery(p.id, entry);
+      this.retryAfter.delete(p.id);
       ensureDir(path.dirname(file));
       writeFileAtomic(file, JSON.stringify(entry, null, 1));
-    } catch (e) {
+    }).catch((e) => {
       const error = this.discoveryProblem(p, (e as Error).message);
-      debug('catalog', `discovery failed for ${providerId}`, error);
-      // Kept in memory with no models when nothing was listed before: a new provider whose key the server turns
-      // down says so instead of showing only the models typed in by hand as if they had been checked.
-      this.discovered.set(providerId, cached ? { ...cached, error } : { fetched: 0, models: [], error });
-    }
-    return this.models(providerId);
+      debug('catalog', `discovery failed for ${p.id}`, error);
+      this.keepDiscovery(p.id, { ...(this.loadDiscovery(p.id) ?? { fetched: 0, models: [] }), error });
+      this.retryAfter.set(p.id, Date.now() + DISCOVERY_RETRY);
+    }).finally(() => this.inflight.delete(p.id));
+    this.inflight.set(p.id, job);
+    return job;
   }
 
   private discoveryProblem(p: ResolvedProvider, error?: string): string | undefined {
@@ -491,10 +625,10 @@ export class Catalog {
     return appPath('cache', 'efforts-learned.json');
   }
 
-  private learnedEfforts(ref: string): Effort[] | undefined {
+  private learnedEfforts(ref: string, discoveredAt = 0): Effort[] | undefined {
     this.learned ??= readCache(this.learnedFile());
     const hit = this.learned[ref];
-    return hit && Number.isFinite(hit.at) && Date.now() - hit.at < LEARNED_TTL && Array.isArray(hit.efforts) && hit.efforts.every((e) => SUPPORTED_EFFORTS.has(e)) ? hit.efforts : undefined;
+    return hit && Number.isFinite(hit.at) && hit.at >= discoveredAt && Date.now() - hit.at < LEARNED_TTL && Array.isArray(hit.efforts) && hit.efforts.every((e) => SUPPORTED_EFFORTS.has(e)) ? hit.efforts : undefined;
   }
 
   private windowsFile(): string {
@@ -564,39 +698,43 @@ async function getJson(url: string, p: ResolvedProvider, headers: Record<string,
 
 const NON_CHAT = /embed|tts|whisper|dall-e|image|imagen|audio|realtime|moderation|transcri|search-preview|veo|lyria|aqa|robotics|computer-use|deep-research|nano-banana|antigravity|live|native-audio|omni/i;
 
+function effortName(value: unknown): Effort | undefined {
+  if (typeof value !== 'string') return undefined;
+  const raw = value.toLowerCase();
+  const e = (raw === 'extra_high' ? 'xhigh' : raw === 'none' ? 'off' : raw) as Effort;
+  return SUPPORTED_EFFORTS.has(e) ? e : undefined;
+}
+
 function normEfforts(list: unknown): Effort[] | undefined {
   if (!Array.isArray(list)) return undefined;
-  const out = list.map((x) => (typeof x === 'string' ? x : (x as { effort?: string }).effort)).filter((x): x is Effort => !!x && SUPPORTED_EFFORTS.has(x as Effort));
-  return out.length ? out : undefined;
+  const out = new Set(list.map((x) => effortName(x?.effort ?? x)));
+  return !list.length || [...out].some(Boolean) ? EFFORT_ORDER.filter((e) => out.has(e)) : undefined;
 }
 
-/**
- * The thinking levels a Gemini model lists (MINIMAL to EXTRA_HIGH) as efforts. Not every model has the same set:
- * gemini-4-neon and gemini-4-hydrogen list EXTRA_HIGH while gemini-4-carbon stops at HIGH, and without this the
- * family's fixed four hid the top level. The model's own default is left out: the family default stays high.
- */
-export function geminiEfforts(levels: unknown): Effort[] | undefined {
-  if (!Array.isArray(levels)) return undefined;
-  const map: Record<string, Effort> = { MINIMAL: 'minimal', LOW: 'low', MEDIUM: 'medium', HIGH: 'high', EXTRA_HIGH: 'xhigh' };
-  const out = levels.map((l) => map[String(l).toUpperCase()]).filter((e): e is Effort => !!e);
-  return out.length ? out : undefined;
+export const geminiEfforts = normEfforts;
+
+function listedEfforts(m: Record<string, unknown>) {
+  return {
+    efforts: normEfforts(m.thinking_levels ?? m.thinkingLevels ?? m.supported_reasoning_levels),
+    defaultEffort: effortName(m.default_thinking_level ?? m.defaultThinkingLevel ?? m.default_reasoning_level),
+  };
 }
 
-async function runDiscovery(p: ResolvedProvider, catalog: Catalog): Promise<DiscoveredModel[]> {
+async function runDiscovery(p: ResolvedProvider, catalog: Catalog): Promise<{ models: DiscoveredModel[]; baseUrl?: string }> {
   const key = p.keys[0];
   switch (p.discover) {
     case 'anthropic': {
       const j = await getJson(`${p.baseUrl}/v1/models?limit=100`, p, { 'x-api-key': key, 'anthropic-version': '2023-06-01' });
-      return (j.data ?? []).map((m: any) => ({
+      return { models: j.data.map((m: any) => ({
         id: m.id,
         name: m.display_name,
         contextWindow: m.max_input_tokens,
         maxOutput: m.max_tokens,
-      }));
+      })) };
     }
     case 'gemini': {
       const j = await getJson(`${p.baseUrl}/models?pageSize=200`, p, { 'x-goog-api-key': key });
-      return (j.models ?? [])
+      return { models: j.models
         .filter((m: any) => (m.supportedGenerationMethods ?? []).includes('generateContent') && !NON_CHAT.test(m.name))
         .map((m: any) => ({
           id: String(m.name).replace(/^models\//, ''),
@@ -604,39 +742,55 @@ async function runDiscovery(p: ResolvedProvider, catalog: Catalog): Promise<Disc
           description: m.description,
           contextWindow: m.inputTokenLimit,
           maxOutput: m.outputTokenLimit,
-          efforts: geminiEfforts(m.thinkingLevels),
-        }));
+          ...listedEfforts(m),
+        })) };
     }
     case 'llamacpp': {
-      const origin = p.baseUrl.replace(/\/v1$/, '');
-      const [props, list] = await Promise.all([getJson(`${origin}/props`, p, {}, 4000).catch(() => null), getJson(`${p.baseUrl}/models`, p, {}, 4000)]);
-      const nCtx: number | undefined = props?.default_generation_settings?.n_ctx ?? props?.n_ctx;
-      const vision = props?.modalities?.vision;
-      const name = props?.model_path ? prettyName(String(props.model_path)) : undefined;
-      return (list.data ?? []).map((m: any) => {
-        // A model loaded by path is listed under that path; refer to it by its file name instead.
-        const short = /[\\/]|\.gguf$/i.test(m.id) ? prettyName(m.id) : m.id;
-        return {
-          id: short,
-          apiId: short !== m.id ? m.id : undefined,
-          name: name ?? prettyName(m.id),
-          contextWindow: nCtx ?? m.meta?.n_ctx_train,
-          vision: typeof vision === 'boolean' ? vision : undefined,
-        };
-      });
+      const auto = p.id === 'local' && !catalog.hasExplicitBaseUrl(p.id);
+      const candidates = auto ? [builtinProviders.local.baseUrl, 'http://127.0.0.1:1234/v1', 'http://127.0.0.1:8000/v1'] : [p.baseUrl];
+      const timeout = auto ? 1500 : 4000;
+      let empty: string | undefined, primaryError: unknown;
+      for (const url of candidates) {
+        try {
+          const origin = url.replace(/\/v1$/, '');
+          const [props, list] = await Promise.all([getJson(`${origin}/props`, p, {}, timeout).catch(() => null), getJson(`${url}/models`, p, {}, timeout)]);
+          const nCtx = props?.default_generation_settings?.n_ctx ?? props?.n_ctx;
+          const vision = props?.modalities?.vision;
+          const caps = props?.chat_template_caps;
+          const rawLevels = caps?.supports_reasoning_effort && Array.isArray(caps.reasoning_effort_levels)
+            ? [...(Array.isArray(caps.reasoning_effort_rejected) && caps.reasoning_effort_rejected.includes('none') ? [] : ['none']), ...caps.reasoning_effort_levels]
+            : undefined;
+          const efforts = normEfforts(rawLevels);
+          const name = props?.model_path ? prettyName(String(props.model_path)) : undefined;
+          const models = list.data.map((m: any) => {
+            // A model loaded by path is listed under that path; refer to it by its file name instead.
+            const short = /[\\/]|\.gguf$/i.test(m.id) ? prettyName(m.id) : m.id;
+            return { id: short, apiId: short !== m.id ? m.id : undefined, name: name ?? prettyName(m.id),
+              contextWindow: nCtx ?? m.meta?.n_ctx_train, vision: typeof vision === 'boolean' ? vision : undefined,
+              ...(efforts?.length ? { efforts } : {}) };
+          });
+          if (!validModels(models)) throw new Error('Invalid model list');
+          if (models.length) return { models, baseUrl: auto ? url : undefined };
+          empty ??= url;
+        } catch (e) {
+          if (url === candidates[0]) primaryError = e;
+        }
+      }
+      if (empty) return { models: [], baseUrl: auto ? empty : undefined };
+      throw primaryError;
     }
     case 'ollama': {
       const origin = p.baseUrl.replace(/\/v1$/, '');
       const tags = await getJson(`${origin}/api/tags`, p, {}, 4000);
-      return (tags.models ?? []).map((m: any) => ({ id: m.name, name: m.name }));
+      return { models: tags.models.map((m: any) => ({ id: m.name, name: m.name })) };
     }
     case 'openai': {
       const j = await getJson(`${p.baseUrl}/models`, p, key ? { Authorization: `Bearer ${key}` } : {});
-      return (j.data ?? [])
+      return { models: j.data
         .filter((m: any) => !NON_CHAT.test(m.id))
-        .map((m: any) => ({ id: m.id, contextWindow: m.context_length ?? m.context_window ?? m.max_model_len, name: m.name }));
+        .map((m: any) => ({ id: m.id, contextWindow: m.context_length ?? m.context_window ?? m.max_model_len, name: m.name, ...listedEfforts(m) })) };
     }
     default:
-      return [];
+      return { models: [] };
   }
 }

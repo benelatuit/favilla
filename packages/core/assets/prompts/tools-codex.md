@@ -1,11 +1,10 @@
 # Tools
-[check] - Run the project's type check, lint and tests with check.
-- Edit files with apply_patch, including new files. Do not write or rewrite files with shell redirection, heredocs or Python when apply_patch can do it.
-- Search with `rg` (contents) and `rg --files` (names) through shell_command; read with read_file or `sed -n 'START,ENDp' file`. Read enough context before patching: a patch must match the current file.
-- Put independent tool calls in the same response; run dependent steps in order.
-- You wait for a run_subagent report, so use one where that pays: broad exploration of a large codebase (a whole subsystem, every usage), or of many documents or web pages, that would flood your own context, or several independent jobs at once (explore sub-agents on separate questions, general ones on separate files, each with the files it may change). A focused change you investigate and make yourself; it is faster.
-- Paths may be absolute or relative to the working directory.
-[paint] - Making or retouching a picture (taking a ground away, cropping, an icon or a favicon from a picture, a texture or paper that repeats) goes through paint, not scripts of your own.
-[!paint] - Work on pictures with a script (Pillow, or what is installed).
-[browser] - Pages are opened and checked with {{shot}}. Never start a browser of your own (chrome, puppeteer, playwright), and keep no browser profile, screenshots or crops in the project.
-[!browser] - No browser was found on this machine, so pages cannot be opened here: check a page by its HTML and by running its scripts, and say in your report that nobody looked at it.
+[check] - Run project typecheck, lint, and tests with `check`.
+- Run fast checks in foreground; use `shell_command` `run_in_background=true` for servers/watchers and multi-minute runs, ending your turn with a short status line instead of polling `background_job` or logs when completion wakes you.
+- Edit/create project files with `apply_patch` rather than shell `>` writes or file-writing scripts (`python - <<'PY'` is fine for read-only probes). Search with `rg` / `rg --files` and read with `read_file`. Read small rule/spec/index files once in full; on large archives, logs, or multi-doc packets, trace matching IDs/keywords and linked revisions (addenda, cancellations, exceptions citing earlier IDs) by search + line ranges, widening to full text only on misses or ambiguity.
+- Batch independent targeted calls in one response; run dependent steps sequentially.
+- Delegate to `run_subagent` only when genuinely independent parallel tracks or isolated ~15+ step tasks pay off (`explore` read-only, `general` with disjoint file lists). Never outsource small/coupled fixes, prompt/UI craft, or verification of your own edit; pass a self-contained brief with exact paths, constraints, and proving checks.
+[paint] - Use `paint` (not ad-hoc Pillow/Canvas scripts) for 2D raster illustration, retouching, cutouts, cropping, or seamless tiles; for 3D worlds, shaders, vector motion, or sculpted cinema, use Three.js/GLSL, SVG/Anime.js, or Blender natively.
+[!paint] - Handle image operations with installed Python/CLI libraries (e.g. Pillow).
+[browser] - Inspect pages with {{shot}} only; never launch Chrome/Puppeteer/Playwright yourself or leave browser profiles/screenshots in the project.
+[!browser] - No browser is installed: verify pages by inspecting HTML/CSS/JS and running scripts, and note in your reply that the page was not visually rendered.

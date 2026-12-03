@@ -1,27 +1,41 @@
-import type { SettingBasis } from '@favilla/core/types';
 import type { SettingsNotice } from '@favilla/core/i18n';
 import type {
   BackgroundRun,
-  CheckResult,
-  ContextReport,
   DiffFile,
-  PlanMeter,
   Effort,
-  Goal,
   Message,
-  Mode,
   PermissionRequest,
+  PreparingInput,
   QuestionRequest,
   QueuedInput,
+  SettingBasis,
   SessionMeta,
+  ShellJobRun,
   SessionUsage,
   StreamDraft,
   Todo,
   ToolDisplay,
-  ToolResultPart,
 } from '@favilla/core/types';
 
-export type { CheckResult, ContextReport, PlanMeter, DiffFile, Effort, Goal, Message, Mode, PermissionRequest, QuestionRequest, QueuedInput, SessionUsage, StreamDraft, Todo, ToolDisplay, ToolResultPart };
+export type { CheckResult, ContextReport, PlanMeter, DiffFile, Effort, Goal, Message, Mode, PermissionRequest, PreparingInput, QuestionRequest, QueuedImage, QueuedInput, SessionFoldGroup, SessionUsage, ShellJobRun, StreamDraft, Todo, ToolDisplay, ToolResultPart } from '@favilla/core/types';
+
+/**
+ * The user's message while the turn gets it ready. One the window drew itself the moment it was sent, before the
+ * server said anything, is `local`, and its pictures carry their own bytes (`preview`, a data URL) as the server has
+ * kept none of them yet.
+ */
+export type PreparingView = Omit<PreparingInput, 'attachments'> & {
+  attachments?: (import('@favilla/core/types').QueuedImage & { preview?: string })[];
+  local?: boolean;
+};
+
+/** A picture of a message the agent did not read: since the server keeps the bytes, it comes by its address (`url`). */
+export interface ReturnedImage {
+  mediaType: string;
+  data: string;
+  name?: string;
+  url?: string;
+}
 
 export interface ModelView {
   ref: string;
@@ -56,11 +70,26 @@ export interface ProviderView {
   /** Added by the user in the settings, so it can be removed there. */
   custom?: boolean;
   keys: number;
+  /** The key in use: its last characters and where it is kept (never the key itself). */
+  key?: { tail: string; from: 'config' | 'env' | 'file' | 'saved'; name?: string };
+  /** The key saved in Favilla, when there is one, and whether it is the one in use. */
+  saved?: { tail: string; used: boolean };
   error?: string;
+  enabled: boolean;
+  /** The server is asked for its models, so its list can be fetched again. */
+  lists: boolean;
+  /** When the model list in hand was fetched (ms). */
+  fetched?: number;
+  fetching: boolean;
+  /** How its last model request failed, while no request has gone through since. */
+  trouble?: { kind: 'quota' | 'auth' | 'network'; at: number };
+  state: ProviderState;
   models: ModelView[];
   /** Models added by hand because the server does not list them, with the window Favilla takes for each. */
   added?: { id: string; contextWindow: number }[];
 }
+
+export type ProviderState = 'ready' | 'off' | 'no-key' | 'fetching' | 'key-refused' | 'quota' | 'unreachable' | 'absent' | 'no-models' | 'error';
 
 export interface Info {
   basis?: SettingBasis;
@@ -69,14 +98,30 @@ export interface Info {
   home: string;
   platform: string;
   desktop: boolean;
-  config: { model?: string; effort?: Effort; language: string; theme: string; proxy: string; proxyPasswordSaved?: boolean; subagentModel: string; shadowModel?: string; guard: string; webSearch: boolean | 'builtin' | 'provider'; skills: boolean; shell: string; answerFormat: 'structured' | 'plain'; tools: 'auto' | 'favilla' | 'claude' | 'codex'; globalConfig: string; compactAt: number; windows: { ref: string; contextWindow: number }[]; visions: { ref: string; vision: boolean }[]; computer: boolean; lowMemory: boolean; browser: 'fresh' | 'keep' | 'visible' | 'edge' | 'chrome'; browserPath: string; browserFound: boolean };
+  deltaViews?: boolean;
+  config: { model?: string; effort?: Effort; language: string; theme: string; proxy: string; proxyPasswordSaved?: boolean; subagents?: 'explicit' | 'auto' | 'off'; subagentModel: string; shadowModel?: string; guard: string; webSearch: boolean | 'builtin' | 'provider'; skills: boolean; shell: string; voice: string; answerFormat: 'natural' | 'structured' | 'plain'; voiceWithPersona: 'yield' | 'blend' | 'off'; tools: 'auto' | 'favilla' | 'claude' | 'codex'; globalConfig: string; compactAt: number; windows: { ref: string; contextWindow: number }[]; visions: { ref: string; vision: boolean }[]; computer: boolean; lowMemory: boolean; browser: 'fresh' | 'keep' | 'visible' | 'edge' | 'chrome'; browserPath: string; browserFound: boolean };
   settingsNotices?: SettingsNotice[];
   /** The shell agent commands run in, and why when it is not the one asked for. */
   shell?: { name: string; path: string; fallback?: string };
   /** What the window had open last time, kept by the server (ui-state.json). */
-  ui?: { folder?: string; recent?: string[]; session?: string; layout?: { sidebar: boolean; panel: boolean }; last?: { model?: string; effort?: Effort }; pinned?: string[]; collapsed?: string[] };
+  ui?: { folder?: string; recent?: string[]; session?: string; layout?: { sidebar: boolean; panel: boolean }; last?: { model?: string; effort?: Effort }; pinned?: string[]; collapsed?: string[]; sessionGroups?: import('@favilla/core/types').SessionFoldGroup[]; favoriteModels?: string[] };
   /** What the installed extensions bring: their settings with the values set, and their words for the cards. */
-  extensions?: { name: string; settings: { key: string; label: string; note?: string; options: { value: string; label: string }[]; current: string }[]; strings: Record<string, Record<string, string>> }[];
+  extensions?: {
+    name: string;
+    title?: string;
+    note?: string;
+    settings: {
+      key: string;
+      label: string;
+      note?: string;
+      options: { value: string; label: string }[];
+      current: string;
+      showWhen?: { key: string; not?: string; in?: string[] };
+      confirm?: { values: string[]; title: string; body: string; confirmLabel?: string; cancelLabel?: string; confirmKey?: string };
+      hidden?: boolean;
+    }[];
+    strings: Record<string, Record<string, string>>;
+  }[];
 }
 
 export interface SessionListItem extends SessionMeta {
@@ -105,6 +150,18 @@ export interface FollowChange {
 export interface SessionView {
   meta: SessionMeta;
   messages: Message[];
+  /**
+   * Asked with `?after=<id>&count=<n>`, a server that can answers with the messages from this index on only; the
+   * window joins them to the ones it holds. Absent, `messages` is the whole conversation.
+   */
+  deltaFrom?: number;
+  /** Drawn by the window from the session's row while its view is on the way: nothing in it is the server's yet. */
+  sessionLoading?: boolean;
+  /**
+   * The window's own mark: a branch just made from this session, drawn on in place from the history it shares with it,
+   * so the conversation goes on where it stands instead of opening as another one.
+   */
+  carried?: string;
   activeStart: number;
   todos: Todo[];
   usage: SessionUsage;
@@ -112,7 +169,7 @@ export interface SessionView {
   /** What a running session is doing besides its own steps: retrying a request, checking its answer. */
   statusDetail?: string;
   /** The user's message while the turn gets it ready, with the brief agent's latest step; null once it is in the conversation. */
-  preparing?: { text: string; images: number } | null;
+  preparing?: PreparingView | null;
   pending: { permissions: PermissionRequest[]; questions: QuestionRequest[]; plans: { id: string; plan: string }[] };
   /** Messages sent while the agent works, until it reads them. */
   queued?: QueuedInput[];
@@ -122,10 +179,10 @@ export interface SessionView {
   turns: string[];
   /** What is under way, from the server: for a session opened mid-turn (after a reload, or coming back to it). */
   /** Messages Favilla stopped before reading, kept until a window acknowledges receipt. */
-  returned?: { id?: string; text: string; images: { mediaType: string; data: string; name?: string }[] }[];
+  returned?: { id?: string; text: string; images: ReturnedImage[] }[];
   /** A session this window only reads: another process writes it (`holder`), or it is in another Favilla folder. */
   following?: Following;
-  live?: { draft?: StreamDraft | null; turnStarted: number | null; preparing?: { text: string; images: number } | null; running: { callId: string; name: string; title: string; input: Record<string, unknown>; started: number }[]; children: { callId: string; sessionId: string; model?: string; effort?: string; steps?: { id: string; name: string; input: Record<string, unknown>; started: number; ended?: number; failed?: boolean }[] }[]; background?: BackgroundRun[] };
+  live?: { draft?: StreamDraft | null; turnStarted: number | null; preparing?: PreparingInput | null; running: { callId: string; name: string; title: string; input: Record<string, unknown>; started: number }[]; children: { callId: string; sessionId: string; model?: string; effort?: string; steps?: { id: string; name: string; input: Record<string, unknown>; started: number; ended?: number; failed?: boolean }[] }[]; background?: BackgroundRun[]; shellJobs?: ShellJobRun[] };
 }
 
 export interface DraftPart {
@@ -192,4 +249,16 @@ export interface TurnChanges {
   turn: string;
   /** via: a file tool changed it, or a command did (seen by the folder's snapshots). */
   files: (DiffFile & { via?: 'tool' | 'command' })[];
+}
+
+/** GET /api/sessions/search: the sessions whose messages hold the words, and the line each was found in. */
+export interface SessionSearch {
+  ids: string[];
+  snippets: Record<string, string>;
+}
+
+/** POST /api/folders/check: which of the folders asked about are still there. */
+export interface FolderCheck {
+  existing: string[];
+  missing: string[];
 }

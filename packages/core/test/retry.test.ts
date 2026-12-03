@@ -94,7 +94,7 @@ afterAll(async () => {
 describe('a provider that does not answer', () => {
   it('reads an HTML error page by its title', () => {
     const page = '<!DOCTYPE html><html><head><title>relay.example | 524: A timeout occurred</title></head><body><div>lots of markup</div></body></html>';
-    expect(errorFromStatus(524, new Headers(), page, 'gateway').message).toBe('gateway: relay.example | 524: A timeout occurred');
+    expect(errorFromStatus(524, new Headers(), page, 'acme').message).toBe('acme: relay.example | 524: A timeout occurred');
   });
 
   it('waits an outage out as long as a rate limit when nobody is waiting, and no longer when someone is', () => {

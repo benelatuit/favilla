@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeFileAtomic } from '../auth/store';
@@ -9,15 +10,36 @@ import { agentEnv, spawnShell, type ShellInfo } from './shell';
 
 const recordDir = () => appPath('running-jobs');
 
-export function spawnJob(shell: ShellInfo, command: string, cwd: string) {
-  const spawn = (jobMark?: string) => spawnShell(shell, command, cwd, agentEnv(), { stdin: true, jobMark });
-  if (!isWindows) return spawn();
+export const createJobMark = () => 'favilla-job-' + randomUUID().replaceAll('-', '');
+
+export function removeJobRecord(mark: string): void {
+  if (!/^favilla-job-[a-f0-9]{32}$/.test(mark)) return;
+  try { fs.rmSync(path.join(recordDir(), mark + '.json'), { force: true }); }
+  catch (e) { debug('jobs', 'job record not removed', String(e)); }
+}
+
+/** A sidecar can outlive both the engine and the daemon. A live PID alone cannot authorize a kill. */
+export async function daemonStillMarked(pid: number, mark: string): Promise<boolean> {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !/^favilla-job-[a-f0-9]{32}$/.test(mark)) return false;
+  if (process.platform === 'linux') {
+    return (await fs.promises.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').includes(mark);
+  }
+  const { stdout } = await promisify(execFile)(isWindows ? 'powershell.exe' : 'ps', isWindows
+    ? ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop).CommandLine`]
+    : ['-ww', '-p', String(pid), '-o', 'command='], { timeout: 5000, windowsHide: true });
+  return stdout.includes(mark);
+}
+
+export function spawnJob(shell: ShellInfo, command: string, cwd: string, childEnv?: Record<string, string>, opts?: { persist?: boolean; outFd?: number; mark?: string }) {
+  const persistent = opts?.persist && opts.outFd !== undefined;
+  const spawn = (jobMark?: string) => spawnShell(shell, command, cwd, agentEnv(childEnv), { ...opts, stdin: true, jobMark });
+  if (!isWindows && !persistent) return spawn();
 
   // libuv's Windows job closes the shell when the engine dies, but its descendants can break away.
   // Keep a marked shell as the tree's root so recovery can prove ownership even after a PID is reused.
-  const mark = 'favilla-job-' + randomUUID().replaceAll('-', '');
+  const mark = opts?.mark ?? createJobMark();
   const file = path.join(ensureDir(recordDir()), mark + '.json');
-  const record = { engine: process.pid, engineStarted: Math.floor(performance.timeOrigin), started: Date.now(), pid: 0 };
+  const record = { engine: process.pid, engineStarted: Math.floor(performance.timeOrigin), started: Date.now(), pid: 0, ...(persistent && { persist: true, ttlUntil: Date.now() + 86_400_000 }) };
   const remove = () => {
     try { fs.rmSync(file, { force: true }); } catch (e) { debug('jobs', 'job record not removed', String(e)); }
   };
@@ -25,6 +47,7 @@ export function spawnJob(shell: ShellInfo, command: string, cwd: string) {
   writeFileAtomic(file, JSON.stringify(record));
   try {
     const child = spawn(mark);
+    if (persistent) child.unref();
     child.once('close', remove);
     if (child.pid) {
       try { writeFileAtomic(file, JSON.stringify({ ...record, pid: child.pid })); }
@@ -73,6 +96,7 @@ foreach ($file in $records) {
   if ($mark -notmatch '^favilla-job-[0-9a-f]{32}$') { continue }
   try {
     $r = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+    if ($r.persist -eq $true -and $r.ttlUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { continue }
     if (!$r.engine -or !$r.engineStarted -or !$r.started) { continue }
     $owner = $byId[[uint32]$r.engine]
     if ($owner -and (!$owner.CreationDate -or ([DateTimeOffset]$owner.CreationDate).ToUnixTimeMilliseconds() -le $r.engineStarted)) { continue }

@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,7 +178,7 @@ it('does not urge finishing after an empty test run following a source change', 
   expect(s.messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_result').some((p) => p.type === 'tool_result' && p.evidence?.run?.outcome === 'unknown')).toBe(true);
 });
 
-it('urges finishing after a passing run that follows a change to the project', async () => {
+it('records a passing check after a change without appending a finish note', async () => {
   script = [
     { call: { name: 'write', args: { path: 'finish-note.ts', content: 'export const answer = 42;\n' } } },
     { call: { name: 'shell', args: { command: checkFixture('pass') } } },
@@ -187,7 +186,8 @@ it('urges finishing after a passing run that follows a change to the project', a
   ];
   const s = await rt.start({ cwd: project, model: 'fake/m1' });
   await s.send('Update the source and check it.');
-  expect(JSON.stringify(s.messages)).toContain('That run passed after your change');
+  expect(s.messages.flatMap((m) => m.parts).some((p) => p.type === 'tool_result' && p.evidence?.run?.outcome === 'passed')).toBe(true);
+  expect(JSON.stringify(s.messages)).not.toContain('That run passed after your change');
 });
 
 it('does not call a probe script in the scratch folder a change that passed', async () => {
@@ -297,7 +297,7 @@ describe('working evidence through real session transitions', () => {
     const cut = s.messages.find((m) => m.origin === 'user')!.id;
     script = [
       { call: { name: 'read', args: { paths: ['fork-b.ts'] } } },
-      { call: { name: 'shell', args: { command: 'node -e "console.log(1)"' } } },
+      { call: { name: 'shell', args: { command: checkFixture('pass') } } },
       { text: 'Read b and ran the command.' },
     ];
     await s.send('Read b and run the command.');
@@ -353,63 +353,24 @@ describe('the code a request names', () => {
     script = [{ text: 'Found it.' }, { text: 'Hello.' }];
     const s = await rt.start({ cwd: dir, model: 'fake/m1', effort: 'medium' });
     await s.send('Why does `ParseTimeout` return zero?');
-    expect(JSON.stringify(s.messages[0].parts)).toMatch(/config\.go:\d+ +func ParseTimeout/);
+    expect(JSON.stringify(s.messages[0].parts)).toMatch(/config\.go:\d+(?:-\d+)? +func ParseTimeout/);
     await s.send('Thanks, that helps.');
     expect(JSON.stringify(s.messages.at(-2)!.parts)).not.toContain('word search');
   }, 30_000);
 });
 
 describe('something said for good', () => {
-  it('keeps the complete report when the notes follow-up answers in text, without rewriting history', async () => {
-    const report = 'The parser is fixed. Existing fixtures pass, and the changed file is parser.ts.';
-    const followup = 'Those instructions applied only to this task, so I did not save a lasting note.';
-    script = [{ text: report }, { text: followup }];
-    const s = await rt.start({ cwd: project, model: 'fake/m1' });
-    await s.send('Always keep the parser fixtures. Fix the parser.');
-    expect(s.answer).toBe(`${report}\n\n${followup}`);
-    const answers = s.messages.filter((m) => m.role === 'assistant');
-    expect(answers).toHaveLength(2);
-    expect(answers[0].parts).toContainEqual(expect.objectContaining({ type: 'text', text: report }));
-    expect(answers[1]).toMatchObject({ supplementTo: answers[0].id });
-    expect(answers[1].parts).toContainEqual(expect.objectContaining({ type: 'text', text: followup }));
-    script = [{ text: 'The next answer.' }];
-    await s.send('Explain the result.');
-    expect(s.answer).toBe('The next answer.');
-  });
-
-  it('keeps the report after saving a note, but uses a new answer if the follow-up does actual work', async () => {
-    const report = 'The parser is fixed and its fixtures pass.';
-    script = [{ text: report }, { call: { name: 'remember', args: { note: 'Keep the parser fixtures.', scope: 'project' } } }];
-    const s = await rt.start({ cwd: project, model: 'fake/m1' });
-    await s.send('Always keep the parser fixtures. Fix the parser.');
-    expect(s.answer).toBe(report);
-    expect(script).toHaveLength(0);
-    script = [{ text: report }, { call: { name: 'shell', args: { command: 'echo checked' } } }, { text: 'A new report after checking.' }];
-    const t = await rt.start({ cwd: project, model: 'fake/m1' });
-    await t.send('Always keep the parser fixtures. Fix the parser.');
-    expect(t.answer).toBe('A new report after checking.');
-  });
-
-  it('does not hide a failed notes save behind an earlier completion report', async () => {
-    const report = 'The parser is fixed; its fixtures pass. I have noted your preference.';
-    const qualification = 'The note could not be saved, so that preference is not persisted.';
-    script = [{ text: report }, { call: { name: 'remember', args: { note: '' } } }, { text: qualification }];
-    const s = await rt.start({ cwd: project, model: 'fake/m1' });
-    await s.send('Always keep the parser fixtures. Fix the parser.');
-    expect(s.answer).toBe(`${report}\n\n${qualification}`);
-    expect(s.messages.flatMap((m) => m.parts).some((p) => p.type === 'tool_result' && p.name === 'remember' && p.isError)).toBe(true);
-  });
-
-  it('is asked to be kept when the answer says it is noted and no note was saved, and not when one was', async () => {
-    script = [{ text: '好的，以后都用中文回你，记下了。' }, { text: '已经存好了。' }];
+  it('does not add a turn to remind the model to save a note', async () => {
+    const report = '好的，以后都用中文回你，记下了。';
+    script = [{ text: report }];
     const s = await rt.start({ cwd: project, model: 'fake/m1', effort: 'medium' });
     await s.send('以后都用中文回我，英文看着累。');
-    const asked = (x: typeof s) => JSON.stringify(x.messages).includes('no note was saved this turn');
-    expect(asked(s)).toBe(true);
+    expect(s.answer).toBe(report);
+    expect(s.messages.filter((m) => m.role === 'assistant')).toHaveLength(1);
     script = [{ call: { name: 'remember', args: { note: 'The user wants answers in Chinese.', scope: 'global' } } }, { text: '记下了。' }];
     const t = await rt.start({ cwd: project, model: 'fake/m1', effort: 'medium' });
     await t.send('以后都用中文回我。');
-    expect(asked(t)).toBe(false);
+    expect(t.messages.flatMap((m) => m.parts).some((p) => p.type === 'tool_result' && p.name === 'remember' && !p.isError)).toBe(true);
   }, 30_000);
 });
 
@@ -428,7 +389,7 @@ describe('a lasting rule', () => {
 });
 
 describe('a turn of work that stops to ask leave', () => {
-  const told = (x: { messages: unknown[] }) => JSON.stringify(x.messages).split('asks whether to go on').length - 1;
+  const told = (x: { messages: unknown[] }) => JSON.stringify(x.messages).split('Do the next step yourself now').length - 1;
   it('is told once to go on, and an answer with no work is left to the user', async () => {
     script = [{ call: { name: 'shell', args: { command: 'echo one' } } }, { text: '第一部分改好了，要我继续改第二部分吗？' }, { text: '两部分都改好了。' }];
     const s = await rt.start({ cwd: project, model: 'fake/m1', effort: 'medium' });
@@ -452,48 +413,12 @@ describe('the language of each message', () => {
     script = [{ text: 'Done.' }, { text: '好了。' }, { text: 'Done.' }];
     const s = await rt.start({ cwd: project, model: 'fake/ds', effort: 'medium' });
     await s.send('What does the timeout setting do?');
-    expect(JSON.stringify(s.messages.at(-2)!.parts)).toContain('The user writes in English');
+    expect(JSON.stringify(s.messages.at(-2)!.parts)).toContain('User language: English');
     await s.send('那这个设置在哪里改？');
-    expect(JSON.stringify(s.messages.at(-2)!.parts)).toContain('The user writes in Chinese');
+    expect(JSON.stringify(s.messages.at(-2)!.parts)).toContain('User language: Chinese');
     const g = await rt.start({ cwd: project, model: 'fake/m1', effort: 'medium' });
     await g.send('What does the timeout setting do?');
-    expect(JSON.stringify(g.messages.at(-2)!.parts)).toContain('The user writes in English');
-  }, 30_000);
-});
-
-describe('the word at the first passing run', () => {
-  it('comes once, after a change, and costs no request', async () => {
-    const dir = fs.mkdtempSync(path.join(home, 'finish-'));
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node -e "process.exit(0)"' } }));
-    const run = { call: { name: 'shell', args: { command: 'npm test' } } };
-    script = [run, { call: { name: 'write', args: { path: 'a.js', content: 'module.exports = 1;\n' } } }, run, run, { text: 'Done.' }];
-    const s = await rt.start({ cwd: dir, model: 'fake/m1', effort: 'medium' });
-    await s.send('Add a.js.');
-    const said = s.messages.flatMap((m) => m.parts).filter((p) => p.type === 'text' && p.text.includes('finish now'));
-    expect(said).toHaveLength(1);
-    expect(s.messages.filter((m) => m.origin === 'harness')).toHaveLength(0);
-    // Outside a repository it lists the session's own files, and says whose the scratch folder is.
-    expect(said[0].type === 'text' && said[0].text).toContain('Files you changed:\na.js\n');
-    expect(said[0].type === 'text' && said[0].text).toContain('What is in the scratch folder can stay');
-  }, 30_000);
-
-  it('carries what git counts as changed, and comes again when a later run passes with more changed', async () => {
-    const dir = fs.mkdtempSync(path.join(home, 'finish-git-'));
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node -e "process.exit(0)"' } }));
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'ignore' });
-    git('init', '-q');
-    git('add', '.');
-    git('commit', '-q', '-m', 'start');
-    const run = { call: { name: 'shell', args: { command: 'npm test' } } };
-    const write = (file: string) => ({ call: { name: 'write', args: { path: file, content: 'module.exports = 1;\n' } } });
-    script = [write('a.js'), run, run, write('b.js'), run, run, { text: 'Done.' }];
-    const s = await rt.start({ cwd: dir, model: 'fake/m1', effort: 'medium' });
-    await s.send('Add a.js, then b.js.');
-    const said = s.messages.flatMap((m) => m.parts).flatMap((p) => (p.type === 'text' && p.text.includes('finish now') ? [p.text] : []));
-    expect(said).toHaveLength(2);
-    expect(said[0]).toContain('That run passed after your change.\nChanged in the folder now (git status --short):\n?? a.js\n');
-    expect(said[1]).toContain('That run passed after your later changes.\nChanged in the folder now (git status --short):\n?? a.js\n?? b.js\n');
-    expect(said[1]).not.toContain('scratch folder');
+    expect(JSON.stringify(g.messages.at(-2)!.parts)).toContain('User language: English');
   }, 30_000);
 });
 
@@ -568,7 +493,7 @@ describe('the goal kept without extra requests', () => {
     expect(s.meta.goal!.criteria.map((c) => c.done)).toEqual([true, true]);
     expect(s.meta.goal!.criteria[0].evidence).toBe(`${checkFixture('pass')} exited 0`);
     // Nothing was left open, so no reminder about the goal.
-    expect(notes(s.messages as never).some((n) => n.includes('still have open items'))).toBe(false);
+    expect(notes(s.messages as never).some((n) => n.includes('Open criteria:'))).toBe(false);
   });
 
   // The goal note comes only on a run of its own: these sessions are autonomous.
@@ -582,7 +507,7 @@ describe('the goal kept without extra requests', () => {
     ];
     const s = await rt.start({ cwd: project, model: 'fake/m1', effort: 'medium', autonomous: true });
     await s.send('Where does the cache live?');
-    expect(notes(s.messages as never).filter((n) => n.includes('still have open items'))).toHaveLength(1);
+    expect(notes(s.messages as never).filter((n) => n.includes('Open criteria:'))).toHaveLength(1);
     // Three requests: the goal, the answer, the tick. The answer is not asked for again.
     expect(seen.filter((x) => x !== 'checker')).toHaveLength(3);
     expect(script).toHaveLength(1);
@@ -862,5 +787,27 @@ describe('written document prose check', () => {
     expect(checkNotes.length).toBe(2);
     expect(checkNotes[0].text).toContain('具体负责人日志里没写');
     expect(checkNotes[0].text).not.toContain('原记录提到闭环管理');
+  });
+
+  it('skips standalone prose rules and lints on nested packet markdown and data charts when no standalone doc was asked', async () => {
+    const { asksForArt } = await import('../src/agent/brief');
+    expect(asksForArt('用 metrics.csv 画一张图，对比两条产线这一季的走势')).toBe(false);
+    expect(asksForArt('画一张春季音乐节的海报')).toBe(true);
+
+    const dir = fs.mkdtempSync(path.join(home, 'packet-'));
+    fs.mkdirSync(path.join(dir, 'out', 'b1'), { recursive: true });
+    script = [
+      { call: { name: 'write', args: { path: 'out/b1/card.md', content: '# Item\n\n负责人（王强）；第一阶段本周落地。\n'.repeat(4) } } },
+      { text: 'OK' },
+    ];
+    const s = await rt.start({ cwd: dir, model: 'fake/m1', effort: 'medium' });
+    await s.send('Extract the batch records into out/b1/card.md and reply with OK only.');
+    const allNotes = s.messages
+      .flatMap((m) => m.parts)
+      .filter((p): p is { type: 'text'; text: string; synthetic?: boolean } => p.type === 'text' && !!p.synthetic)
+      .map((p) => p.text)
+      .join('\n');
+    expect(allNotes).not.toContain('# Standalone documents and reports');
+    expect(allNotes).not.toContain('Document style check');
   });
 });

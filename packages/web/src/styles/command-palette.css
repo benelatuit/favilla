@@ -1,0 +1,96 @@
+/* The command palette (CommandPalette.tsx), loaded with it. */
+
+.palette {
+  width: min(620px, 100%);
+  border-radius: var(--r-lg);
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  box-shadow: var(--highlight), var(--shadow-2);
+  overflow: hidden;
+  animation: pop var(--fast) var(--ease);
+}
+
+.palette-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-3);
+}
+
+.palette-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-title);
+  outline: none;
+  color: var(--ink);
+}
+
+.palette-list {
+  max-height: min(440px, 60vh);
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.palette-group {
+  padding: 10px 10px 4px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+}
+
+.palette-item.is-active {
+  background: var(--sheet-2);
+}
+
+.palette-icon {
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+}
+
+.palette-item.is-active .palette-icon {
+  color: var(--accent);
+}
+
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-hint {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+.palette-empty {
+  margin: 0;
+  padding: 24px;
+  text-align: center;
+  color: var(--ink-3);
+}

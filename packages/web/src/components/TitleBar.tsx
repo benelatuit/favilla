@@ -6,6 +6,7 @@ import { desktop } from '../lib/desktop';
 import { clock, folderName, plainTitle } from '../lib/format';
 import { useEverySecond } from '../lib/clock';
 import { MagnifyingGlass, Question, SidebarSimple } from './icons';
+import { FavillaMark } from './LaunchIntro';
 import { Keys } from './ui/Keys';
 import { UpdateButton } from './UpdateButton';
 
@@ -72,7 +73,8 @@ export function SessionTitle() {
         setEditing(true);
       }}
     >
-      {title}
+      {/* Its own box, so the title still ends in an ellipsis where the button is a flex box (the phone's bar). */}
+      <span className="crumb-title-text">{title}</span>
     </button>
   );
 }
@@ -108,7 +110,7 @@ export function TitleBar() {
         >
           <SidebarSimple size={16} />
         </button>
-        <img src="./icon-small.png" alt="" width={18} height={18} className="titlebar-mark" />
+        <FavillaMark size={16} className="titlebar-mark" />
         {/* Shown while the sidebar is docked open, when the lead is the sidebar's own head (shell.css). */}
         <span className="titlebar-name">{productName}</span>
       </div>
@@ -136,8 +138,10 @@ export function TitleBar() {
       )}
       <div className="titlebar-tools">
         <button type="button" className="titlebar-search" onClick={() => setUi({ palette: true })} aria-label={t('Command palette')}>
-          <MagnifyingGlass size={14} />
-          <span>{t('Search and commands')}</span>
+          <span className="titlebar-search-label">
+            <MagnifyingGlass size={14} />
+            <span>{t('Search and commands')}</span>
+          </span>
           <Keys combo="Mod+K" />
         </button>
         {hasSession && (

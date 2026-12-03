@@ -53,11 +53,33 @@ are pressed in (`--inset`, dark in every theme). No glows, no gradients on surfa
   column. Search is a field pressed into the board; on a phone only its glass is left, as a plain button.
 - Tool calls form a process line: a thin rail with one mark per step; exploring steps (reads, searches,
   plain commands) fold into one line once the turn is over; edits always stay visible.
+- Composer: a resting plate (`--shadow-1`); what opens from it floats. Its text, attachments, waiting messages and
+  the bar's first glyph share one left edge, 16 px in. Attachments stand in one row 48 px tall (pictures, long
+  pastes, elements pointed at), each with its remove mark inside its top right corner, shown on hover or focus and
+  always under a finger. Waiting messages are plain rows above a hairline. The send is the bar's one filled square,
+  flat; with the connection down it waits, the text stays, and its tip gives the reason the title bar shows. A
+  session this window only reads keeps the composer's outline, empty, with the reason inside.
 - Menus, selects, tooltips, confirmations and the context menu are the app's own; no browser or system
   widgets inside the window. Toasts come in centred under the title bar, over no control.
-- Icons are one family (Phosphor), regular unless a state calls for fill or bold, in five sizes: 11 and 12 inside
-  a line, 14 in small controls and beside small text, 16 in rows, menus, tabs and buttons, 20 for an empty panel.
-  A stroke grows with its icon, so two sizes side by side are two weights of line.
+- Icons are the app's own, each drawn once in `design/icons/draw.ts`, which writes `components/glyph-paths.ts` for
+  the app: a 256 grid, a 16 line with round ends and joins (24 for bold), frames at 24 and 232 with corners of 8 so
+  that a line's ink stops 16 in from the edge, and every dot a square spark, the pixel the app icon and the effort
+  ember are drawn in. Each is a body, its marks, its other lines and its sparks: regular draws them as lines, bold
+  thickens the line for a mark beside small type, fill makes the body solid with its marks cut out of it for a state
+  read at a glance, duotone washes the body in its own ink. A solid icon weighs no more than the ones beside it: plan
+  mode's compass fills its needle and keeps its dial a line. Five sizes: 11 and 12 inside a line, 14 in small
+  controls and beside small text, 16 in rows, menus, tabs and buttons, 20 for an empty panel. A line grows with its
+  icon, so two sizes side by side are two weights of line. A new icon is drawn into draw.ts on the same grid, written
+  out by running it, in the shortest spelling of its paths (`--check` says whether the app's file is current), and
+  checked on a sheet beside its neighbours (`design/icons/shoot.ts`), never taken from a library.
+- Focus: one at a time, one look per kind of thing. A control (button, link, tab, a row of a nav) shows the accent
+  ring, only on `:focus-visible`. A field shows its edge in the accent line and its caret, no halo. A list or menu
+  lights the row the keys or the pointer are on (`lib/focus.ts`): none when it opens by a click or with an empty
+  search, the chosen row when it opens from the keys. A surface that opens with a search puts the focus there where
+  there is a keyboard (a fine pointer), so typing filters at once, and nothing else on it looks focused. What is
+  current or chosen (the current page, model, tab, a checked row) is marked the quiet way: ink and weight, a check,
+  the accent line under a current tab; never a plate, a ring or the lit row's wash. The current session in the
+  sidebar keeps its sheet, since nothing else there opens with the focus.
 - Spacing: a 2 px grid inside controls; 4 px steps between blocks (4, 8, 12, 16, 24, 32, 40, 48).
 - Motion eases out on one curve (`--ease`, an ease-out quint) and stops for `prefers-reduced-motion`: 120 ms for
   a change of state (`--fast`), every control the same way; 200 ms for what appears (`--slow`); 1.6 s for a mark
@@ -66,6 +88,18 @@ are pressed in (`--inset`, dark in every theme). No glows, no gradients on surfa
   sidebar or panel slides in 10 px from its own edge and closes at once. Lists moved through with the keys light
   their rows at once. What streams in never animates, and what is already there does not animate again when a
   session opens.
+- One place moves at a time (`lib/stir.ts`). While a step runs, its own icon moves and nothing else does; with no
+  step running, the turn's pen at the end of the conversation; any other pen only when nothing else is under way.
+  Of steps running together the newest moves, once it has run half a second, so a quick read never takes the
+  motion; with nothing else to move where it is (a sub-agent's sheet, whose moving line gives way to the step), at
+  once. The motion is handed over: the one moving eases back to its still icon before the next starts from its
+  own. An open sheet or dialog owns the motion and the page under it rests. A pen at rest lifts its ink and keeps
+  its ruled line; a step at rest is its still icon in the accent.
+- A step's motion (`components/tools/motions.ts`) is its icon's own parts moving, by transform and opacity, on the
+  pen's beat of 1.8 s, and it passes through the still icon once a beat: it starts there and stops there. Each tool
+  has one action, what it does, grown from the shape of its icon: a stroke drawn by a wipe, a part that travels
+  and comes back, a part that turns on its pivot. No motion adds a word, a colour or a shape the icon does not
+  have, except a passing line (the read's sweep) that is gone at rest.
 - A user message keeps its actions (copy, edit) under the bubble's right edge, shown on hover and focus,
   and always on a touch screen, as are an answer's actions.
 - Phone layout (`lib/layout.ts`, `styles/simple.css`): below 860 px a device picks simple or full, and a touch

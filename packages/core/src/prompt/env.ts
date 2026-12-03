@@ -7,6 +7,7 @@ import { appPath, ensureDir, toForward } from '../util/paths';
 import { fileListLabels } from '../util/file-list';
 import type { ShellInfo } from '../tools/shell';
 import { ripgrepPath } from '../tools/ripgrep';
+import { extractPublicSymbols } from '../tools/diagnostics';
 import { isCode } from '../agent/turn-checks';
 
 const HEAVY = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', 'target', '.next', '.turbo', '.cache', 'coverage', '.idea', '.vs']);
@@ -43,9 +44,23 @@ export function isCodeProject(cwd: string): boolean {
 
 /** The folder is inside a git repository (a .git folder or file here or above). */
 export function inGitRepo(cwd: string): boolean {
+  return hasGitMarker(cwd, false);
+}
+
+function hasGitMarker(cwd: string, includeHead: boolean): boolean {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    if (fs.existsSync(path.join(dir, '.git')) || (includeHead && fs.existsSync(path.join(dir, 'HEAD')))) return true;
     if (path.dirname(dir) === dir) return false;
+  }
+}
+
+/** A negative result saves a Git process. Let Git decide for explicit worktrees, gitfiles and bare repositories. */
+export function mayHaveGitWorktree(cwd: string): boolean {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return true;
+  try {
+    return hasGitMarker(fs.realpathSync.native(cwd), true);
+  } catch {
+    return true;
   }
 }
 
@@ -175,13 +190,19 @@ export async function folderGit(cwd: string): Promise<{ branch: string; changed:
 }
 
 async function git(cwd: string): Promise<string[]> {
-  const root = await capture('git', ['rev-parse', '--show-toplevel'], { cwd, timeoutMs: 4000 });
-  if (root.code !== 0) return ['Git: not a repository'];
+  if (!mayHaveGitWorktree(cwd)) return ['Git: not a repository'];
+  const rootJob = capture('git', ['rev-parse', '--show-toplevel'], { cwd, timeoutMs: 4000 });
   // Porcelain adds the branch on its own line. Reuse the scan and skip the ahead/behind walk, which the note never shows.
+  // Stagger process starts across ticks while overlapping rev-parse, status, and log instead of waiting serially on rev-parse.
+  await nextTick();
   const withBranch = capture('git', ['status', '--porcelain=v1', '-uall', '--branch', '--no-ahead-behind'], { cwd, timeoutMs: 6000 });
-  // Starting a Windows process can hold the thread. Let a live reply through between the two starts.
   await nextTick();
   const logJob = capture('git', ['log', '--oneline', '-n', '5', '--no-decorate'], { cwd, timeoutMs: 4000 });
+  const root = await rootJob;
+  if (root.code !== 0) {
+    await Promise.allSettled([withBranch, logJob]);
+    return ['Git: not a repository'];
+  }
   const status = await withBranch;
   const firstEnd = status.stdout.indexOf('\n');
   const header = firstEnd < 0 ? '' : status.stdout.slice(0, firstEnd).trimEnd();
@@ -218,6 +239,103 @@ function projectFiles(cwd: string): string[] {
   const all = [...dirs, ...files];
   const shown = all.slice(0, 50);
   const out = [`Top-level entries: ${fileListLabels(cwd, shown).join(', ')}${all.length > shown.length ? `, … (${all.length} total)` : ''}`];
+  // Second-level module topology for multi-package / large codebases so Turn 1 never starts blind.
+  const containers = ['packages', 'apps', 'cmd', 'internal', 'pkg', 'services', 'crates', 'modules', 'libs', 'src'];
+  const submodules: string[] = [];
+  for (const name of containers) {
+    if (!dirs.includes(`${name}/`)) continue;
+    try {
+      const children = fs
+        .readdirSync(path.join(cwd, name), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !HEAVY.has(e.name))
+        .map((e) => `${name}/${e.name}/`)
+        .sort();
+      submodules.push(...children);
+    } catch {
+      /* unreadable container dir */
+    }
+  }
+  // Compact repositories keep their real source and test files one or two levels under src/, lib/, or tests/:
+  // listing them (plus top-level exported symbols) spares Turn 1 blind directory/grep round-trips without bloating big repos.
+  const nested: string[] = [];
+  let overflow = false;
+  const walk = (relDir: string, depth: number) => {
+    if (overflow) return;
+    let kids: fs.Dirent[];
+    try {
+      kids = fs.readdirSync(path.join(cwd, relDir), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const k of kids.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (k.name.startsWith('.') || HEAVY.has(k.name)) continue;
+      const rel = `${relDir}/${k.name}`;
+      if (k.isFile()) {
+        nested.push(rel);
+        if (nested.length > 48) {
+          overflow = true;
+          return;
+        }
+      } else if (k.isDirectory() && depth < 3) {
+        walk(rel, depth + 1);
+        if (overflow) return;
+      }
+    }
+  };
+  for (const e of entries.filter((d) => d.isDirectory() && !d.name.startsWith('.') && !HEAVY.has(d.name)).sort((a, b) => a.name.localeCompare(b.name))) {
+    walk(e.name, 1);
+    if (overflow) break;
+  }
+  if (!overflow && nested.length > 0) {
+    let acc = '';
+    let count = 0;
+    for (const rel of nested) {
+      const next = acc ? `${acc}, ${rel}` : rel;
+      if (next.length > 860) break;
+      acc = next;
+      count++;
+    }
+    if (acc) out.push(`Nested files: ${acc}${count < nested.length ? `, … (+${nested.length - count} more)` : ''}`);
+  } else if (submodules.length >= 4) {
+    const picked = submodules.slice(0, 24).join(', ');
+    const line = `Submodules: ${picked}${submodules.length > 24 ? `, … (${submodules.length} total)` : ''}`;
+    out.push(line.length > 420 ? `${line.slice(0, 417)}…` : line);
+  }
+  if (!overflow) {
+    const candidates = [...files, ...nested].filter(
+      (rel) =>
+        /\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(rel) &&
+        !/(?:^|\/)(?:test|tests|__tests__)\/|(?:[._-](?:test|spec)|_test)\.[^.]+$/i.test(rel),
+    );
+    if (candidates.length > 0 && candidates.length <= 32) {
+      const exported: string[] = [];
+      let chars = 0;
+      for (const rel of candidates) {
+        const abs = path.join(cwd, rel);
+        try {
+          const st = fs.statSync(abs);
+          if (!st.isFile() || st.size > 65_536) continue;
+          const src = fs.readFileSync(abs, 'utf8');
+          const ext = path.extname(abs).toLowerCase();
+          const rawSyms = extractPublicSymbols(src, ext);
+          if (ext === '.go') {
+            for (const m of src.matchAll(/^func\s+\(\s*(?:\w+\s+)?\*?([A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\)\s*([A-Z]\w*)\s*[(\[]/gm)) {
+              rawSyms.add(`${m[1]}.${m[2]}`);
+            }
+          }
+          const syms = [...rawSyms].slice(0, 6);
+          if (!syms.length) continue;
+          const entry = `${rel} (${syms.join(', ')})`;
+          if (chars + entry.length > 820) break;
+          exported.push(entry);
+          chars += entry.length + 2;
+        } catch {
+          /* unreadable file */
+        }
+      }
+      if (exported.length > 0) out.push(`Key exports: ${exported.join('; ')}`);
+    }
+  }
   const pkgPath = path.join(cwd, 'package.json');
   if (fs.existsSync(pkgPath)) {
     try {
@@ -228,6 +346,38 @@ function projectFiles(cwd: string): string[] {
     } catch {
       /* unreadable package.json */
     }
+  }
+  const smallManifest = (name: string) => {
+    if (!files.includes(name)) return '';
+    const file = path.join(cwd, name);
+    try {
+      const st = fs.statSync(file);
+      return st.isFile() && st.size <= 65_536 ? fs.readFileSync(file, 'utf8') : '';
+    }
+    catch { return ''; } // Optional first-turn hints; the manifest may have disappeared.
+  };
+  const make = smallManifest('Makefile');
+  const targets = new Set([...make.matchAll(/^([a-zA-Z0-9][a-zA-Z0-9._-]*)[^\S\r\n]*:(?!=)/gm)].map(m => m[1]));
+  if (targets.size) out.push(`Makefile targets: ${[...targets].slice(0, 10).join(', ')}`);
+  const python = smallManifest('pyproject.toml');
+  const tools = new Set<string>(), scripts = new Set<string>();
+  let scriptTable = false;
+  for (const line of python.split(/\r?\n/)) {
+    const header = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
+    if (line.trimStart().startsWith('[')) {
+      const name = header?.[1] ?? '';
+      scriptTable = name === 'project.scripts' || name === 'tool.poetry.scripts';
+      const tool = /^tool\.(pytest|ruff|mypy)(?:\.|$)/.exec(name);
+      if (tool) tools.add(tool[1]);
+    } else if (scriptTable) {
+      const entry = /^\s*(?:["']([\w.-]+)["']|([\w.-]+))\s*=/.exec(line);
+      if (entry) scripts.add(entry[1] ?? entry[2]);
+    }
+  }
+  const hints = [...tools, ...(scripts.size ? [`scripts: ${[...scripts].join(', ')}`] : [])];
+  if (hints.length) {
+    const line = `pyproject.toml: ${hints.join('; ')}`;
+    out.push(line.length < 140 ? line : `${line.slice(0, 138)}…`);
   }
   const markers: [string, string][] = [
     ['pyproject.toml', 'Python project (pyproject.toml)'],
@@ -307,6 +457,7 @@ export async function environmentSection(o: EnvOptions): Promise<string> {
     `Model: ${o.modelName}, context window ${o.contextWindow.toLocaleString('en-US')} tokens`,
     ...(chainText ? [`Installed: ${chainText}`] : []),
     ...(!o.code && chains['python packages'] ? [`Python packages: ${chains['python packages']}`] : []),
+    ...(process.platform === 'win32' ? ['On Windows, prefer Python over find -exec sh -c loops.'] : []),
   ];
   return lines.join('\n');
 }

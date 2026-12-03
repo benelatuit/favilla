@@ -41,17 +41,28 @@
   --slow: 200ms;
   --linger: 1600ms;
 
+  /* A step that went wrong reads as a diagnosis, not an alarm: a warm ochre between the theme's warning and removal
+     inks, pulled toward its body ink, on a thin rule and the faintest wash. The removal red stays for diffs and for
+     what destroys. Mixed from each theme's own colours, so every theme has the scale; Kiln and Kiln at night set
+     theirs by hand (themes/kiln.css). --fault marks and icons, --fault-ink the words of a diagnosis, --fault-line
+     the rule beside it, --fault-wash the ground under it. */
+  --fault: color-mix(in oklab, color-mix(in oklab, var(--warn) 50%, var(--del)) 78%, var(--ink));
+  --fault-ink: color-mix(in oklab, var(--fault) 55%, var(--ink));
+  --fault-line: color-mix(in oklab, var(--fault) 42%, var(--rule));
+  --fault-wash: color-mix(in oklab, var(--fault) 6%, transparent);
+
   /* Hover and press as a veil of the theme's own ink, so each theme gets its own. */
   --hover: color-mix(in srgb, var(--ink) 6%, transparent);
   --press: color-mix(in srgb, var(--ink) 10%, transparent);
 
   --titlebar-h: 40px;
   --sidebar-w: 264px;
-  --panel-w: 340px;
   /* The board left showing round the vellum sheet at full width. */
   --sheet-margin: 8px;
   --column: 780px;
 
+  /* The edges between the docked columns and the conversation: over the conversation, under everything that opens. */
+  --z-handle: 10;
   --z-titlebar: 20;
   --z-drawer: 40;
   /* Popovers sit above dialogs: a select or menu inside Settings opens over it. */
@@ -59,6 +70,15 @@
   --z-popover: 80;
   --z-toast: 90;
   --z-tooltip: 100;
+}
+
+/* The panel's width is written on the parts that take it, the panel and the title bar's tools above it (Panes.tsx),
+   and on the tools on every frame of a drag. Not inherited, a new width restyles those parts alone rather than
+   everything in them: the search field on each frame of a drag, and the whole of what the panel shows. */
+@property --panel-w {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 340px;
 }
 
 :root:lang(zh-TW) {
@@ -88,9 +108,10 @@ body {
   color: var(--ink);
   font: 400 var(--fs-ui) / 1.45 var(--font-sans);
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  text-rendering: auto;
   font-feature-settings: 'kern' 1;
   overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 h1,
@@ -100,12 +121,18 @@ h4 {
   margin: 0;
   font-weight: 600;
   text-wrap: balance;
+  text-rendering: optimizeLegibility;
 }
 
-/* No single word left alone on a paragraph's last line. */
+/* No single word left alone on a paragraph's last line; skip expensive DP breaking while tokens actively stream. */
 p,
 li {
   text-wrap: pretty;
+}
+
+.md.is-streaming p,
+.md.is-streaming li {
+  text-wrap: wrap;
 }
 
 button,
@@ -117,16 +144,90 @@ select {
   letter-spacing: inherit;
 }
 
+/* The caret is the theme's ink in every field, whatever colour the field's words take. */
+input,
+textarea {
+  caret-color: var(--ink);
+}
+
+/* No system widget inside a field (STYLE.md, Components): numbers are typed, never stepped with the system's arrows, and
+   a search is cleared with the app's own button where it has one. */
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
+input[type='search'] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type='search']::-webkit-search-cancel-button,
+input[type='search']::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+/* A field the browser filled in keeps its sheet and ink: Chromium lays its blue or yellow wash with !important, so a
+   shadow of the sheet is painted over it, as strongly. A field with an edge of its own keeps its pressed-in shadow over
+   that (controls.css). No transition is added, so a theme switch repaints it at once. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill {
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+  box-shadow: 0 0 0 1000px var(--sheet) inset !important;
+}
+
+/* A field's corner grip is a small ink corner set in from the field's edge, never the system's grey bevel. */
+textarea::-webkit-resizer {
+  border: 4px solid transparent;
+  background: transparent;
+  box-shadow: inset -1.5px -1.5px 0 var(--ink-4);
+}
+
+/* What is selected is washed in the theme's accent; the text keeps its own ink (links, code's colours). */
+::selection {
+  background: var(--selection);
+}
+
 button {
   cursor: pointer;
   background: none;
   border: 0;
   padding: 0;
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+a,
+summary,
+label,
+select,
+[role='button'],
+[role='option'],
+[role='tab'] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 button:disabled {
   cursor: default;
+}
+
+/* The scrollbars' ink eases in and out (--sb-alpha, below). At no specificity and ahead of every other transition, so
+   any element's own transition replaces it; the controls' list below names it again. */
+:where(*) {
+  transition: --sb-alpha 220ms var(--ease);
 }
 
 /*
@@ -136,8 +237,8 @@ button:disabled {
  * keys reads as lag.
  */
 :where(button, a, input, textarea, select, label, [role='tab'], [role='option']) {
-  transition-property: color, background-color, border-color, box-shadow, opacity;
-  transition-duration: var(--fast);
+  transition-property: color, background-color, border-color, box-shadow, opacity, --sb-alpha;
+  transition-duration: var(--fast), var(--fast), var(--fast), var(--fast), var(--fast), 220ms;
   transition-timing-function: var(--ease);
 }
 
@@ -162,11 +263,30 @@ button:disabled {
     .btn,
     .icon-btn,
     .select,
-    .pop-fold,
+    .select.is-field,
+    .effort,
+    .model-rail-item,
+    .model-note,
+    .pop-stuck-row,
+    .pop-foot-btn,
     .field input,
+    .field textarea:not(.rule-text),
     .feedback,
+    .rule-text,
     .composer,
+    .jobs-open,
+    .job-toggle,
+    .job-stop,
+    .jobs-history-toggle,
     .send,
+    .send.is-stop.is-paired,
+    .steer-now-btn,
+    .user-card.user-edit,
+    .user-edit-branch,
+    .user-edit-send,
+    .queued-steer,
+    .queued-edit,
+    .queued-clear,
     .changes-file-link,
     .set-search,
     .set-links button,
@@ -179,15 +299,19 @@ button:disabled {
     .side-search,
     .side-open,
     .side-folder-head,
+    .side-bundle-head,
     .side-show,
     .side-settings,
     .starter,
     .recent-row,
     .tabs [role='tab'],
+    .tab-close,
+    .resize-handle,
     .md .file-ref,
     .simple-new,
     .simple-row,
     .turn-toggle,
+    .thought-stream,
     .turn-files,
     button.ruler-of,
     .window-entry input,
@@ -195,7 +319,11 @@ button:disabled {
     .restore-point,
     .option,
     .viewer-mode,
-    .step-thumbs img
+    .step-thumbs img,
+    .side-item,
+    .side-tree-toggle,
+    .view-switch-btn,
+    .preview-point
   ) {
   transition: none !important;
 }
@@ -215,6 +343,8 @@ img {
   max-width: 100%;
 }
 
+/* One focus at a time (STYLE.md, Focus): the ring is for a control reached from the keys; a field has its edge, a list
+   its lit row, and what is current is marked without any of them. */
 :focus {
   outline: none;
 }
@@ -225,25 +355,65 @@ img {
 }
 
 /*
- * Scrollbars are a pencil line in the margin, never the system's bar: no arrows, no track. The line shows while
- * the pointer is over its pane, so panes at rest stay clean, and it thickens under the pointer and darkens while
- * dragged. The 12px strip keeps it easy to grab; the transparent border is what makes the drawn line thin.
+ * Scrollbars are an ink filament in the margin, never the system's bar: no arrows, no track, nothing at rest. The
+ * filament shows while its pane scrolls, firms up when the pointer comes to its edge, and is darkest while dragged.
+ * lib/scroll-chrome.ts writes those states on the one element they belong to (data-scrolling, data-sb-near,
+ * data-sb-drag); :hover cannot, because it holds on every ancestor, so the pointer anywhere in the window lit the
+ * conversation's bar and a code block in it lit two or three at once.
  *
- * Chromium restyles a scrollbar only when its element's own style changes, so `:hover::-webkit-scrollbar-thumb`
- * never shows. Hover changes a variable on the element instead, which the thumb inherits; every element sets its
- * own, so a pane inside a hovered one stays clean until the pointer reaches it.
+ * The states set --sb-alpha, the ink's strength. It is a number registered not to inherit, so a pane's state stays on
+ * that pane and never reaches the panes inside it; the thumb takes its own element's value with `inherit`, which a
+ * non-inheriting property still honours. A number eases where a thumb's colour cannot, and as it is not a colour, a
+ * theme switch still repaints the ink at once (test/repaint.test.ts).
+ *
+ * Three sizes: the sheets that carry a page take an 8px rail, compact and framed surfaces 6px, the composer 5px. The
+ * transparent border is what draws the filament thin inside its rail; near or dragged the border narrows, so the
+ * thumb widens without the rail, and the layout, moving. The track's margins keep the thumb off rounded corners.
  */
-* {
-  --scroll-now: transparent;
+@property --sb-alpha {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
 }
 
-*:hover {
-  --scroll-now: var(--rule-strong);
+:root {
+  --sb-scroll: 0.19;
+  --sb-near: 0.32;
+  --sb-drag: 0.44;
+  --selection: color-mix(in oklab, var(--accent) 20%, transparent);
 }
 
+/* On a dark ground the same ink reads fainter, so it is laid a little stronger for the same clarity; so is the wash
+   of a selection. */
+:root:is([data-theme='lampblack'], [data-theme='nightshift'], [data-theme='kiln-night'], [data-theme='sky-night']) {
+  --sb-scroll: 0.23;
+  --sb-near: 0.36;
+  --sb-drag: 0.48;
+  --selection: color-mix(in oklab, var(--accent) 26%, transparent);
+}
+
+[data-scrolling] {
+  --sb-alpha: var(--sb-scroll);
+}
+
+[data-sb-near] {
+  --sb-alpha: var(--sb-near);
+}
+
+[data-sb-drag] {
+  --sb-alpha: var(--sb-drag);
+}
+
+.is-repainting [data-scrolling],
+.is-repainting [data-sb-near],
+.is-repainting [data-sb-drag] {
+  transition: none !important;
+}
+
+/* Tier 2, the default: lists, menus, code, tables, terminals, dialogs. A 3px filament in a 6px rail, 4px when near. */
 ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
+  width: 6px;
+  height: 6px;
   background: transparent;
 }
 
@@ -251,34 +421,120 @@ img {
   display: none;
 }
 
-::-webkit-scrollbar-track,
+::-webkit-scrollbar-track {
+  margin-block: 4px;
+  margin-inline: 4px;
+  background: transparent;
+}
+
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  border: 4px solid transparent;
-  border-radius: 6px;
-  background-color: var(--scroll-now);
-  background-clip: padding-box;
+  --sb-alpha: inherit;
+  min-height: 24px;
+  min-width: 24px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in oklab, var(--ink) calc(var(--sb-alpha) * 100%), transparent);
+  background-clip: content-box;
+}
+
+:is([data-sb-near], [data-sb-drag])::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  border-width: 3px;
-  background-color: var(--ink-4);
+  background-color: color-mix(in oklab, var(--ink) 32%, transparent);
 }
 
 ::-webkit-scrollbar-thumb:active {
-  border-width: 3px;
-  background-color: var(--ink-3);
+  background-color: color-mix(in oklab, var(--ink) 44%, transparent);
 }
 
-/* Browsers without the webkit parts (Firefox) take the standard thin bar in the same colours. Chromium must not
-   see these: the standard properties switch its webkit styling off. */
+/* Tier 1, the stage sheets: a 3px filament in an 8px rail, 5px when near, kept 6px off the sheet's rules and corners. */
+:is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body)::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body)::-webkit-scrollbar-track {
+  margin-block: 6px;
+  margin-inline: 6px;
+}
+
+:is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body)::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  min-width: 36px;
+  border-width: 2.5px;
+}
+
+:is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body):is([data-sb-near], [data-sb-drag])::-webkit-scrollbar-thumb,
+:is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body)::-webkit-scrollbar-thumb:hover,
+:is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body)::-webkit-scrollbar-thumb:active {
+  border-width: 1.5px;
+}
+
+/* Tier 3, the composer's field: a 2px filament in a 5px rail, 3px when near, so it never crowds the words. */
+textarea::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+textarea::-webkit-scrollbar-track {
+  margin-block: 4px;
+}
+
+textarea::-webkit-scrollbar-thumb {
+  border-width: 1.5px;
+}
+
+textarea:is([data-sb-near], [data-sb-drag])::-webkit-scrollbar-thumb,
+textarea::-webkit-scrollbar-thumb:hover,
+textarea::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
+}
+
+/* Under a finger nothing is grabbed: a 3px edge mark while the pane scrolls, and no gutter. */
+@media (pointer: coarse) {
+  ::-webkit-scrollbar,
+  :is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body, textarea)::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb,
+  :is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body, textarea)::-webkit-scrollbar-thumb,
+  :is(.scroll, .welcome, .work-body, .set-body, .changes-body, .viewer-body, textarea):is([data-sb-near], [data-sb-drag])::-webkit-scrollbar-thumb {
+    min-height: 24px;
+    border: 0;
+  }
+}
+
+/* Without motion the ink comes and goes at once (the sheet-wide rule further down covers the fade back to rest). */
+@media (prefers-reduced-motion: reduce) {
+  [data-scrolling],
+  [data-sb-near],
+  [data-sb-drag] {
+    transition: none !important;
+  }
+}
+
+/* Browsers without the webkit parts (Firefox) take the standard thin bar, clear at rest and lit in the same states.
+   Chromium must not see these: the standard properties switch its webkit styling off. */
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--rule-strong) transparent;
+    scrollbar-color: transparent transparent;
+  }
+
+  [data-scrolling],
+  [data-sb-near],
+  [data-sb-drag] {
+    scrollbar-color: color-mix(in oklab, var(--ink) 28%, transparent) transparent;
   }
 }
 
@@ -306,184 +562,62 @@ pre {
   font-size: var(--fs-sm);
 }
 
-/* The pen (components/Pen.tsx): what is under way, as a pen on a ruled line. One rule and three marks in the text
-   colour of where it sits; only transform and opacity move, so a frame costs no layout and no paint. Each mode keeps a
-   still of its own when motion is reduced: a drawn line, three marks, a dot on the line, a broken line. */
+/* The pen (components/Pen.tsx): what is under way, as the Star-Leap mark in motion, in the text colour of where it
+   sits. Its box is the mark's own square (14, 16 or 18 px from the callers' width); the motion that reaches past the
+   mark spills over the box, so a row's height and its words never move. The frames are drawn in script, only while
+   the pen has the motion (lib/stir.ts). */
 .pen {
-  --pen-h: 14px;
-  position: relative;
-  display: inline-block;
+  display: inline-flex;
   flex: none;
-  width: var(--pen-w, 14px);
-  height: var(--pen-h);
+  width: var(--pen-s, 16px);
+  height: var(--pen-s, 16px);
   vertical-align: middle;
 }
 
-.pen::before {
-  content: '';
-  position: absolute;
-  top: calc(var(--pen-h) / 2);
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: var(--rule-strong);
-}
-
-.pen i {
-  position: absolute;
-  top: calc(var(--pen-h) / 2 - 1px);
-  left: 0;
-  display: none;
+.pen svg {
+  display: block;
   width: 100%;
-  height: 2px;
-  border-radius: 1px;
-  background: currentColor;
-  transform-origin: left center;
+  height: 100%;
+  overflow: visible;
+  transition: opacity var(--slow) var(--ease);
 }
 
-/* Writing, loading: a line drawn from the left, then the ink lifts. Folding the context: drawn from the right. */
-.pen.is-write i:first-child,
-.pen.is-fold i:first-child {
+/* Waiting to try again: the mark at the page's quiet ink, whatever colour the pen is given where it sits. */
+.pen.is-wait svg {
+  color: var(--ink-3);
+}
+
+/* At rest while another place on the page has the motion: the still mark, quieter. It goes home at full strength
+   (`fading`) and quiets once it stands. With motion reduced nothing moves anywhere, so every mark stands at full. */
+@media (prefers-reduced-motion: no-preference) {
+  .pen[data-held='held'] svg {
+    opacity: 0.42;
+  }
+}
+
+/* A step's pixel icon (components/tools/PixelToolIcon.tsx): cells on a 17 square, sized on the page to whole device
+   pixels a cell, so it can come out a little larger or smaller than its box and is centred there. */
+.pxi {
   display: block;
-  animation: pen-write 1.8s infinite;
+  flex: none;
+  overflow: visible;
 }
 
-.pen.is-fold i:first-child {
-  transform-origin: right center;
+/* A running step's icon in motion (components/tools/ToolMotion.tsx): the same svg, whose paths are redrawn from one
+   frame loop, and only while the step has the motion (lib/stir.ts). Otherwise it is the still icon, cell for cell. */
+.tm {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--tm-s, 16px);
+  height: var(--tm-s, 16px);
+  overflow: visible;
 }
 
-/* A tool at work: the line in three steps, each marked after the one before. */
-.pen.is-step i {
-  display: block;
-  width: 26%;
-  animation: 1.8s infinite;
-}
-
-.pen.is-step i:nth-child(1) {
-  animation-name: pen-step-1;
-}
-
-.pen.is-step i:nth-child(2) {
-  left: 37%;
-  animation-name: pen-step-2;
-}
-
-.pen.is-step i:nth-child(3) {
-  left: 74%;
-  animation-name: pen-step-3;
-}
-
-/* Thinking: the nib over the line, back and forth, laying no ink. */
-.pen.is-think i:first-child {
-  display: block;
-  top: calc(var(--pen-h) / 2 - 2px);
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  animation: pen-think 1.6s ease-in-out infinite alternate;
-}
-
-/* Waiting to try again: the pen lifted over a broken line, still, and pale whatever colour the pen is given where it
-   sits. */
-.pen.is-wait::before {
-  display: none;
-}
-
-.pen.is-wait i:nth-child(-n + 2) {
-  display: block;
-  width: 38%;
-  background: var(--ink-3);
-}
-
-.pen.is-wait i:nth-child(2) {
-  left: 62%;
-}
-
-@keyframes pen-write {
-  0% {
-    opacity: 1;
-    transform: scaleX(0);
-    animation-timing-function: cubic-bezier(0.35, 0.1, 0.25, 1);
-  }
-  55% {
-    opacity: 1;
-    transform: scaleX(1);
-    animation-timing-function: ease-in;
-  }
-  85%,
-  100% {
-    opacity: 0;
-    transform: scaleX(1);
-  }
-}
-
-@keyframes pen-step-1 {
-  0% {
-    opacity: 1;
-    transform: scaleX(0);
-  }
-  12%,
-  78% {
-    opacity: 1;
-    transform: scaleX(1);
-  }
-  92%,
-  100% {
-    opacity: 0;
-    transform: scaleX(1);
-  }
-}
-
-@keyframes pen-step-2 {
-  0%,
-  24% {
-    opacity: 1;
-    transform: scaleX(0);
-  }
-  36%,
-  78% {
-    opacity: 1;
-    transform: scaleX(1);
-  }
-  92%,
-  100% {
-    opacity: 0;
-    transform: scaleX(1);
-  }
-}
-
-@keyframes pen-step-3 {
-  0%,
-  48% {
-    opacity: 1;
-    transform: scaleX(0);
-  }
-  60%,
-  78% {
-    opacity: 1;
-    transform: scaleX(1);
-  }
-  92%,
-  100% {
-    opacity: 0;
-    transform: scaleX(1);
-  }
-}
-
-@keyframes pen-think {
-  to {
-    transform: translateX(calc(var(--pen-w, 14px) - 4px));
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pen i {
-    animation: none !important;
-  }
-
-  .pen.is-think i:first-child {
-    left: calc(50% - 2px);
-  }
+.tm-k {
+  display: grid;
+  place-items: center;
+  grid-area: 1 / 1;
 }
 
 @keyframes enter {

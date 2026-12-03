@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { thoughtTitle } from '../src/components/timeline/ThoughtBlock';
+import { liveThoughtHeadline, thoughtStreamText, thoughtTitle } from '../src/components/timeline/ThoughtBlock';
 
 it('keeps the underscores inside a name and drops only emphasis marks', () => {
   expect(thoughtTitle('Checking MONTH_DAYS against leap years')).toBe('Checking MONTH_DAYS against leap years');
@@ -23,4 +23,21 @@ it('shortens a long thought to 140 characters', () => {
   const title = thoughtTitle('x'.repeat(200));
   expect(title).toHaveLength(141);
   expect(title.endsWith('…')).toBe(true);
+});
+
+it('tracks the latest bold section or paragraph in liveThoughtHeadline without flickering mid-heading', () => {
+  const headed1 = liveThoughtHeadline('**Inspecting CSS**\nchecking margins\n\n**Fixing wrapping**\nadding wbr');
+  const headed2 = liveThoughtHeadline('**Inspecting CSS**\nchecking margins\n\n**Fixing wrapping**\nadding wbr and testing');
+  expect(headed1.title).toBe('Fixing wrapping');
+  expect(headed1.phase).toBe(headed2.phase);
+
+  const plain1 = liveThoughtHeadline('第一段先看文件结构。\n\n第二段排查长路径为什么换行留白');
+  const plain2 = liveThoughtHeadline('第一段先看文件结构。\n\n第二段排查长路径为什么换行留白，顺便检查移动端');
+  expect(plain1.title).toBe('第二段排查长路径为什么换行留白');
+  expect(plain1.phase).toBe(plain2.phase);
+});
+
+it('formats a clean line-broken tail in thoughtStreamText for smooth scrolling', () => {
+  const tail = thoughtStreamText('**Step 1**\nCheck `markdown.ts`.\n\n**Step 2**\nVerify _mobile_ and desktop.');
+  expect(tail).toBe('Step 1\nCheck markdown.ts.\nStep 2\nVerify mobile and desktop.');
 });

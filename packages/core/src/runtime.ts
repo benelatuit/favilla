@@ -7,13 +7,15 @@ import { authPath, readAuthFile } from './auth/store';
 import { SessionHeldError } from './store/locks';
 import { SessionStore } from './store/sessions';
 import { Session, type StartOptions } from './agent/session';
+import { warmDraft } from './agent/draft-warmup';
 import { McpHub } from './mcp/hub';
 import { withImages } from './store/pack';
 import { sealingFor, setSealing } from './store/seal';
-import { forgetIdleCodeIndexes } from './tools/codesearch';
+import { forgetCodeIndexes, forgetIdleCodeIndexes } from './tools/codesearch';
 import { closeUnusedServers } from './tools/lsp';
 import { imageWorker } from './tools/image';
 import { reapJobs } from './tools/job-recovery';
+import { reapWorktrees } from './agent/attempts';
 import { debug } from './util/log';
 import { normalizeForCompare } from './util/paths';
 import { ATTACHED, attachedPart } from './prompt/attached';
@@ -30,6 +32,7 @@ export class SessionGoneError extends Error {
 
 /** Everything a front end needs: config, model catalog, session store and the live sessions. */
 export interface Runtime {
+  warmup(input: { sessionId?: string; cwd?: string; model?: string; text?: string }): ReturnType<typeof warmDraft>;
   cwd: string;
   config: FavillaConfig;
   catalog: Catalog;
@@ -120,8 +123,12 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
   listPresets('global', cwd, reportLibrary);
   listPresets('workspace', cwd, reportLibrary);
   listPersonas(reportLibrary);
-  setSealing(sealingFor(catalog.config.storage?.encrypt));
-  const store = new SessionStore();
+  setSealing(sealingFor(catalog.config.storage?.encrypt ?? false));
+  const live = new Map<string, Session>();
+  const store = new SessionStore(undefined, undefined, meta => {
+    const session = live.get(meta.id);
+    if (session) session.meta = { ...session.meta, branchOf: meta.branchOf };
+  });
   const recovery = reapJobs();
   const exclusiveServers = defaults.exclusiveMcp ? { workspace: { url: defaults.exclusiveMcp } } : undefined;
   const mcp = new McpHub(exclusiveServers ?? catalog.config.mcpServers, catalog.config.proxy ?? false);
@@ -148,7 +155,9 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
     }
     return f.deps;
   };
-  const live = new Map<string, Session>();
+  const stopCatalog = catalog.onModelsChanged((provider) => {
+    for (const s of live.values()) s.discoveryChanged(provider);
+  });
   const listeners = new Set<(e: AgentEvent) => void>();
   const unsubs = new Map<string, () => void>();
   /** When each live session was last used, by a front end or by its own events. */
@@ -166,7 +175,14 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
     for (const l of listeners) l(e);
   };
 
-  const attach = (s: Session) => {
+  const attach = async (opening: Promise<Session>) => {
+    const before = catalog.discoveryRevision;
+    const s = await opening;
+    // A parent can be removed while this session is opening, before it receives live lineage updates.
+    const stored = store.metaOf(s.id);
+    if (stored) s.meta.branchOf = stored.branchOf;
+    // Discovery can finish after the session resolved its model but before it joined the live map.
+    if (before !== catalog.discoveryRevision) s.applyCatalog();
     live.set(s.id, s);
     used.set(s.id, Date.now());
     touched.add(s.id);
@@ -204,19 +220,25 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
     catalog,
     store,
     live,
+    warmup(input) {
+      const text = typeof input.text === 'string' ? input.text : '';
+      const session = input.sessionId && live.get(input.sessionId);
+      return session ? session.warmupDraft(text) : warmDraft(catalog, typeof input.cwd === 'string' ? input.cwd : cwd, input.model, text);
+    },
     mcp,
     async start(opts) {
-      // A session freezes its tools when it starts, so give MCP servers a moment to come up first.
+      if (mcp.configured) void mcp.start();
       const folder = depsFor(opts.cwd);
       const options = { ...defaults, ...opts };
       if (folder.missingModel && !options.model) throw new SettingsError(folder.missingModel);
-      await Promise.all([mcp.ready(), recovery]);
-      return attach(await Session.start(folder, options));
+      await recovery;
+      return attach(Session.start(folder, options));
     },
     async get(id, opts) {
       const existing = live.get(id);
       if (existing) {
         used.set(id, Date.now());
+        if (!opts?.deferHydration) existing.ensureHydrated();
         // Loaded first without anyone there (a branch made by the runtime, say): a front end opening it now is someone.
         if (opts?.interactive) existing.attend();
         return existing;
@@ -234,11 +256,12 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
       let pending = opening.get(id);
       if (!pending) {
         pending = (async () => {
-          await Promise.all([mcp.ready(), recovery]);
+          await recovery;
+          if (mcp.configured) void mcp.start();
           store.locks.take(id);
           try {
             const dir = store.metaOf(id)?.cwd;
-            return attach(await Session.open(dir ? depsFor(dir) : deps, id, { ...defaults, ...opts }));
+            return await attach(Session.open(dir ? depsFor(dir) : deps, id, { ...defaults, ...opts }));
           } catch (e) {
             store.locks.release(id);
             throw e;
@@ -247,6 +270,7 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
         opening.set(id, pending);
       }
       const s = await pending;
+      if (!opts?.deferHydration) s.ensureHydrated();
       if (opts?.interactive) s.attend();
       return s;
     },
@@ -258,11 +282,11 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
     },
     async fork(src, messageId, where) {
       rt.assertWritable(src.id);
-      return attach(await Session.fork(depsFor(src.meta.cwd), src, messageId, where, defaults));
+      return attach(Session.fork(depsFor(src.meta.cwd), src, messageId, where, defaults));
     },
     async branch(src, messageId, where, opts = {}) {
       rt.assertWritable(src.id);
-      await src.stop();
+      if (opts.replace || opts.undo) await src.stop();
       rt.assertWritable(src.id);
       const from = where === 'before' ? src.messages.find((m) => m.id === messageId)?.turn : src.turnAfter(messageId);
       const restored = opts.undo && from ? await src.undoFiles(from) : [];
@@ -276,8 +300,8 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
         store.delete(src.id);
         emit({ type: 'session.replaced', sessionId: src.id, replacement: session.meta });
       }
-      const text = opts.text?.trim() ?? '';
-      if (text && where === 'before') {
+      const text = (opts.images === undefined ? opts.text?.trim() : opts.text) ?? '';
+      if ((text || opts.images?.length) && where === 'before') {
         let body = text;
         let images = opts.images;
         if (!images) {
@@ -300,6 +324,7 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
       used.delete(id);
       s.dispose();
       live.delete(id);
+      if (!live.size) forgetCodeIndexes();
     },
     freeze: freezeTree,
     housekeeping(opts = {}) {
@@ -309,6 +334,7 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
         quietly(
           'housekeeping',
           (async () => {
+            await reapWorktrees();
             const recovered = await store.recoverOrphans();
             const frozen = await store.freezeIdle(new Set(live.keys()));
             const gc = await store.collectGarbage();
@@ -353,7 +379,7 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
         f.deps.missingModel = unavailable(f.deps.catalog, f.source, found);
       }
       publishSettings(found, true);
-      setSealing(sealingFor(deps.config.storage?.encrypt));
+      setSealing(sealingFor(deps.config.storage?.encrypt ?? false));
       // MCP servers added, changed or removed in the settings connect or close now, the others go on.
       mcp.update(exclusiveServers ?? deps.config.mcpServers);
       // A new context window or compaction mark applies to open sessions at once.
@@ -365,7 +391,9 @@ export function createRuntime(cwd = process.cwd(), defaults: Partial<StartOption
       return () => listeners.delete(listener);
     },
     dispose() {
+      stopCatalog();
       imageWorker.close();
+      forgetCodeIndexes();
       clearInterval(heartbeat);
       for (const t of timers.splice(0)) clearInterval(t);
       for (const id of [...live.keys()]) rt.close(id);

@@ -27,6 +27,8 @@ export function withAttached(text: string, blocks: string[], pastes: string[]): 
 
 /** What a user's message pasted, in order. */
 export function pastedIn(m: Message): string[] {
-  const raw = m.parts.map((p) => (p.type === 'text' && !p.synthetic ? p.text : '')).join('\n');
-  return takePasted(raw).pastes;
+  return pastesOf(m.parts.map((p) => (p.type === 'text' && !p.synthetic ? p.text : '')).join('\n'));
 }
+
+/** The same of a message given as one text (messages.ts wordsOf). */
+export const pastesOf = (raw: string): string[] => takePasted(raw).pastes;

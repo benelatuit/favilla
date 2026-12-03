@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isInside, isWindows, readSelector, resolvePath } from '../util/paths';
+import { isInside, isWindows, resolvePath } from '../util/paths';
+import { logicalShellLine, shellMask, type ShellStyle } from '../tools/shell-syntax';
+import type { ShellInfo } from '../tools/shell';
+import { broadTarget, insideRoots, sensitivePathReason, toolPaths } from './local-paths';
+export { outsideArgs, sensitivePathReason, userNamedRoots } from './local-paths';
 
 /**
  * The one safety layer: commands that would cost the user data, history or a working machine
@@ -30,40 +34,65 @@ export interface GuardContext {
 
 const ALLOW: GuardVerdict = { action: 'allow' };
 
+export function guardShell(kind: ShellInfo['kind']): NonNullable<GuardContext['shell']> {
+  return kind === 'cmd' ? 'cmd' : kind === 'pwsh' || kind === 'powershell' ? 'powershell' : 'posix';
+}
+
+function styleOf(text: string, shell?: GuardContext['shell']): ShellStyle {
+  // Callers outside a live session may have only the command. Preserve Windows path separators in native commands.
+  return shell === 'cmd' ? 'cmd' : shell === 'powershell' ? 'ps' : shell ? 'sh'
+    : /(?:^|[;&|\n])\s*(?:rd|rmdir|del|erase)\s+\//i.test(text) || /\^\r?\n/.test(text) ? 'cmd'
+    : /`\r?\n|(?:^|[;&|\n])\s*Remove-Item\b/i.test(text) ? 'ps' : 'sh';
+}
+
+export function guardLine(text: string, shell?: GuardContext['shell']) {
+  if (!/[\\^`]\r?\n|(?:^|\s)[\\^`]$/.test(text) && !(shell === 'posix' && text.endsWith('\\'))) return text;
+  return logicalShellLine(text, styleOf(text, shell));
+}
+
+export function guardCommandParts(line: string, shell?: GuardContext['shell'], recover?: (tail: string) => string) {
+  const subs: string[] = [];
+  const outer = shellMask(line, styleOf(line, shell), false, undefined, subs, false, recover);
+  return outer === undefined ? undefined : { outer, subs };
+}
+
+export function guardSubcommands(line: string, shell?: GuardContext['shell']) {
+  return guardCommandParts(line, shell)?.subs;
+}
+
+/** Recovery is for effect checks only, never for granting an allow rule or confined filesystem access.
+ * Keep operators between statements so that assignments, pipes and cwd changes still reach the usual rules.
+ * In an unreadable region even an apparent quote or comment cannot hide a command boundary. */
+export function recoverGuardText(line: string, shell?: GuardContext['shell']): string {
+  const style = styleOf(line, shell);
+  const escape = style === 'ps' ? /`(?:\r?\n|$)/g : style === 'cmd' ? /\^(?:\r?\n|$)/g : /\\(?:\r?\n|$)/g;
+  return line.replace(escape, '').replace(/\$\(|[`()]/g, '\n')
+    .split(/([;&|\n]+)/).map(fragment => {
+      if (!/[^;&|\n]/.test(fragment)) return fragment;
+      // Balance quotes within a candidate only. An unfinished quote must not eat the next statement.
+      let quote = '', at = -1;
+      for (let i = 0; i < fragment.length; i++) {
+        const c = fragment[i];
+        if (quote ? c === quote : c === '"' || c === "'") { quote = quote ? '' : c; at = i; }
+      }
+      if (quote) fragment = fragment.slice(0, at) + fragment.slice(at + 1);
+      return fragment.replace(/^\s*(?:(?:if|then|else|elif|do|while|until|!)\s+|\{\s+)+/, '');
+    }).join('');
+}
+
 function confirm(rule: string, reason: string): GuardVerdict {
   return { action: 'confirm', rule, reason };
 }
 
 /** Split a shell command line into simple commands (on ; && || | & and newlines), honouring quotes. */
-export function splitCommands(line: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let quote: string | null = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quote) {
-      cur += c;
-      if (c === quote && line[i - 1] !== '\\') quote = null;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      quote = c;
-      cur += c;
-      continue;
-    }
-    if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      if (cur.trim()) out.push(cur.trim());
-      cur = '';
-      continue;
-    }
-    cur += c;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
+export function splitCommands(line: string, shell?: GuardContext['shell']): string[] {
+  if (!/[;\n|&]/.test(line)) return line.trim() ? [line.trim()] : [];
+  return statementsOf(line, styleOf(line, shell)).flatMap(s => s.parts);
 }
 
 /** Shell-like word splitting with quote removal. */
 export function words(cmd: string): string[] {
+  if (!/['"]/.test(cmd)) return cmd.trim().split(/\s+/).filter(Boolean);
   const out: string[] = [];
   let cur = '';
   let quote: string | null = null;
@@ -93,9 +122,11 @@ export function words(cmd: string): string[] {
 }
 
 /** Commands nested in -c strings, $(...) and backticks are checked too. */
-function nested(line: string): string[] {
-  const found: string[] = [];
-  const res = [/(?:bash|sh|zsh|pwsh|powershell(?:\.exe)?)\s+(?:-\w+\s+)*-(?:c|Command)\s+("([^"]*)"|'([^']*)')/gi, /\$\(([^()]*)\)/g, /`([^`]*)`/g, /cmd(?:\.exe)?\s+\/[ck]\s+(.+)$/gi];
+function nested(line: string, substitutions?: string[]): string[] {
+  const found = substitutions ?? [];
+  const res: RegExp[] = [];
+  if (/[-/]c|\/k/i.test(line)) res.push(/(?:bash|sh|zsh|pwsh|powershell(?:\.exe)?)\s+(?:-\w+\s+)*-(?:c|Command)\s+("([^"]*)"|'([^']*)')/gi, /cmd(?:\.exe)?\s+\/[ck]\s+(.+)$/gi);
+  if (!substitutions && /\$\(|`/.test(line)) res.push(/\$\(([^()]*)\)/g, /`([^`]*)`/g);
   for (const re of res) {
     for (const m of line.matchAll(re)) {
       const inner = m[2] ?? m[3] ?? m[1];
@@ -287,7 +318,12 @@ function checkSystem(w: string[], seg: string, ctx: GuardContext): GuardVerdict 
  * root the folder always exists, so there the word itself must, unless something is written to it: "/api", "\d+" and
  * the "\|" of a grep pattern are patterns, "> /out.txt" is a place.
  */
-function namesPath(word: string, cwd: string, written = false): string | null {
+function namesPath(word: string, cwd: string, written = false, shell?: GuardContext['shell']): string | null {
+  if (word.startsWith('\\')) {
+    // Never probe a network share (even existence checks may initiate SMB authentication).
+    if (/^\\\\[^\\/]+[\\/][^\\/]+/.test(word)) return word;
+    if (word.startsWith('\\\\') || (shell === 'posix' && !written && (!isWindows || /^\\[^\\/]*$/.test(word)))) return null;
+  }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word)) return null;
   if (!/^(\/|\\|~|\$\{?HOME\}?|%USERPROFILE%|[a-zA-Z]:[\\/])/i.test(word) && !/(^|[\\/])\.\.([\\/]|$)/.test(word)) return null;
   const abs = resolvePath(cwd, word.replace(/^\$\{?HOME\}?/, os.homedir()).replace(/^%USERPROFILE%/i, os.homedir()));
@@ -310,13 +346,13 @@ const RUNS_TEXT = /(^|[\s;&|(`$/\\])((ba|z|da|k|fi)?sh|pwsh|powershell|cmd|eval|
  * text (a shift in a script given with -c, the here-document of a quoted $(…)), and one whose closing line is not
  * found opens nothing: for those nothing is taken out.
  */
-function withoutHereText(command: string): string {
+export function withoutHereText(command: string, sql = false): string {
   if (!command.includes('<<')) return command;
   const opener = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([A-Za-z_][\w.-]*))/y;
   let out = '';
   let lineStart = 0;
   let quote: string | null = null;
-  let open: { delimiter: string; tabs: boolean; quoted: boolean }[] = [];
+  let open: { delimiter: string; tabs: boolean; quoted: boolean; start: number; length: number }[] = [];
   for (let i = 0; i < command.length; ) {
     const c = command[i];
     if (quote) {
@@ -337,13 +373,15 @@ function withoutHereText(command: string): string {
       opener.lastIndex = i;
       const m = command[i + 2] === '<' ? null : opener.exec(command);
       const whole = m ? m[0] : command[i + 2] === '<' ? '<<<' : '<<';
-      if (m) open.push({ delimiter: m[2] ?? m[3] ?? m[5], tabs: m[1] === '-', quoted: m[2] !== undefined || m[3] !== undefined || m[4] === '\\' });
+      if (m) open.push({ delimiter: m[2] ?? m[3] ?? m[5], tabs: m[1] === '-', quoted: m[2] !== undefined || m[3] !== undefined || m[4] === '\\', start: out.length, length: whole.length });
       out += whole;
       i += whole.length;
       continue;
     } else if (c === '\n' && open.length) {
       // The texts follow the line that opened them, in order, each up to a line that is its delimiter alone.
-      const runsIt = RUNS_TEXT.test(out.slice(lineStart));
+      const head = out.slice(lineStart);
+      const runsIt = RUNS_TEXT.test(head);
+      const sendsSql = sql && /\b(?:psql|mysql|mariadb|mongo(?:sh)?|sqlite3|sqlcmd|duckdb)\b/i.test(head);
       let at = i + 1;
       let kept = '';
       let closed = true;
@@ -353,8 +391,9 @@ function withoutHereText(command: string): string {
         while (from <= command.length) {
           const nl = command.indexOf('\n', from);
           const stop = nl < 0 ? command.length : nl;
-          const line = command.slice(from, stop).replace(/\r$/, '');
-          if ((h.tabs ? line.replace(/^\t+/, '') : line) === h.delimiter) {
+          let word = from;
+          if (h.tabs) while (command[word] === '\t') word++;
+          if (stop - word - Number(command[stop - 1] === '\r') === h.delimiter.length && command.startsWith(h.delimiter, word)) {
             end = stop;
             break;
           }
@@ -366,16 +405,31 @@ function withoutHereText(command: string): string {
           break;
         }
         const text = command.slice(at, from);
-        if (runsIt || (!h.quoted && /\$\(|`/.test(text))) kept += text;
+        if (sendsSql) out += ` '${text.replace(/'/g, `'"'"'`)}'`;
+        if (runsIt) kept += (guardLine(text) ?? text) + '\n';
+        if (!h.quoted && /\$\(|`/.test(text)) {
+          const bodies: string[] = [];
+          const parsed = shellMask(text, 'sh', false, undefined, bodies, true);
+          kept += (parsed === undefined ? recoverGuardText(text, 'posix') : bodies.join('\n')) + '\n';
+        }
         at = Math.min(end + 1, command.length);
       }
-      open = [];
       if (closed) {
+        // Represent consumed stdin by an empty here-string. It still stops variable inference, but
+        // a second lexical pass will not look for a missing delimiter in the commands which follow.
+        let head = '', start = open[0].start;
+        for (const h of open) {
+          head += out.slice(start, h.start) + "<<<'' ";
+          start = h.start + h.length;
+        }
+        out = out.slice(0, open[0].start) + head + out.slice(start);
+        open = [];
         out += `\n${kept}`;
         lineStart = out.length;
         i = at;
         continue;
       }
+      open = [];
     }
     out += c;
     i++;
@@ -391,58 +445,190 @@ function withoutHereText(command: string): string {
  * On 2026-11-03 a brief agent on a relay, told to stay, listed the folder above its own and the repository
  * around it.
  */
-export function outsidePath(command: string, cwd: string, workspace: string, also: string[] = []): string | null {
-  const queue = [withoutHereText(command)];
+export function outsidePath(command: string, cwd: string, workspace: string, also: string[] = [], shell?: GuardContext['shell'], temp = false): string | null {
+  const roots = [workspace, ...also];
+  // A substituted drive aliases a whole volume prefix. Never promote a junction below that drive to a trusted root.
+  const aliases = new Map<string, string>();
+  if (isWindows) for (const root of roots) {
+    const drive = path.parse(root).root;
+    if (!/^[A-Z]:\\$/i.test(drive)) continue;
+    try {
+      const physical = path.resolve(fs.realpathSync.native(drive), path.relative(drive, root));
+      if (path.relative(root, physical) && !path.relative(physical, fs.realpathSync.native(root))) aliases.set(root, physical);
+    } catch { /* Roots such as the output directory may not have been created yet. */ }
+  }
+  const inside = insideRoots([...roots, ...aliases.values()], workspace, temp);
+  const joined = guardLine(command, shell);
+  const queue = [shell === 'cmd' || shell === 'powershell' ? joined ?? command : withoutHereText(joined ?? command)];
   const seen = new Set<string>();
   while (queue.length) {
-    const line = queue.shift()!;
+    const fragment = queue.shift()!;
+    const line = guardLine(fragment, shell) ?? fragment;
     if (seen.has(line)) continue;
     seen.add(line);
-    queue.push(...nested(line));
-    for (const seg of splitCommands(line)) {
+    const children = nested(line, shell === 'posix' && /\$\(|`/.test(line) ? guardSubcommands(line, shell) : undefined);
+    queue.push(...children);
+    const segments = splitCommands(line, shell);
+    // The existing POSIX parser tracks cd only along a successful && chain. Do not infer a working
+    // directory inside a substitution, a different shell, or from unverified text.
+    let locations = shell === 'posix' && line === joined && /\bcd\s/.test(line) && !children.length && shellMask(line, 'sh') !== undefined
+      ? steps(line, cwd) : undefined;
+    const verified = locations && new Set<string>();
+    for (const [i, seg] of segments.entries()) {
+      const step = locations?.[i];
+      const at = step && step.text === seg && !step.also && verified?.has(step.cwd) ? step.cwd : cwd;
+      const args = words(seg);
+      const cmd0 = path.basename(args[0] ?? '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+      if (locations && cmd0 === 'cd') {
+        const dest = args.at(-1)!;
+        if (args.length === 2 && PLAIN.test(dest) && !dest.startsWith('-') && (!dest.split('/').includes('..') || (at !== cwd && /^(?:\.\.\/)*\.\.$/.test(dest)))) {
+          const dir = resolvePath(at, dest);
+          try {
+            const real = fs.realpathSync.native(dir);
+            if (!inside(dir) || !inside(real)) return dest;
+            const alias = [...aliases].find(([root]) => isInside(root, dir));
+            const expected = alias ? path.resolve(alias[1], path.relative(alias[0], dir)) : dir;
+            if (!fs.statSync(real).isDirectory() || path.relative(expected, real)) locations = undefined;
+            else verified!.add(dir);
+          } catch (e) {
+            // mkdir -p immediately before cd: on the successful branch a new direct child exists.
+            const parent = path.dirname(dir);
+            const previous = words(segments[i - 1] ?? '');
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT' && previous.length === 3 && previous[0] === 'mkdir' &&
+                previous[1] === '-p' && previous[2] === dest && parent === at && inside(dir) &&
+                !fs.lstatSync(dir, { throwIfNoEntry: false }) && !path.relative(at, fs.realpathSync.native(at))) verified!.add(dir);
+            else locations = undefined;
+          }
+        } else locations = undefined;
+      } else if (locations && !/^(?:ls|cat|pwd|echo|printf|true|test|rg|stat|mkdir|go|gofmt|git|node|tsx|ts-node|python3?|py|pytest|uv|npm|pnpm|yarn|bun|npx|deno|vitest|jest|mocha|cargo|rustc|tsc|[ef]?grep|sed|awk|tr|cut|sort|uniq|wc|head|tail|diff|find|ruff|mypy)$/.test(cmd0) &&
+          !args.every(arg => /^[A-Za-z_]\w*=/.test(arg) && !STEERS.test(arg.split('=')[0]))) {
+        // A function or shell builtin can change the caller's directory. Do not assume it persists.
+        locations = undefined;
+      }
+      const isGrep = /^(?:rg|[ef]?grep)$/.test(cmd0);
+      const hasExplicitPattern = isGrep && args.slice(1).some(a => /^(?:-[-\w]*[ef]|--(?:regexp|file|files))(?:=|$)/.test(a));
+      let consumedPattern = hasExplicitPattern;
+      const winSwitchCmd = isWindows && /^(?:taskkill|cmd|robocopy|xcopy|reg|attrib|icacls|takeown|where|schtasks|msbuild|wmic|sc|net|netstat|ipconfig)$/.test(cmd0);
       let prev = '';
-      for (const word of words(seg)) {
-        const bare = word.replace(/^\d*(>>?|<)/, '').replace(/^-[-\w]*=/, '');
+      for (const word of args) {
+        const prevFlag = prev;
         const written = /^\d*>/.test(word) || /^\d*>>?$/.test(prev);
         prev = word;
+        if (/^-(?:e|-regexp)$/.test(prevFlag)) continue;
+        if (/^-(?:g|-glob|-iglob|-include|-exclude|-exclude-dir|t|-type|T|-type-not)$/.test(prevFlag) && !/^(?:~[\\/]|[a-z]:[\\/]|(?:\.\.[\\/])+)/i.test(word)) continue;
+        if (/^--(?:grep|regexp|pattern)=/i.test(word)) continue;
+        if (/^--(?:include|exclude|exclude-dir|glob|iglob|type|type-not)=/i.test(word) && !/=(?:~[\\/]|[a-z]:[\\/]|(?:\.\.[\\/])+)/i.test(word)) continue;
+        if ((shell === 'cmd' || winSwitchCmd) && word !== args[0] && /^\/[a-z?][\w:,-]*$/i.test(word)) continue;
+        if (isGrep && word !== args[0] && !written && !word.startsWith('-') && !consumedPattern) {
+          consumedPattern = true;
+          continue;
+        }
+        const bare = word.replace(/^\d*(>>?|<)/, '').replace(/^(?:-[-\w]*|\w+)=/, '');
         // A lone backslash is an escape the shell left as a word (a line joined, a space kept), not the drive's root.
         if (!bare || bare === '\\' || /^(\/dev\/(null|stdin|stdout|stderr|tty)|nul)$/i.test(bare)) continue;
-        const abs = namesPath(bare, cwd, written);
-        if (abs && ![workspace, ...also].some((root) => isInside(root, abs))) return bare;
+        const climbs = at !== cwd && /^(?:\.\.\/)*\.\.(?:\/(?!\.\.(?:\/|$))[\w. -]+)*\/?$/.test(bare);
+        const relative = /^(?![-\\/$~])[\w.@ /\\-]+$/.test(bare) && !path.isAbsolute(bare);
+        const explicit = /^(?:~[\\/]|[a-z]:[\\/]|(?:\.\.[\\/])+|\$\{?HOME\}?|%USERPROFILE%)/i.test(bare) ||
+          (word !== args[0] && bare.startsWith('/') && !/^(?:rg|[ef]?grep|sed|awk)$/.test(cmd0) && !(shell === 'cmd' && /^\/[a-z]+$/i.test(bare)));
+        const target = bare.replace(/^(?:\$\{?HOME\}?|%USERPROFILE%)/i, '~');
+        // Go's package ellipsis is a scan of its directory, not a Windows filename ending in dots.
+        const p = args[0] === 'go' ? target.replace(/\/\.\.\.$/, '/') : target;
+        const abs = climbs || relative || explicit ? resolvePath(at, p) : namesPath(bare, at, written, shell);
+        if (abs && !inside(abs)) return bare;
       }
     }
   }
   return null;
 }
 
-/** The same for a tool's own path arguments (path, paths, dir, file…; a read's line range is not part of the path).
- *  The names are those after a tool's normalize: where a picture or a film is written (out), the picture cut out
- *  (cut), the page filmed and its sound, the folder a mail's attachments are saved to and the files a mail sends.
- *  Without them a confined paint, music or film call wrote wherever out pointed. A web address is not a path. */
-export function outsideArgs(input: Record<string, unknown>, cwd: string, workspace: string, also: string[] = []): string | null {
-  const named: unknown[] = [];
-  for (const k of ['path', 'dir', 'root', 'workdir', 'cwd', 'file', 'target', 'from', 'to', 'out', 'cut', 'page', 'sound', 'saveTo']) named.push(input[k]);
-  for (const k of ['paths', 'files', 'attachments']) if (Array.isArray(input[k])) named.push(...(input[k] as unknown[]));
-  for (const v of named) {
-    if (typeof v !== 'string' || !v.trim() || /^https?:\/\//i.test(v.trim())) continue;
-    const p = Array.isArray(input.paths) && input.paths.includes(v) ? readSelector(v.trim(), cwd).path : v.trim();
-    const abs = resolvePath(cwd, p);
-    if (![workspace, ...also].some((root) => isInside(root, abs))) return p;
+function shellLocalReasons(command: string, ctx: GuardContext): { sensitive?: string; broad?: string } {
+  const reasons: { sensitive?: string; broad?: string } = {};
+  const joined = guardLine(command, ctx.shell) ?? command;
+  const queue = [ctx.shell === 'cmd' || ctx.shell === 'powershell' ? joined : withoutComments(withoutHereText(joined))];
+  const seen = new Set<string>();
+  while (queue.length) {
+    const line = queue.pop()!;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    queue.push(...nested(line));
+    const list = ctx.shell === 'posix' ? steps(line, ctx.cwd) : splitCommands(line, ctx.shell).map(text => ({ text, cwd: ctx.cwd }));
+    for (const { text, cwd } of list) {
+      const args = words(text);
+      while (/^(?:sudo|env|command|exec|time|\w+=.*)$/.test(args[0] ?? '')) args.shift();
+      const cmd = path.basename(args.shift() ?? '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+      const isGrep = /^(?:rg|[ef]?grep)$/.test(cmd);
+      const winSwitchCmd = isWindows && /^(?:taskkill|cmd|robocopy|xcopy|reg|attrib|icacls|takeown|where|schtasks|msbuild|wmic|sc|net|netstat|ipconfig)$/.test(cmd);
+      const scan = /^(?:rg|find|fd|tree)$/.test(cmd) || (/^(?:[ef]?grep|ls|dir|gci|get-childitem)$/.test(cmd) &&
+        args.some(a => /^(?:--recursive|-recurse|\/s)$/i.test(a) || (cmd === 'ls' ? /^-\w*R/ : /^-\w*[rR]/).test(a)));
+      const hasExplicitPattern = isGrep && args.some(a => /^(?:-[-\w]*[ef]|--(?:regexp|file|files))(?:=|$)/.test(a));
+      let consumedPattern = hasExplicitPattern;
+      let prevFlag = '';
+      const pathWords: string[] = [];
+      for (const word of args) {
+        if (prevFlag) {
+          const takesPath = /^-(?:f|-file|pre)$/.test(prevFlag);
+          prevFlag = '';
+          if (!takesPath) continue;
+        }
+        if (isGrep && /^-(?:e|-regexp|g|-glob|-iglob|t|-type|T|-type-not|A|B|C|-context|-after-context|-before-context|m|-max-count|-max-depth|-threads|-color|-colors|-replace|f|-file)$/.test(word)) {
+          prevFlag = word;
+          continue;
+        }
+        if (isGrep && /^--(?:regexp|glob|iglob|type|type-not|include|exclude|exclude-dir|color|colors|replace)=/i.test(word)) continue;
+        if ((ctx.shell === 'cmd' || winSwitchCmd) && /^\/[a-z?][\w:,-]*$/i.test(word)) continue;
+        if (word.startsWith('-') && word !== '-') continue;
+        if (isGrep && !consumedPattern) {
+          consumedPattern = true;
+          continue;
+        }
+        pathWords.push(word);
+      }
+      for (const word of [...pathWords, ...(scan ? ['.'] : [])]) {
+        const bare = word.replace(/^\d*[<>]+|^(?:-[-\w]*|\w+)=/, '').replace(/^(?:\$\{?HOME\}?|%USERPROFILE%|\$env:USERPROFILE)(?=[\\/]|$)/i, '~');
+        if (!bare || bare.startsWith('-') || /^https?:\/\//i.test(bare)) continue;
+        reasons.sensitive ??= sensitivePathReason(bare, cwd, ctx.own) ?? undefined;
+        if (scan && !reasons.broad && broadTarget(bare, cwd, ctx.workspace)) reasons.broad = `A recursive scan of ${bare} reaches beyond the workspace.`;
+      }
+    }
   }
-  return null;
+  return reasons;
+}
+
+export function broadScanReason(kind: string, input: Record<string, unknown>, ctx: GuardContext): string | null {
+  if (kind === 'shell' && typeof input.command === 'string') return shellLocalReasons(input.command, ctx).broad ?? null;
+  if (!/^(?:search|grep|glob|read)$/i.test(kind)) return null;
+  const target = [...toolPaths(input, ctx.cwd, kind), '.'].find(p => broadTarget(p, ctx.cwd, ctx.workspace));
+  return target ? `A scan of ${target} reaches beyond the workspace.` : null;
+}
+
+export function localPathVerdicts(kind: string, input: Record<string, unknown>, ctx: GuardContext): GuardVerdict[] {
+  const shell = kind === 'shell' && typeof input.command === 'string' ? shellLocalReasons(input.command, ctx) : null;
+  const args = toolPaths(input, ctx.workspace, kind);
+  if (!args.length && /^(?:read|grep|glob|search)$/.test(kind)) args.push('.');
+  const privateReason = args.map(p => sensitivePathReason(p, ctx.workspace, ctx.own)).find(Boolean) ?? shell?.sensitive;
+  const broad = shell ? shell.broad : broadScanReason(kind, input, ctx);
+  return [...(privateReason ? [confirm('private-data', privateReason)] : []), ...(broad ? [confirm('broad-scan', broad)] : [])];
 }
 
 export function checkCommand(command: string, ctx: GuardContext): GuardVerdict {
+  return localPathVerdicts('shell', { command }, ctx)[0] ?? commandEffects(command, ctx);
+}
+
+export function commandEffects(command: string, ctx: GuardContext): GuardVerdict {
+  const original = command;
+  const joined = guardLine(command, ctx.shell);
+  command = joined ?? command;
   for (const pattern of ctx.allow ?? []) {
     try {
-      if (new RegExp(pattern).test(command)) return ALLOW;
+      if (joined !== undefined && !original.includes('\n') && new RegExp(pattern).test(command)) return ALLOW;
     } catch {
       /* ignore bad user regex */
     }
   }
   for (const pattern of ctx.deny ?? []) {
     try {
-      if (new RegExp(pattern).test(command)) return confirm('user-rule', `Matches your rule /${pattern}/.`);
+      const re = new RegExp(pattern);
+      if (re.test(command) || (original !== command && re.test(original))) return confirm('user-rule', `Matches your rule /${pattern}/.`);
     } catch {
       /* ignore bad user regex */
     }
@@ -451,15 +637,24 @@ export function checkCommand(command: string, ctx: GuardContext): GuardVerdict {
   // here-document hands a program. An apostrophe in either used to open a quote that swallowed the commands after it,
   // so "# don't touch" above "rm -rf /" passed. A shell not named is read both ways.
   const posix = ctx.shell === 'posix';
-  const tops = ctx.shell === 'cmd' ? [command] : ctx.shell ? [withoutComments(posix ? withoutHereText(command) : command)] : [command, withoutComments(command)];
+  const tops = posix ? [withoutHereText(command)] : ctx.shell === 'cmd' ? [command] : ctx.shell ? [withoutComments(command)] : [command, withoutComments(command)];
   const queue = [...tops];
   const seen = new Set<string>();
   while (queue.length) {
-    const line = queue.shift()!;
-    if (seen.has(line)) continue;
-    seen.add(line);
-    queue.push(...nested(line));
-    const list: Step[] = posix && tops.includes(line) ? steps(line, ctx.cwd) : splitCommands(line).map((text) => ({ text, cwd: ctx.cwd }));
+    const input = queue.shift()!;
+    const logical = guardLine(input, ctx.shell);
+    const raw = logical ?? input;
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    let line = raw, subs: string[] | undefined;
+    if (logical === undefined) line = recoverGuardText(raw, ctx.shell);
+    else if (posix && /\$\(|`/.test(raw)) {
+      const parsed = guardCommandParts(raw, ctx.shell, tail => recoverGuardText(tail, ctx.shell));
+      if (parsed) ({ outer: line, subs } = parsed);
+      else line = recoverGuardText(raw, ctx.shell);
+    } else if (posix) line = withoutComments(raw);
+    queue.push(...nested(line, subs));
+    const list: Step[] = posix && tops.includes(raw) ? steps(line, ctx.cwd) : splitCommands(line, ctx.shell ?? (line === command ? 'cmd' : 'posix')).map((text) => ({ text, cwd: ctx.cwd }));
     for (const step of list) {
       let w = words(step.text);
       while (w.length && /^(sudo|doas|env|nohup|time|command|exec|xargs|nice|\w+=\S*)$/.test(w[0])) w = w.slice(1);
@@ -474,10 +669,11 @@ export function checkCommand(command: string, ctx: GuardContext): GuardVerdict {
 }
 
 /** The line without its comments: a `#` that starts a word, outside quotes, to the end of its line. */
-function withoutComments(line: string): string {
+export function withoutComments(line: string): string {
   if (!line.includes('#')) return line;
   let out = '';
   let quote: string | null = null;
+  let escapedTo = -1;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (quote) {
@@ -488,9 +684,10 @@ function withoutComments(line: string): string {
     }
     if (c === '\\' && i + 1 < line.length) {
       out += c + line[++i];
+      escapedTo = i + 1;
       continue;
     }
-    if (c === '#' && (i === 0 || /[\s;&|(]/.test(line[i - 1]))) {
+    if (c === '#' && i !== escapedTo && (i === 0 || /[ \t\n;&|()<>]/.test(line[i - 1]))) {
       while (i + 1 < line.length && line[i + 1] !== '\n') i++;
       continue;
     }
@@ -514,7 +711,29 @@ interface Statement {
 }
 
 /** A line as its statements (ended by ; or a new line), each as the simple commands its operators join. */
-function statementsOf(line: string): Statement[] {
+function statementsOf(line: string, style: ShellStyle = 'sh'): Statement[] {
+  if (!/[;&|\n]/.test(line)) return [{ parts: [line.trim()], mixed: false }];
+  const masked = shellMask(line, style);
+  if (masked !== undefined) {
+    const statements: Statement[] = [];
+    let parts: string[] = [], mixed = false, start = 0;
+    for (const m of masked.matchAll(/[<>]&|&>>?|&&|\|\||\|&|[;&|\n]/g)) {
+      const op = m[0];
+      if (/[<>]/.test(op)) continue;
+      const part = line.slice(start, m.index).trim();
+      if (part) parts.push(part);
+      start = m.index + op.length;
+      if (op === ';' || op === '\n') {
+        if (parts.length) statements.push({ parts, mixed });
+        parts = []; mixed = false;
+      } else if (op !== '&&') mixed = true;
+    }
+    const last = line.slice(start).trim();
+    if (last) parts.push(last);
+    if (parts.length) statements.push({ parts, mixed });
+    return statements;
+  }
+  // Some callers inspect fragments of a larger script. Keep the earlier scan for incomplete grammar.
   const all: Statement[] = [];
   let parts: string[] = [];
   let mixed = false;

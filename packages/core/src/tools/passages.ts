@@ -11,6 +11,36 @@ export interface Passage {
   start: number;
 }
 
+/** Return only an unambiguous definition with a visible end. Ignore examples inside fences. */
+export function definitionAt(text: string, address: string, budget: number): Passage | undefined {
+  const symbol = URL.parse(address)?.hash.slice(1);
+  if (!symbol || !/^[A-Za-z_]\w*(?:\.\w+)+$/.test(symbol)) return;
+  let start = -1, end = -1, fence = '';
+  for (const m of text.matchAll(/^([^\n]+)$/gm)) {
+    const line = m[1].trim(), marker = /^(`{3,}|~{3,})/.exec(line)?.[0];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = '';
+      continue;
+    }
+    if (fence) continue;
+    const name = /^(?:(?:class|exception|async)\s+)?([A-Za-z_]\w*(?:\.\w+)+)(?:\([^)]*\))?$/.exec(line)?.[1];
+    if (name === symbol) {
+      if (start >= 0) return;
+      start = m.index;
+    } else if (start >= 0 && end < 0 && (name || /^#{1,6}\s/.test(line) || line === 'Links on the page:')) end = m.index;
+  }
+  if (start < 0 || end <= start || end - start > Math.min(budget, 6500)) return;
+  return { start, text: text.slice(start, end).trimEnd() };
+}
+
+/** A partially deduplicated definition is not a full block in this return. */
+export function definitionReceipt(address: string, unit: Passage, fresh: Passage[], total: number): string | undefined {
+  if (fresh.length !== 1 || fresh[0].start !== unit.start || fresh[0].text !== unit.text) return;
+  const symbol = new URL(address).hash.slice(1);
+  return `[Definition block for #${symbol} shown in full (${unit.start}:${unit.start + unit.text.length} of ${total} chars). Other sections of this page are not shown here and may state related options or constraints.]`;
+}
+
 const STOP = new Set(
   'a an and are as at be been but by can could did do does for from had has have how i if in into is it its may might more most must no not of on or our should so than that the their them then there these they this those to was we were what when where which who why will with would you your'.split(' '),
 );
@@ -34,7 +64,7 @@ function stem(w: string): string {
 const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+$/u;
 
 /** Character pairs of questions and filler in Chinese: they say nothing about what a page is about. */
-const CJK_STOP = new Set('怎么 如何 什么 为什 怎样 哪些 哪个 可以 能否 是否 一个 这个 那个 我们 你们 他们 就是 还是 已经 没有 的话 一下 请问 求助'.split(' '));
+const CJK_STOP = new Set('怎么 如何 什么 为什 怎样 哪些 哪个 可以 能否 是否 一个 这个 那个 我们 你们 他们 就是 还是 已经 没有 的话 一下 请问 求助 看看 好了 问题 情况 觉得 现在 之前 以后 需要 考虑 制定 计划 一步 下一 角度 过程 或者 自己 造成 不是 而是 应该 这样 那样 所以 因为 如果 虽然 但是 不过 而且 顺便 稍微 先把 那就 解决 试试 为什么 哪里 时候 东西 地方'.split(' '));
 
 /** Names written with dots, dashes or pluses between their parts: v4.1, ctx.signal, utf-8, --retry-all-errors, c++. */
 const COMPOUND = /[\p{L}\p{N}_]+(?:[.+#-]+[\p{L}\p{N}_]+)+|\b[a-z]\+\+|\b[a-z]#/gu;

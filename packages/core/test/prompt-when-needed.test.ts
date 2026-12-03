@@ -84,12 +84,12 @@ describe('text that comes when it is needed', () => {
       await s.send('Tidy up main.go.');
       const first = bodies[before];
       const mail = first.tools?.find((t) => t.function.name === 'mail')?.function;
-      expect(mail?.description).toMatch(/^Searches, reads and sorts the user's email.*Listed in short/);
+      expect(mail?.description).toMatch(/^Searches, reads, drafts, organizes.*Listed in short/);
       expect(JSON.stringify(first)).not.toContain('someone@example.com');
-      expect(system(first)).toMatch(/In short now: [^.]*mail/);
+      expect(system(first)).toMatch(/Deferred tools .*: [^.]*mail/);
       const next = bodies.length;
       await s.send('看看收件箱里有没有要回的邮件');
-      expect(said(bodies[next])).toContain('Loaded for this request, no load_tools call needed: the full instructions of mail');
+      expect(said(bodies[next])).toContain('Loaded mail (already active, do not call load_tools)');
       expect(said(bodies[next])).toContain('someone@example.com');
     } finally {
       rt.close(s.id);
@@ -102,7 +102,7 @@ describe('text that comes when it is needed', () => {
       try {
         const before = bodies.length;
         await s.send('Say OK.');
-        expect(system(bodies[before]).includes('When you judge a picture'), model).toBe(sees);
+        expect(system(bodies[before]).includes('When inspecting an image or screenshot'), model).toBe(sees);
         expect(system(bodies[before])).not.toContain('[vision]');
       } finally {
         rt.close(s.id);
@@ -212,7 +212,7 @@ describe('text that comes when it is needed', () => {
         await s.send('Fix the off-by-one bug in src/store.ts.');
         expect(system(bodies[before])).not.toContain('# Interfaces');
         expect(said(bodies[before])).not.toContain('# Interfaces');
-        expect(said(bodies[before])).not.toContain('the full instructions of browser');
+        expect(said(bodies[before])).not.toContain('Loaded browser (already active');
       } finally {
         rt.close(s.id);
       }
@@ -232,7 +232,7 @@ describe('text that comes when it is needed', () => {
         expect(sys, prompt).not.toContain('# Interfaces');
         expect(said(bodies[before]), prompt).toContain(expectedGuide);
         expect(s.messages.flatMap((m) => m.parts).some((p) => p.type === 'text' && (p as { text: string }).text === `<harness-note>${expectedGuide}</harness-note>`), prompt).toBe(true);
-        if (hasBrowser) expect(said(bodies[before]), prompt).toContain('Loaded for this request, no load_tools call needed: the full instructions of browser');
+        if (hasBrowser) expect(said(bodies[before]), prompt).toContain('Loaded browser (already active, do not call load_tools)');
       } finally {
         rt.close(s.id);
       }
@@ -251,7 +251,7 @@ describe('text that comes when it is needed', () => {
         await s.send(prompt);
         expect(system(bodies[before]), prompt).not.toContain('# Interfaces');
         expect(said(bodies[before]), prompt).toContain('# Interfaces');
-        if (hasBrowser) expect(said(bodies[before]), prompt).toContain('the full instructions of browser');
+        if (hasBrowser) expect(said(bodies[before]), prompt).toContain('Loaded browser (already active');
       } finally {
         rt.close(s.id);
       }
@@ -289,7 +289,7 @@ describe('text that comes when it is needed', () => {
         await s.send('Fix this.', [{ type: 'image', mediaType: 'image/png', data: png, name: 'paste.png' }]);
         expect(system(bodies[before])).not.toContain('# Interfaces');
         expect(said(bodies[before])).toContain('# Interfaces');
-        if (hasBrowser) expect(said(bodies[before])).toContain('the full instructions of browser');
+        if (hasBrowser) expect(said(bodies[before])).toContain('Loaded browser (already active');
       } finally {
         rt.close(s.id);
       }

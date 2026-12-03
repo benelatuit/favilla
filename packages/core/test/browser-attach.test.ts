@@ -7,9 +7,7 @@ import { BrowserSession, runningEndpoint } from '../src/tools/browser';
 import { killChild } from '../src/util/proc';
 
 // Stand in for the user's running Chrome with a separate profile, never their real one.
-const chrome = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
-  .flatMap((dir) => dir ? [path.join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe')] : [])
-  .find((exe) => fs.existsSync(exe));
+const chrome = process.env.TEST_CHROMIUM;
 
 describe.skipIf(process.platform !== 'win32' || !chrome)("the user's own browser", () => {
   let userData: string;

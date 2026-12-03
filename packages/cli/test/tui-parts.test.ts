@@ -42,7 +42,7 @@ describe('input layout', () => {
   });
 
   it('clips a path from the start, so the folder it names is still there', () => {
-    expect(clipStart('D:/work/clients/ledger-api', 12)).toBe('…/ledger-api');
+    expect(clipStart('C:/Projects/clients/ledger-api', 12)).toBe('…/ledger-api');
     expect(clipStart('~/中文目录', 7)).toBe('…文目录');
     expect(clipStart('~/short', 10)).toBe('~/short');
   });

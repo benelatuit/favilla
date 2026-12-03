@@ -1,48 +1,36 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { ansiChunkToHtml, ansiToHtml, createAnsiState, liveTailLines, type AnsiState } from '../../lib/ansi';
 import { fileName } from '../../lib/fileRefs';
+import { cleanPath } from '../../lib/paths';
+import { useStore } from '../../lib/store';
 import { useFollow } from '../../lib/follow';
 import { fill, useT } from '../../lib/i18n';
 import { highlightCode } from '../../lib/markdown';
-import { viewCommand } from '../../lib/steps';
+import { nameCommand, sameFolder, viewCommand } from '../../lib/steps';
+import { failTail, rowLabel, termFault, termRows, type Joiner, type TermCommand, type TermRow, type TermState } from '../../lib/term-steps';
 import type { ToolDisplay } from '../../lib/types';
+import { Check, Circle, Stop, X } from '../icons';
+import { CommandLabel } from '../CommandLabel';
 
-/** A command as its step line: what it does in words when the model said, then the command itself, quieter. */
-export function CommandTarget({ command, said, cwd }: { command: string; said?: string; cwd: string }) {
-  const t = useT();
-  const v = viewCommand(command, cwd);
-  return (
-    <span className="step-target step-cmd">
-      {said && <span className="cmd-said">{said}</span>}
-      <span className={`cmd-text mono ${said ? 'is-quiet' : ''}`}>
-        {v.dir && <span className="cmd-dir">{v.dir} › </span>}
-        {v.script ? (
-          <span className="cmd-script">
-            {v.script.writes ? fill(t('writes {n}'), v.script.writes) : fill(t('{n} script'), v.script.tool || 'shell')} · {fill(t('{n} lines'), v.script.lines)}
-          </span>
-        ) : (
-          <>
-            {v.head}
-            {v.lines > 1 && <span className="cmd-more num"> +{v.lines - 1}</span>}
-          </>
-        )}
-      </span>
-    </span>
-  );
-}
+export { CommandLabel };
+
+type TerminalDisplay = Extract<ToolDisplay, { kind: 'terminal' }>;
 
 /**
  * A command in full: where it runs, the command in shell colours, and a script it feeds in its own language. What it
- * is for is on the step's line above, so it is not said again here.
+ * is for is on the step's line above, so it is not said again here. Where it runs is the folder a leading cd goes to,
+ * else the one the call named (`ran`) when that is not the session's.
  */
-export function CommandBlock({ command, cwd }: { command: string; cwd: string }) {
+export function CommandBlock({ command, cwd, ran }: { command: string; cwd: string; ran?: string }) {
   const v = viewCommand(command, cwd);
   const sh = (text: string) => highlightCode(text, 'command.sh');
+  const dir = v.dir ?? (ran && cwd && !sameFolder(ran, cwd) ? ran : undefined);
+  const home = useStore((s) => s.info?.home ?? '');
   return (
     <div className="term-cmd mono">
-      {v.dir && (
+      {dir && (
         <div className="term-about">
-          <span className="term-dir">{v.dir}</span>
+          <span className="term-dir">{cleanPath(dir, cwd, home, Infinity)}</span>
         </div>
       )}
       <div className="term-line">
@@ -61,6 +49,85 @@ export function CommandBlock({ command, cwd }: { command: string; cwd: string })
       )}
     </div>
   );
+}
+
+const MARKS: Record<TermState, typeof Check> = { ok: Check, answered: Check, failed: X, ended: Stop, 'not-run': Circle };
+
+/** The last lines of a command start scrolled to their end, where the error is. One function, so it runs once. */
+const atEnd = (el: HTMLElement | null) => {
+  if (el) el.scrollTop = el.scrollHeight;
+};
+
+/** One command of several as written, a script it feeds in its own language, and what joins it to the next. */
+function StepCode({ text, joiner }: { text: string; joiner?: Joiner }) {
+  const v = viewCommand(text);
+  const sh = (code: string) => ({ __html: highlightCode(code, 'command.sh') });
+  // `;` sits on the command as it is written; && and & stand apart.
+  const join = joiner && <span className="term-step-joiner">{joiner === ';' ? ';' : ` ${joiner}`}</span>;
+  if (!v.script || v.dir) {
+    return (
+      <div className="term-step-code">
+        <code dangerouslySetInnerHTML={sh(text)} />
+        {join}
+      </div>
+    );
+  }
+  return (
+    <div className="term-step-code">
+      <code dangerouslySetInnerHTML={sh(v.script.before)} />
+      <pre className="term-script">
+        <code dangerouslySetInnerHTML={{ __html: highlightCode(v.script.body, v.script.as) }} />
+      </pre>
+      <code dangerouslySetInnerHTML={sh(v.script.after)} />
+      {join}
+    </div>
+  );
+}
+
+/**
+ * A run of several commands, each as written with how it went: a mark and its number, beside one that did not end
+ * with 0 its code, and under the one that failed or that the shell ended in the last lines it wrote. Those that never
+ * started say so. The run went wrong at `fault`, as its step line says.
+ */
+export function CommandSteps({ rows, fault }: { rows: TermRow[]; fault?: TermCommand }) {
+  const t = useT();
+  return (
+    <div className="term-steps mono">
+      {rows.map((r, i) => {
+        if (r.kind === 'note') {
+          return (
+            <div key={i} className="term-step-note">
+              {r.text}
+            </div>
+          );
+        }
+        const Mark = MARKS[r.state];
+        const label = rowLabel(r, t);
+        return (
+          <div key={i} className={`term-step is-${r.state}${r === fault ? ' is-fault' : ''}`}>
+            <span className="term-step-mark">
+              <Mark size={12} weight="bold" />
+            </span>
+            <span className="term-step-n num">{r.n}</span>
+            <StepCode text={r.text} joiner={r.joiner} />
+            {label && <span className="term-step-state">{label}</span>}
+            {r.tail && (
+              <pre className="term-step-tail" ref={atEnd}>
+                {r.tail}
+              </pre>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The last lines of a run that failed, under its folded step line: those of the command it went wrong at. */
+export function FailTail({ d }: { d: TerminalDisplay }) {
+  const lines = failTail(d, termRows(d));
+  if (!lines.length) return null;
+  return <pre className="step-tail is-failure">{lines.join('\n')}</pre>;
 }
 
 interface LiveChunk {
@@ -167,22 +234,39 @@ export function ShellResultView({
   cwd,
   more,
 }: {
-  d: Extract<ToolDisplay, { kind: 'terminal' }>;
+  d: TerminalDisplay;
   cwd: string;
   more: ReactNode;
 }) {
   const t = useT();
+  const rows = termRows(d);
   return (
     <div className="plate terminal-plate">
-      <CommandBlock command={d.command} cwd={cwd} />
+      {rows ? <CommandSteps rows={rows} fault={termFault(rows)} /> : <CommandBlock command={d.command} cwd={cwd} ran={d.cwd} />}
       {d.clipped && <div className="term-note mono">{t('Showing the end of the output')}</div>}
       <Terminal text={d.output} />
       {more}
       {d.logPath && (
-        <div className="term-note mono" data-ctx="file" data-path={d.logPath} title={d.logPath}>
+        <div className="term-note mono" data-ctx="file" data-path={d.logPath} data-tip-path={d.logPath}>
           {t('Full log')}: {fileName(d.logPath)}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The last lines the command at work has written, under its run's folded line: two of them, each cut to one row, in
+ * the column of the steps' words. A press opens the run. The lines change as the command writes; nothing moves.
+ */
+export function ProcessTail({ lines, onOpen }: { lines: readonly string[]; onOpen?: () => void }) {
+  return (
+    <div className="process-tail mono" onClick={onOpen} aria-hidden>
+      {lines.map((l, i) => (
+        <div key={i} className="process-tail-line">
+          {l}
+        </div>
+      ))}
     </div>
   );
 }

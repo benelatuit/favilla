@@ -1,1 +1,1 @@
-check_widths: true checks the design bar automatically ({measure: true} runs it standalone at 1280px); fix every item marked OUTSIDE THE BAR unless the user explicitly asked for it. 
+`check_widths: true` runs automatic bar checks (`{measure: true}` checks at 1280px standalone); fix every item marked OUTSIDE THE BAR unless explicitly requested.

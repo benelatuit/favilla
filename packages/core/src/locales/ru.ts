@@ -1,6 +1,10 @@
 // Русский, by the English text. Filled from the Chinese by scripts/translate-ui.mts, which keeps
 // what is here: a line corrected by hand stays.
 const words: Record<string, string> = {
+  "No such shell job in this session.": "В этом сеансе нет такого задания оболочки.",
+  "This shell job has already ended.": "Это задание оболочки уже завершено.",
+  "Use 1 to 200 lines and 1 to 65536 bytes.": "Укажите от 1 до 200 строк и от 1 до 65536 байт.",
+  "This request method is not supported for this shell job action.": "Для этого действия с заданием оболочки данный метод запроса не поддерживается.",
   "Binary file: {before} → {after} bytes": "Двоичный файл: {before} → {after} байт",
   "This would erase the folder {target}.": "Это удалит папку {target}.",
   "This would destroy repository history at {target}.": "Это уничтожит историю репозитория в {target}.",

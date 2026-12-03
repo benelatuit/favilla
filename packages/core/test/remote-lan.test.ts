@@ -1,8 +1,12 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import zlib from 'node:zlib';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Deferred } from '../src/util/async';
+import { listenForBrowser } from '../src/net/browser-port';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-remote-lan-'));
 process.env.FAVILLA_HOME = home;
@@ -20,7 +24,7 @@ fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ model: 'none/n
 const { createRuntime } = await import('../src/runtime');
 const { startServer } = await import('../src/server/server');
 const { WsConnection, WsHandshakeError } = await import('../src/net/ws');
-const { lanAddresses, peerAllowed } = await import('../src/remote/lan');
+const { lanAddresses, peerAllowed, PhoneSocket, StaticAssets } = await import('../src/remote/lan');
 const e2e = await import('../src/remote/e2e');
 const { scriptPrimitives: js } = await import('../src/remote/e2e-script');
 const store = await import('../src/remote/store');
@@ -116,6 +120,12 @@ let door = 0;
 const doorUrl = (p = '/') => `http://127.0.0.1:${door}${p}`;
 
 beforeAll(async () => {
+  // A real desktop can already listen on the default wildcard port while Windows accepts our loopback bind.
+  const reservation = net.createServer();
+  const free = await listenForBrowser(reservation);
+  await new Promise<void>(resolve => reservation.close(() => resolve()));
+  await store.pcKeys();
+  store.keepLanPort(free);
   rt = createRuntime(project, { interactive: false });
   server = await startServer({ runtime: rt, token: 'local-token', port: 0, webDir: web });
   await until(async () => (await api<RemoteView>('/remote')).body.lanState === 'open');
@@ -160,6 +170,64 @@ async function phone(keys: Awaited<ReturnType<typeof js.newAgreementKey>>, code?
 }
 
 describe('the door for phones on the same network', () => {
+  it('unmasks whole words and tails, intercepting only the exact liveness message', () => {
+    const socket = new net.Socket();
+    const onText = vi.fn();
+    const write = vi.spyOn(socket, 'write').mockReturnValue(true);
+    const ws = new PhoneSocket(socket, onText, () => {});
+    const input = (text: string) => {
+      const data = Buffer.from(text);
+      const n = data.length;
+      const head = n < 126 ? [0x81, 0x80 | n] : [0x81, 0xfe, n >> 8, n & 255];
+      const mask = Buffer.from([0xed, 0x71, 0x08, 0xfd]);
+      socket.emit('data', Buffer.concat([Buffer.from(head), mask, data.map((v, i) => v ^ mask[i % 4])]));
+    };
+    try {
+      ws.begin(Buffer.alloc(0));
+      for (const n of [0, 1, 3, 4, 5, 7, 8, 1025]) {
+        const text = 'a9Z!q'.repeat(Math.ceil(n / 5)).slice(0, n);
+        input(text);
+        expect(onText).toHaveBeenLastCalledWith(text);
+      }
+      onText.mockClear();
+      input('{"t":"ping"}');
+      expect(onText).not.toHaveBeenCalled();
+      expect(write.mock.calls.map(([chunk]) => chunk)).toEqual([Buffer.from([0x81, 12]), Buffer.from('{"t":"pong"}')]);
+    } finally { socket.emit('end'); socket.destroy(); }
+  });
+
+  it('shares one pending asset representation, serves HEAD meanwhile, and retries failed loads', async () => {
+    const assets = new StaticAssets();
+    const file = path.join(web, 'pending.js');
+    const body = Buffer.from('const text = "abc";\n'.repeat(128));
+    fs.writeFileSync(file, body);
+    const stat = fs.statSync(file);
+    const serve = (method = 'GET') => {
+      const req = new http.IncomingMessage(new net.Socket());
+      req.method = method;
+      req.headers['accept-encoding'] = 'br';
+      const res = new http.ServerResponse(req);
+      const end = vi.spyOn(res, 'end').mockReturnValue(res);
+      return assets.serve(req, res, file, stat, {}).then(() => ({ status: res.statusCode, body: end.mock.calls[0][0] }));
+    };
+    const gate = new Deferred<typeof body>();
+    const read = vi.spyOn(fs.promises, 'readFile')
+      .mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }))
+      .mockReturnValueOnce(gate.promise);
+    try {
+      expect((await serve()).status).toBe(404);
+      const a = serve(), b = serve();
+      expect(await serve('HEAD')).toEqual({ status: 200, body: undefined });
+      expect(read).toHaveBeenCalledTimes(2);
+      gate.resolve(body);
+      const first = await a;
+      expect(zlib.brotliDecompressSync(first.body)).toEqual(body);
+      expect((await b).body).toBe(first.body);
+      expect((await serve()).body).toBe(first.body);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { gate.resolve(body); read.mockRestore(); }
+  });
+
   it('opens with remote control on and no relay, and pairs through its own address', async () => {
     const v = (await api<RemoteView>('/remote')).body;
     expect(v.lan).toBe(true);
@@ -191,6 +259,59 @@ describe('the door for phones on the same network', () => {
     expect((await fetch(doorUrl('/sessions/abc'))).status).toBe(200);
     for (const p of ['/api/info', '/api/remote', '/missing.js', '/..%2fsecret.txt', '/%2e%2e/secret.txt']) expect((await fetch(doorUrl(p))).status, p).toBe(404);
     expect((await fetch(doorUrl('/'), { method: 'POST', body: '{}' })).status).toBe(405);
+  });
+
+  it('negotiates lossless asset bytes and revalidates GET and HEAD without weakening page headers', async () => {
+    // fetch decompresses transparently. Inspect actual wire bytes, including the identity fallback.
+    const wire = (url: string, headers: Record<string, string> = {}, method = 'GET') => new Promise<{
+      status: number; headers: http.IncomingHttpHeaders; body: Buffer;
+    }>((resolve, reject) => {
+      http.get(url, { method, headers }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks) }));
+      }).on('error', reject);
+    });
+    const text = 'const s = "汉🙂";\r\n'.repeat(128);
+    fs.writeFileSync(path.join(web, 'script.js'), text);
+    const html = `<head><title>Phone</title></head><body>${text}</body>`;
+    fs.writeFileSync(path.join(web, 'index.html'), html);
+    for (const [url, expected, policy] of [
+      [doorUrl('/script.js'), text, 'no-cache'],
+      [doorUrl('/sessions/large'), html.replace('</head>', '<meta name="favilla-remote" content="1"></head>'), 'no-store'],
+      [`http://127.0.0.1:${server.port}/`, html, 'no-store'],
+    ]) {
+      const identity = await wire(url);
+      expect(identity.body).toEqual(Buffer.from(expected));
+      expect(identity.headers['content-encoding']).toBeUndefined();
+      expect(identity.headers.vary).toBe('Accept-Encoding');
+      for (const coding of ['gzip', 'br']) {
+        const headers = { 'Accept-Encoding': coding };
+        const packed = await wire(url, headers);
+        expect(packed.headers['content-encoding']).toBe(coding);
+        expect(packed.body.length).toBeLessThan(identity.body.length);
+        expect((coding === 'br' ? zlib.brotliDecompressSync : zlib.gunzipSync)(packed.body)).toEqual(identity.body);
+        const head = await wire(url, headers, 'HEAD');
+        expect(head.body).toHaveLength(0);
+        expect(head.headers.etag).toBe(packed.headers.etag);
+        expect(head.headers['content-encoding']).toBe(coding);
+        const fresh = await wire(url, { ...headers, 'If-None-Match': packed.headers.etag! });
+        expect(fresh.status).toBe(304);
+        expect(fresh.body).toHaveLength(0);
+        expect(fresh.headers.etag).toBe(packed.headers.etag);
+        expect(fresh.headers.vary).toBe('Accept-Encoding');
+        expect(fresh.headers['cache-control']).toBe(policy);
+        expect(fresh.headers['x-content-type-options']).toBe('nosniff');
+      }
+      expect((await wire(url, { 'Accept-Encoding': 'br;q=0, gzip;q=0' })).body).toEqual(identity.body);
+    }
+    const before = await wire(doorUrl('/script.js'), { 'Accept-Encoding': 'gzip' });
+    fs.appendFileSync(path.join(web, 'script.js'), '// end');
+    const changed = await wire(doorUrl('/script.js'), { 'Accept-Encoding': 'gzip', 'If-None-Match': before.headers.etag! });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.etag).not.toBe(before.headers.etag);
+    expect(zlib.gunzipSync(changed.body)).toEqual(Buffer.from(text + '// end'));
   });
 
   it('pairs a phone that has no WebCrypto, answers it, and knows it next time', async () => {
@@ -227,12 +348,16 @@ describe('the door for phones on the same network', () => {
 
   it('answers the page’s keep-alive, takes a message in fragments, and closes on an unmasked frame', async () => {
     const k = await store.pcKeys();
+    const noDelay = vi.spyOn(net.Socket.prototype, 'setNoDelay');
     const raw = net.connect(door, '127.0.0.1');
     await new Promise((r) => raw.once('connect', r));
     let got = Buffer.alloc(0);
     raw.on('data', (d) => (got = Buffer.concat([got, d])));
     raw.write(`GET /ws/phone/${k.id} HTTP/1.1\r\nHost: 127.0.0.1:${door}\r\nOrigin: http://127.0.0.1:${door}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.from(random(16)).toString('base64')}\r\n\r\n`);
     await until(() => got.includes('\r\n\r\n'));
+    try {
+      expect(noDelay.mock.calls.some(([enabled], i) => { const sock = noDelay.mock.contexts[i]; return enabled && sock instanceof net.Socket && sock.localPort === door; })).toBe(true);
+    } finally { noDelay.mockRestore(); }
     expect(got.toString('latin1')).toMatch(/^HTTP\/1\.1 101/);
     got = got.subarray(got.indexOf('\r\n\r\n') + 4);
     const frame = (fin: boolean, op: number, text: string, masked = true) => {

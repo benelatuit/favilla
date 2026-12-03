@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Deferred } from '../src/util/async';
+import type { ImagePart, QueuedInput, ReturnedInput } from '../src/types';
 
 // Messages sent while the agent works: shown as waiting, taken back before the agent reads them, delivered at its
 // next step, and handed back when the turn is interrupted.
@@ -49,7 +50,7 @@ beforeAll(async () => {
   const base = `http://127.0.0.1:${(fake.address() as AddressInfo).port}/v1`;
   fs.writeFileSync(
     path.join(home, 'config.json'),
-    JSON.stringify({ model: 'fake/m1', tools: 'favilla', modelRegistry: false, storage: { encrypt: false }, providers: { fake: { api: 'openai-chat', baseUrl: base, auth: 'none', local: true, models: { m1: { contextWindow: 64000, family: 'gpt' } } } } }),
+    JSON.stringify({ model: 'fake/m1', tools: 'favilla', modelRegistry: false, storage: { encrypt: false }, providers: { fake: { api: 'openai-chat', baseUrl: base, auth: 'none', local: true, models: { m1: { contextWindow: 64000, family: 'gpt', vision: true } } } } }),
   );
   rt = createRuntime(project, { interactive: false });
 });
@@ -61,6 +62,7 @@ afterAll(async () => {
 });
 
 const slow = { call: { name: 'shell', args: { command: 'node -e "setTimeout(() => {}, 800)"', description: 'Wait a moment' } } };
+const photo: ImagePart = { type: 'image', name: 'dot.gif', mediaType: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' };
 type QueueEvent = { type: 'queue'; items: { id: string; text: string }[]; returned?: { text: string }[] };
 
 describe('messages sent while the agent works', () => {
@@ -101,14 +103,15 @@ describe('messages sent while the agent works', () => {
     });
     const turn = s.send('Start the slow job.');
     await toolStarted;
-    void s.send('Look at the logs too.');
+    void s.send('Look at the logs too.', [photo]);
+    const attachment = s.queued[0].attachments![0];
     // Another Favilla opening the session from disk, as after a crash: the message comes back once. (The index of
     // sessions is written 200 ms after a change; the session's own file at once.)
     rt.store.flushIndex();
     const other = createRuntime(project, { interactive: false });
     try {
       const reopened = await other.get(s.id);
-      expect(reopened.takeUnread().map((u) => u.text)).toEqual(['Look at the logs too.']);
+      expect(reopened.takeUnread()).toMatchObject([{ text: 'Look at the logs too.', images: [{ ...photo, ...attachment }] }]);
       expect(reopened.takeUnread()).toEqual([]);
     } finally {
       other.dispose();
@@ -135,6 +138,21 @@ describe('messages sent while the agent works', () => {
     expect(queues.at(-1)).toMatchObject({ items: [], returned: [{ text: 'Also check the logs.' }] });
     expect(s.queued).toEqual([]);
   }, 30_000);
+
+  it('returns a queued photo if stopped while preparing the image for a tool result', async () => {
+    script = [{ call: { name: 'read', args: { paths: ['absent.txt'] } } }];
+    const s = await rt.start({ cwd: project, model: 'fake/m1' });
+    const register = s['registerUserImages'].bind(s);
+    vi.spyOn(s as unknown as { registerUserImages: typeof register }, 'registerUserImages').mockImplementation(async (...args) => {
+      const parts = await register(...args);
+      s.abort();
+      return parts;
+    });
+    s.on(e => { if (e.type === 'tool.start') void s.send('Still unread.', [photo]); });
+    await s.send('Read the fixture.');
+    expect(s.unreadInputs()).toMatchObject([{ text: 'Still unread.', images: [photo] }]);
+    expect(s.messages.flatMap(m => m.parts).some(p => 'queueId' in p)).toBe(false);
+  });
 });
 
 
@@ -192,7 +210,7 @@ it('keeps returned input across an event reconnect until the window acknowledges
   };
   const view = async () => {
     const res = await fetch(server.url + 'api/sessions/' + s.id, { headers: auth });
-    return await res.json() as { returned: { id: string; text: string }[] };
+    return await res.json() as { queued: QueuedInput[]; returned: ReturnedInput[] };
   };
   try {
     const disconnected = await connect();
@@ -200,12 +218,21 @@ it('keeps returned input across an event reconnect until the window acknowledges
     const started = new Promise<void>((resolve) => s.on((e) => { if (e.type === 'tool.start') resolve(); }));
     const turn = s.send('Start the fixture.');
     await started;
-    void s.send('Keep this input.');
+    void s.send('Keep this input.', [photo]);
+    const [q] = (await view()).queued;
+    expect(q).toMatchObject({ images: 1, text: 'Keep this input.', attachments: [{ mediaType: photo.mediaType, width: 1, height: 1, name: photo.name }] });
+    expect(JSON.stringify(q)).not.toContain(photo.data);
+    const ref = q.attachments![0];
+    const url = new URL(`/api/blob/${ref.blob}`, server.url);
+    expect((await fetch(url)).status).toBe(401);
+    const pixels = async () => Buffer.from(await (await fetch(url, { headers: auth })).arrayBuffer()).toString('base64');
+    expect(await pixels()).toBe(photo.data);
     s.abort();
     await turn;
 
     const replay = await connect(disconnected.cursor);
-    expect(replay.returned).toMatchObject([{ text: 'Keep this input.' }]);
+    expect(replay.returned).toMatchObject([{ id: q.id, text: q.text, images: [{ ...ref, type: 'image', data: '', url: url.pathname }] }]);
+    expect(JSON.stringify(replay.returned)).not.toContain(photo.data);
     expect((await view()).returned).toEqual(replay.returned);
     const received = await fetch(server.url + 'api/sessions/' + s.id + '/returned', {
       method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
@@ -214,6 +241,15 @@ it('keeps returned input across an event reconnect until the window acknowledges
     expect(received.status).toBe(200);
     expect((await view()).returned).toEqual([]);
     expect((await connect(disconnected.cursor)).returned).toEqual([]);
+    const data = await pixels();
+    expect(data).toBe(photo.data);
+    const resend = await fetch(server.url + 'api/sessions/' + s.id + '/send', {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: q.text, images: [{ ...photo, data }] }),
+    });
+    expect(resend.status).toBe(200);
+    await vi.waitFor(() => expect(s.busy).toBe(false));
+    expect(bodies.at(-1)).toContain(`data:${photo.mediaType};base64,${data}`);
   } finally {
     await server.close();
   }

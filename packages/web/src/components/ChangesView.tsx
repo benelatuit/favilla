@@ -5,11 +5,14 @@ import { absolutePath } from '../lib/desktop';
 import { DIFF_AT_ONCE, colourDiff } from '../lib/colour';
 import { diffRows, widestRows, type CodeRow } from '../lib/diff';
 import { diffOp, shortPath } from '../lib/format';
+import { cleanPath } from '../lib/paths';
 import { count, useT } from '../lib/i18n';
-import { getState, setUi, toast, useStore } from '../lib/store';
+import { closeDoc, keyForDoc, openDoc, takesKeys } from '../lib/docs';
+import { getState, toast, useStore, type ChangesDoc } from '../lib/store';
 import type { DiffFile, Message } from '../lib/types';
 import { CodeRows, openGap } from './code/CodeRows';
-import { GitDiff, X } from './icons';
+import { DocBar, DocTitle } from './file/DocBar';
+import { GitDiff } from './icons';
 import { PatchBody } from './tools/DiffTool';
 import { Pen } from './Pen';
 
@@ -20,9 +23,9 @@ interface Loaded {
   whole: boolean;
 }
 
-/** Open every file a turn changed, at one of them. */
+/** Open every file a turn changed, at one of them: in the side panel, or over the page on a phone. */
 export function openChanges(session: string, turn: string, file?: string): void {
-  setUi({ changesView: { session, turn, file } });
+  openDoc({ kind: 'changes', session, turn, file });
 }
 
 /** The steps' own diffs of a turn, one entry a file and change, for a turn without a restore point. */
@@ -38,21 +41,34 @@ function stepChanges(messages: Message[], turn: string): ChangeFile[] {
 const fileKey = (f: ChangeFile, i: number) => `${i}:${f.movedTo ?? f.path}`;
 
 /**
- * Every file one turn changed, in a sheet: the files on the left with what each gained and lost, all their diffs one
- * after another on the right under headers that stay at the top while their file is read, and a click on a file
- * going to it. From the turn's restore point the unchanged runs between hunks open in place.
+ * Every file one turn changed: how many and what they gained and lost in one quiet line, the files on the left with
+ * what each gained and lost, all their diffs one after another on the right under headers that stay at the top while
+ * their file is read, and a click on a file going to it. From the turn's restore point the unchanged runs between hunks
+ * open in place. In the side panel (inline) it is one of the panel's tabs, which names and closes it, flat on the
+ * panel; on a phone it opens over the page, as a sheet with its title and a cross.
  */
-export function ChangesView() {
+export function ChangesView({ view, inline = false }: { view: ChangesDoc; inline?: boolean }) {
   const t = useT();
-  const view = useStore((s) => s.ui.changesView);
-  const cwd = useStore((s) => (s.ui.changesView && s.session?.meta.id === s.ui.changesView.session ? s.session.meta.cwd : ''));
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const cwd = useStore((s) => (s.session?.meta.id === view.session ? s.session.meta.cwd : ''));
+  const home = useStore((s) => s.info?.home ?? '');
+  // The list cuts a long path to its end: the cleaned path on hover then, and only when the list cut it.
+  const changesTip = (p: string) => (shortPath(p, 34) !== p ? { 'data-tip': cleanPath(p, cwd, home) } : { 'data-tip-cut': p });
+  // An idle session lists its restore points. A turn without one can draw its step diffs as the panel opens.
+  // A followed session has no local index. A running turn or a late checkpoint still reads the server's files.
+  const steps = useStore((s) => {
+    const v = s.session;
+    return v?.meta.id === view.session && !v.following && v.status === 'idle' && !v.turns.includes(view.turn) ? v.messages : null;
+  });
+  const local = useMemo(() => steps && { files: stepChanges(steps, view.turn), whole: false }, [steps, view.turn]);
+  const [remote, setLoaded] = useState<Loaded | null>(null);
+  const loaded = local ?? remote;
+  const needsRead = !local;
   const [error, setError] = useState('');
   const [current, setCurrent] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   // The file gone to from the list: near the end it may not reach the top, and stays the one marked while in view.
   const target = useRef<number | null>(null);
-  const close = useCallback(() => setUi({ changesView: null }), []);
+  const close = useCallback(() => closeDoc(view.id), [view.id]);
 
   useEffect(() => {
     if (!view) return;
@@ -60,6 +76,7 @@ export function ChangesView() {
     setError('');
     setCurrent(0);
     target.current = null;
+    if (!needsRead) return;
     let live = true;
     api<{ turn: string; files: ChangeFile[] }[]>(`/sessions/${encodeURIComponent(view.session)}/changes/${encodeURIComponent(view.turn)}`)
       .then((list) => {
@@ -73,20 +90,20 @@ export function ChangesView() {
     return () => {
       live = false;
     };
-  }, [view?.session, view?.turn]);
+  }, [view?.session, view?.turn, needsRead]);
 
   useEffect(() => {
     if (!view) return;
     const key = (e: KeyboardEvent) => {
-      // The file view opens over this one and closes first.
-      if (e.key !== 'Escape' || getState().ui.fileView) return;
+      // In the panel only while the keys are in it: Escape in the composer or the conversation is theirs.
+      if (e.key !== 'Escape' || (inline && !keyForDoc())) return;
       e.preventDefault();
       e.stopPropagation();
       close();
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
-  }, [view, close]);
+  }, [view, close, inline]);
 
   const go = useCallback((i: number) => {
     const el = scroller.current?.querySelector<HTMLElement>(`[data-change="${i}"]`);
@@ -99,11 +116,11 @@ export function ChangesView() {
   // Opened at one file: that file at the top once the diffs are there. The keys that scroll then scroll the diffs.
   useEffect(() => {
     if (!loaded) return;
-    scroller.current?.focus({ preventScroll: true });
+    if (!inline || takesKeys(view.id)) scroller.current?.focus({ preventScroll: true });
     if (!view?.file) return;
     const i = loaded.files.findIndex((f) => f.path === view.file || f.movedTo === view.file);
     if (i > 0) go(i);
-  }, [loaded, view?.file, go]);
+  }, [loaded, view?.file, view.id, inline, go]);
 
   // The file being read, marked in the list: the last whose header has reached the top.
   useEffect(() => {
@@ -136,23 +153,20 @@ export function ChangesView() {
   const files = loaded?.files ?? [];
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);
-  return createPortal(
-    <div className="scrim is-sheet changes-view-scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="changes-view" role="dialog" aria-modal="true" aria-label={t('Changes in this turn')}>
-        <header className="changes-head">
-          <GitDiff size={16} className="changes-icon" />
-          <div className="changes-title">
-            <span className="changes-name">{t('Changes in this turn')}</span>
-            {loaded && files.length > 0 && (
+  const sheet = (
+    <div className={inline ? 'changes-host' : 'scrim is-sheet changes-view-scrim'} onMouseDown={inline ? undefined : (e) => e.target === e.currentTarget && close()}>
+      <div className={`changes-view${inline ? ' is-inline' : ''}`} role={inline ? 'region' : 'dialog'} aria-modal={inline ? undefined : true} aria-label={t('Changes in this turn')}>
+        {!inline && <DocTitle icon={GitDiff} name={t('Changes in this turn')} onClose={close} />}
+        <DocBar
+          lead={
+            loaded &&
+            files.length > 0 && (
               <span className="changes-sum num">
                 {count(t, files.length, '{n} file', '{n} files')} {files.some((f) => !f.binary) && <><span className="add">+{added}</span> <span className="del">−{removed}</span></>}
               </span>
-            )}
-          </div>
-          <button type="button" className="icon-btn is-small" aria-label={t('Close')} data-tip={t('Close')} data-keys="Esc" onClick={close}>
-            <X size={16} />
-          </button>
-        </header>
+            )
+          }
+        />
         {error ? (
           <p className="changes-empty">{error}</p>
         ) : !loaded ? (
@@ -168,7 +182,7 @@ export function ChangesView() {
               {files.map((f, i) => (
                 <button key={fileKey(f, i)} type="button" className={`changes-file-link ${i === current ? 'is-current' : ''}`} aria-current={i === current || undefined} onClick={() => go(i)}>
                   <span className={`diff-op is-${f.op}`}>{diffOp(f.op)}</span>
-                  <span className="mono changes-path" data-tip={f.movedTo ?? f.path}>
+                  <span className="mono changes-path" {...changesTip(f.movedTo ?? f.path)}>
                     {shortPath(f.movedTo ?? f.path, 34)}
                   </span>
                   {!f.binary && <span className="num changes-count">
@@ -194,9 +208,9 @@ export function ChangesView() {
           </div>
         )}
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+  return inline ? sheet : createPortal(sheet, document.body);
 }
 
 function lineCount(text: string): number {

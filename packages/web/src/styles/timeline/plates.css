@@ -1,0 +1,694 @@
+/* What a step opens into: the code ground, terminals and command blocks, diffs and file rows, search matches. */
+
+/* ── plates: terminal, files, diffs ───────────────────────────────────── */
+
+/* What a step gave back lies on the code ground, with no frame or title bar: the step's line above names it. */
+.plate {
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  overflow: hidden;
+}
+
+.plate.plain {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--fs-sm) / 1.5 var(--font-mono);
+  color: var(--ink-2);
+}
+
+/* A failed or refused step: a line down the left in its colour, the words on no ground. A failure is set as a
+   diagnosis: the mono face, the faintest wash of the fault colour under it, its words between the fault and the ink. */
+.plate.plain.is-error,
+.plate.plain.is-denied {
+  padding: 2px 0 2px 14px;
+  border-radius: 0;
+  background: none;
+  box-shadow: inset 2px 0 0 var(--fault-line);
+  color: var(--ink-2);
+}
+
+.plate.plain.is-error {
+  padding: 6px 10px 6px 14px;
+  border-radius: 0 var(--r-xs) var(--r-xs) 0;
+  background: var(--fault-wash);
+  color: var(--fault-ink);
+  font: var(--fs-sm) / 1.55 var(--font-mono);
+}
+
+.plate.plain.is-denied {
+  box-shadow: inset 2px 0 0 var(--warn);
+}
+
+.plate.plain.is-cancelled {
+  color: var(--ink-3);
+}
+
+.plate.prose {
+  padding: 12px 14px;
+  background: var(--sheet);
+  font-size: var(--fs-ui);
+}
+
+/* A put-back's files: the ones put back, then the ones left as they were, each with why in plain words beside it. */
+.restore-files {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.5;
+}
+
+.restore-files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  min-width: 0;
+}
+
+.restore-files li[data-ctx='file'] {
+  cursor: context-menu;
+}
+
+.restore-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--fs-sm) / 1.5 var(--font-mono);
+  color: var(--ink);
+}
+
+.restore-files li.is-left .restore-path {
+  color: var(--ink-3);
+}
+
+.restore-why {
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+}
+
+/* On the approval card: to which point, then the files named or every file changed since. */
+.restore-files .restore-to {
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.restore-files .restore-all {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.prompt .restore-files {
+  max-height: 200px;
+}
+
+/* The command is the first line on the terminal's ground, in the ink of what was typed. */
+.term-cmd {
+  padding: 10px 12px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.term-prompt {
+  margin-right: 4px;
+  color: var(--accent);
+  user-select: none;
+}
+
+.terminal {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--fs-sm) / 1.5 var(--font-mono);
+  color: var(--ink-2);
+}
+
+.terminal-plate .terminal {
+  border: 0;
+  border-radius: 0;
+}
+
+.terminal-plate .term-cmd ~ .terminal {
+  padding-top: 6px;
+}
+
+.term-note {
+  padding: 4px 12px 8px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+/* Whether the session's own tests catch its fix: the one line under the checks that answers it. */
+.check-verdict.is-catches {
+  color: var(--add);
+}
+
+.check-verdict.is-pass-before {
+  color: var(--warn);
+}
+
+.diff {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* With several files, each diff has its name above it as a line of text, not a bar. */
+.diff-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 6px;
+  font-size: var(--fs-sm);
+}
+
+/* The change a file had, as git marks it: a letter in the colour of what it gained or lost. */
+.diff-op {
+  flex: none;
+  width: 1.2ch;
+  font: 600 var(--fs-xs) var(--font-mono);
+  color: var(--ink-3);
+}
+
+.diff-op.is-add {
+  color: var(--add);
+}
+
+.diff-op.is-delete {
+  color: var(--del);
+}
+
+.diff-op.is-move {
+  color: var(--accent);
+}
+
+.diff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-path.is-whole {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A read of several files: each file whole, what was read of it faint after it. */
+.file-list-row {
+  display: block;
+}
+
+.file-list-note {
+  color: var(--ink-3);
+}
+
+.lines {
+  max-height: 440px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 4px 0;
+  font: var(--fs-sm) / 1.55 var(--font-mono);
+}
+
+.ln {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+}
+
+.ln-n {
+  flex: 0 0 3.4em;
+  padding-right: 8px;
+  text-align: right;
+  color: var(--ink-4);
+  user-select: none;
+}
+
+.ln.is-single .ln-n {
+  flex-basis: 3.8em;
+  padding-right: 12px;
+}
+
+.ln-m {
+  flex: 0 0 1.5em;
+  text-align: center;
+  user-select: none;
+}
+
+.ln code {
+  flex: 1 0 auto;
+  padding-right: 14px;
+  white-space: pre;
+}
+
+.ln.ins {
+  background: var(--add-wash);
+}
+
+.ln.ins .ln-m {
+  color: var(--add);
+}
+
+.ln.rem {
+  background: var(--del-wash);
+}
+
+.ln.rem .ln-m {
+  color: var(--del);
+}
+
+.ln.hunk {
+  justify-content: center;
+  color: var(--ink-4);
+  background: var(--sheet-2);
+  line-height: 1.2;
+  padding: 2px 0;
+}
+
+/* ── code rows: diffs and whole files (components/code/CodeRows.tsx) ───── */
+
+/* A diff in a step: the code's own ground, no frame; it scrolls inside itself past a screenful. */
+.dl-box {
+  max-height: 440px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  font: var(--fs-sm) / 20px var(--font-mono);
+}
+
+.dl {
+  width: max-content;
+  min-width: 100%;
+  padding: 4px 0;
+}
+
+/* The widest lines, laid out but not seen, so the box is as wide as its widest line before that line is drawn. */
+.dl-sizer {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+/* With the widest lines in the sizer, the width needs nothing from the chunks: each one drawn is laid out on its
+   own instead of the whole list being measured again. */
+.dl.is-sized > .dl-chunk {
+  contain: inline-size layout;
+}
+
+.dl-row {
+  display: flex;
+  height: 20px;
+}
+
+/* Numbers are drawn, not written: a copy of the lines or a search in them sees only the code. */
+.dl-n {
+  flex: none;
+  width: calc(var(--dl-digits) * 1ch + 16px);
+  padding-right: 8px;
+  text-align: right;
+  color: var(--ink-4);
+  user-select: none;
+}
+
+.dl-n::before {
+  content: attr(data-n);
+}
+
+.dl-row code {
+  flex: 1 0 auto;
+  position: relative;
+  padding: 0 16px 0 2.4ch;
+  white-space: pre;
+}
+
+.dl.is-file .dl-row code {
+  padding-left: 1.6ch;
+}
+
+.dl-row.is-ins {
+  background: var(--add-wash);
+}
+
+.dl-row.is-rem {
+  background: var(--del-wash);
+}
+
+.dl-row.is-ins code::before,
+.dl-row.is-rem code::before {
+  position: absolute;
+  left: 0.7ch;
+  /* Not the hanging indent of a wrapped line, which it would take from the line. */
+  text-indent: 0;
+  user-select: none;
+}
+
+.dl-row.is-ins code::before {
+  content: '+';
+  color: var(--add);
+}
+
+.dl-row.is-rem code::before {
+  content: '−';
+  color: var(--del);
+}
+
+/* The lines a file was opened at. */
+.dl-row.is-mark {
+  background: var(--accent-wash);
+  box-shadow: inset 2px 0 0 var(--accent-line);
+}
+
+/* The words that changed inside a changed line. */
+.dl-word {
+  border-radius: 2px;
+  color: inherit;
+}
+
+.dl-row.is-ins .dl-word {
+  background: color-mix(in srgb, var(--add) 22%, transparent);
+}
+
+.dl-row.is-rem .dl-word {
+  background: color-mix(in srgb, var(--del) 20%, transparent);
+}
+
+/* Unchanged lines left out between changes, said in words, on a hairline. */
+.dl-gap {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  border-block: 1px solid var(--rule);
+  font: 400 var(--fs-xs) / 1 var(--font-sans);
+  color: var(--ink-3);
+}
+
+.dl-chunk:first-child > .dl-gap:first-child,
+.dl-sizer + .dl-chunk > .dl-gap:first-child {
+  border-top: 0;
+}
+
+.dl-chunk:last-child > .dl-gap:last-child {
+  border-bottom: 0;
+}
+
+.dl-gap > * {
+  position: sticky;
+  left: 0;
+  padding-left: calc(2 * (var(--dl-digits) * 1ch + 16px) + 2.4ch);
+}
+
+.dl.is-file .dl-gap > * {
+  padding-left: calc(var(--dl-digits) * 1ch + 16px + 1.6ch);
+}
+
+.dl-gap.is-note > * {
+  padding-left: 16px;
+}
+
+.dl-gap-open {
+  color: var(--accent);
+}
+
+.dl-gap-open:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Long lines wrap under themselves, the numbers staying with their line's first row: always on a phone, and in a
+   file view whose wrap is turned on (CodeRows sets .is-wrap for both). */
+.dl.is-wrap {
+  width: auto;
+}
+
+.dl.is-wrap .dl-row {
+  height: auto;
+  min-height: 20px;
+}
+
+.dl.is-wrap .dl-n {
+  width: calc(var(--dl-digits) * 1ch + 10px);
+  padding-right: 6px;
+}
+
+.dl.is-wrap .dl-row code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 10px;
+  padding-left: calc(2.4ch + var(--hang, 0ch));
+  text-indent: calc(-1 * var(--hang, 0ch));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dl.is-wrap.is-file .dl-row code {
+  padding-left: calc(1.6ch + var(--hang, 0ch));
+}
+
+.dl.is-wrap .dl-gap > * {
+  padding-left: calc(2 * (var(--dl-digits) * 1ch + 10px) + 2.4ch);
+}
+
+/* The command in full above its output: what it is for, where it runs, a script in its own colours. */
+.term-about {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 4px;
+  font: var(--fs-sm) / 1.4 var(--font-sans);
+  color: var(--ink-2);
+}
+
+.term-dir {
+  font: var(--fs-xs) / 1.4 var(--font-mono);
+  color: var(--ink-3);
+}
+
+.term-line {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+
+.term-line code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.term-script {
+  margin: 6px 0;
+  max-height: 320px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 8px 10px;
+  border-left: 2px solid var(--rule-strong);
+  border-radius: var(--r-xs);
+  background: var(--code-bg);
+  white-space: pre;
+  font: var(--fs-sm) / 1.55 var(--font-mono);
+  color: var(--ink);
+}
+
+/*
+ * A run of several commands, one a row: a mark and the number its step line names, the command as written, how it
+ * went beside it, and under the one that failed the last lines it wrote, on the code ground with the failure's edge.
+ */
+.term-steps {
+  padding: 10px 12px 4px;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.term-step {
+  display: grid;
+  grid-template-columns: 12px minmax(1.5ch, auto) minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.term-step-mark {
+  display: inline-flex;
+  align-self: start;
+  margin-top: 0.28em;
+  color: var(--add);
+}
+
+.term-step-n {
+  text-align: right;
+  color: var(--ink-3);
+}
+
+.term-step-code {
+  min-width: 0;
+}
+
+.term-step-code code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.term-step-joiner {
+  color: var(--ink-3);
+}
+
+.term-step-state {
+  font: var(--fs-xs) / 1.4 var(--font-sans);
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.term-step.is-answered .term-step-mark {
+  color: var(--ink-3);
+}
+
+.term-step.is-failed .term-step-mark,
+.term-step.is-failed .term-step-state,
+.term-step.is-fault .term-step-mark,
+.term-step.is-fault .term-step-state {
+  color: var(--fault);
+}
+
+.term-step.is-ended:not(.is-fault) .term-step-mark {
+  color: var(--ink-3);
+}
+
+.term-step.is-not-run .term-step-mark,
+.term-step.is-not-run .term-step-code {
+  color: var(--ink-4);
+}
+
+.term-step.is-not-run .term-step-code * {
+  color: inherit;
+}
+
+.term-step-tail {
+  grid-column: 3 / -1;
+  margin: 4px 0 6px;
+  max-height: 30em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px 10px;
+  border-left: 2px solid var(--fault-line);
+  border-radius: var(--r-xs);
+  background: var(--code-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--fs-sm) / 1.5 var(--font-mono);
+  color: var(--ink);
+}
+
+.term-step.is-ended:not(.is-fault) .term-step-tail {
+  border-left-color: var(--rule-strong);
+}
+
+.term-step-note {
+  padding: 2px 0 2px calc(12px + 1.5ch + 16px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--syn-comment);
+}
+
+.terminal-plate .term-steps ~ .terminal {
+  border-top: 1px solid var(--rule);
+}
+
+/*
+ * On a phone the state goes under the command, so the command keeps the width, and the last lines of a folded run
+ * have the rows their wrapping takes.
+ */
+@media (max-width: 560px) {
+  .term-step {
+    grid-template-columns: 12px minmax(1.5ch, auto) minmax(0, 1fr);
+  }
+
+  .term-step-state {
+    grid-column: 3;
+  }
+
+  .step-tail.is-failure {
+    max-height: 10.5em;
+  }
+}
+
+/* Search results as files and numbered lines. */
+.matches {
+  max-height: 380px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 2px 0 6px;
+}
+
+.match-file + .match-file {
+  border-top: 1px solid var(--rule);
+}
+
+.match-path {
+  padding: 7px 12px 3px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.match-line {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: baseline;
+  padding-right: 12px;
+  font: var(--fs-sm) / 1.6 var(--font-mono);
+  color: var(--ink-2);
+}
+
+.match-line .ln-n {
+  padding-right: 10px;
+  text-align: right;
+  font-size: var(--fs-xs);
+  color: var(--ink-4);
+}
+
+.match-line code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.match-line.is-context {
+  color: var(--ink-3);
+}
+
+.match-line.is-count {
+  display: block;
+  padding-left: 58px;
+  color: var(--ink-3);
+}
+
+.match-line mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--accent-wash);
+  color: var(--ink);
+}

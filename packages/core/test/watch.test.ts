@@ -51,6 +51,33 @@ describe('watching a film', () => {
     expect(r.flags.join('\n')).toMatch(/Every other frame repeats the one before: the whole film moves at 12 pictures a second/);
   });
 
+  it('flags a declared hit where the picture stays still without policing shot style or brief bursts', () => {
+    const frames = film(
+      10,
+      (t, i) => (i === 48 || i === 96 || i === 144 || i === 192 ? 24 : Math.abs(t - 7.0) < 0.15 ? 0.2 : 1.4),
+      // 4-frame burst of fast sparks around t=3.0s should NOT be policed as sustained strobing
+      (t) => (t >= 3.0 && t < 3.16 ? 45 : Math.abs(t - 7.0) < 0.15 ? 0.3 : 3),
+    );
+    const cuts = parseCuts('shots: [0, 2, 4, 6, 8]\nhits: [{at: 7.0, what: missed impact}]\nholds: []');
+    const r = judge(probe, frames, cuts, [{ t: 7.0, rise: 10 }]);
+    const text = r.flags.join('\n');
+    expect(text).not.toMatch(/moves up to 45 px/);
+    expect(text).toMatch(/At 7\.00 s \(missed impact\) the cut list marks a hit, but the picture stays near-still/);
+  });
+
+  it('allows a 2-frame impact flash on a hit while still flagging an unscheduled mid-shot pop', () => {
+    const frames = film(4, (t) => {
+      // 2-frame impact flash at hit t=1.50s (jumps on at 1.50s and off at 1.58s), plus accidental pop at t=2.80s
+      if (Math.abs(t - 1.5) < 0.01 || Math.abs(t - 1.583) < 0.01 || Math.abs(t - 2.8) < 0.02) return 26;
+      return 1.2;
+    });
+    const cuts = parseCuts('shots: [0, 3]\nhits: [{at: 1.5, what: drum impact}]\nholds: []');
+    const r = judge(probe, frames, cuts, [{ t: 1.5, rise: 12 }]);
+    const text = r.flags.join('\n');
+    expect(text).not.toMatch(/jump at 1\.5/);
+    expect(text).toMatch(/jump at 2\.79 s|jump at 2\.8/);
+  });
+
   const ffmpeg = spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status === 0;
   it.skipIf(!ffmpeg)('watches a rendered video end to end: a frozen ending and a beep on its hit', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-watch-'));
@@ -74,7 +101,15 @@ describe('watching a film', () => {
       expect(out.content).not.toMatch(/advance in hops/);
       expect(out.content).not.toMatch(/the beep\): more than/);
       expect(out.content).toMatch(/Hits: the sound's accents [+-]\d+ ms/);
+      expect(out.content).toMatch(/native crop \[x=\d+, y=\d+, \d+×\d+ of 480×270\]/);
       expect(out.images?.length).toBeGreaterThan(0);
+      for (const img of out.images ?? []) {
+        const png = Buffer.from(img.data, 'base64');
+        const width = png.readUInt32BE(16);
+        const height = png.readUInt32BE(20);
+        expect(width).toBeLessThanOrEqual(980);
+        expect(height).toBeLessThanOrEqual(600);
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }

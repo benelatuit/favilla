@@ -1,6 +1,7 @@
 import path from 'node:path';
 import wrapAnsi from 'wrap-ansi';
-import { toForward, type ContextReport, type DiffFile, type Goal, type Message, type ToolResultPart, type Todo } from '@favilla/core';
+import { cleanCliPath, cleanToolPaths } from './path-display';
+import { type ContextReport, type DiffFile, type Goal, type Message, type ToolResultPart, type Todo } from '@favilla/core';
 import { guardReason } from '@favilla/core/guard/i18n';
 import { added as plus, bold, dim, ground, link, paint, removed as minus } from './theme';
 import { highlight, renderMarkdown } from './markdown';
@@ -67,7 +68,7 @@ const EXT_LANG: Record<string, string> = { '.ts': 'typescript', '.tsx': 'typescr
  * removed ones dim with -, the rest highlighted for its language in greys. Long lines wrap with an 8-column hanging
  * indent so narrow 60-column terminals keep full-width ground shading without breaking into the gutter.
  */
-export function diffLines(files: DiffFile[], width: number, max = 14): string[] {
+export function diffLines(files: DiffFile[], width: number, max = 14, cwd = process.cwd()): string[] {
   const out: string[] = [];
   const codeWidth = Math.max(10, width - 8);
   const hang = '        ';
@@ -75,7 +76,7 @@ export function diffLines(files: DiffFile[], width: number, max = 14): string[] 
   for (const f of files) {
     if (f.binary || files.length > 1 || max === 0) {
       const op = f.op === 'add' ? t('added') : f.op === 'delete' ? t('deleted') : f.op === 'move' ? t('moved') : t('changed');
-      out.push(`${paint('muted', op)} ${bold(f.movedTo ?? f.path)}  ${f.binary ? t('Binary file: {before} → {after} bytes', f.binary) : `${plus(f.added)} ${minus(f.removed)}`}`);
+      out.push(`${paint('muted', op)} ${bold(cleanCliPath(f.movedTo ?? f.path, cwd))}  ${f.binary ? t('Binary file: {before} → {after} bytes', f.binary) : `${plus(f.added)} ${minus(f.removed)}`}`);
     }
     if (f.binary) continue;
     const lang = EXT_LANG[path.extname(f.movedTo ?? f.path).toLowerCase()];
@@ -225,13 +226,13 @@ export function isReadOnlyCliCall(name: string, r: ToolResultPart): boolean {
 }
 
 /** Compact one-line summary for 2+ consecutive read-only steps in replayed conversations. */
-export function compactLookBlock(calls: { name: string; title: string }[], width: number): string {
+export function compactLookBlock(calls: { name: string; title: string }[], width: number, cwd = process.cwd()): string {
   const label = t('explored');
   const count = t('{n} steps', { n: calls.length });
   const seen = new Set<string>();
   const targets: string[] = [];
   for (const c of calls) {
-    const b = bareTitle(c.name, c.title).trim();
+    const b = cleanToolPaths(bareTitle(c.name, c.title).trim(), cwd);
     if (b && !seen.has(b)) {
       seen.add(b);
       targets.push(b);
@@ -243,7 +244,7 @@ export function compactLookBlock(calls: { name: string; title: string }[], width
 }
 
 /** One finished tool call: a header line and a few lines that show what happened. */
-export function toolBlock(name: string, title: string, r: ToolResultPart, width: number): string {
+export function toolBlock(name: string, title: string, r: ToolResultPart, width: number, cwd = process.cwd()): string {
   const outcome = toolOutcome(r);
   const d = r.display;
   let meta = '';
@@ -254,7 +255,7 @@ export function toolBlock(name: string, title: string, r: ToolResultPart, width:
       const added = d.files.reduce((n, f) => n + f.added, 0);
       const removed = d.files.reduce((n, f) => n + f.removed, 0);
       meta = d.files.every((f) => f.binary) ? '' : removed ? `${plus(added)} ${minus(removed)}` : plus(added);
-      body = diffLines(d.files, Math.max(20, width - 4));
+      body = diffLines(d.files, Math.max(20, width - 4), 14, cwd);
       break;
     }
     case 'terminal': {
@@ -302,7 +303,7 @@ export function toolBlock(name: string, title: string, r: ToolResultPart, width:
     case 'task': {
       meta = paint('faint', [d.model, d.effort, t('{n} steps', { n: d.steps }), `${fmtTokens(d.tokens)} tokens`, d.durationMs ? fmtDuration(d.durationMs) : ''].filter(Boolean).join(' · '));
       if (d.background && !d.durationMs) body.push(paint('violet', t('running in the background; its report comes back as a message')));
-      for (const c of (d.changed ?? []).slice(0, 4)) body.push(`${paint('muted', c.path)} ${plus(c.added)} ${minus(c.removed)}`);
+      for (const c of (d.changed ?? []).slice(0, 4)) body.push(`${paint('muted', cleanCliPath(c.path, cwd))} ${plus(c.added)} ${minus(c.removed)}`);
       body.push(...r.content.split('\n').filter((l) => l.trim()).slice(0, 3).map(line));
       break;
     }
@@ -371,7 +372,7 @@ export function toolBlock(name: string, title: string, r: ToolResultPart, width:
         const s = t(f.label, f.m === undefined ? { n: f.n } : { n: f.n, m: f.m });
         return f.tone === 'good' ? paint('green', s) : dim(s);
       };
-      body = [...(d.figures.length ? [d.figures.map(figure).join(dim(' · '))] : []), ...(d.note ? [dim(d.note)] : []), ...(d.files ?? []).map((f) => line(toForward(f.path)))];
+      body = [...(d.figures.length ? [d.figures.map(figure).join(dim(' · '))] : []), ...(d.note ? [dim(d.note)] : []), ...(d.files ?? []).map((f) => line(cleanCliPath(f.path, cwd)))];
       // Work that went on in the background has no stages on its call: its line says so, and its result comes as a message.
       if (!d.stages.length && !d.figures.length) body = [paint('violet', t('running in the background; its result comes back as a message'))];
       break;
@@ -401,7 +402,7 @@ export function toolBlock(name: string, title: string, r: ToolResultPart, width:
 
   const bullet = outcome === 'failed' ? paint('red', '✗') : outcome === 'denied' ? paint('brass', '!') : outcome === 'cancelled' ? paint('muted', '○') : paint('muted', '●');
   const label = toolLabel(name);
-  const bare = bareTitle(name, title);
+  const bare = cleanToolPaths(bareTitle(name, title), cwd);
   const head = `${bullet} ${bold(label)}${bare ? ` ${paint('muted', clip(bare, Math.max(10, width - cols(label) - cols(strip(meta)) - 8)))}` : ''}${meta ? `  ${meta}` : ''}`;
   if (!body.length) return head;
   // What a step showed hangs under its name by indent alone: an elbow on its first line was one more mark on every step.

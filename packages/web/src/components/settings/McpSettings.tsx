@@ -1,10 +1,11 @@
 import type { SettingBasis } from '@favilla/core/types';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../lib/api';
+import { errorText } from '../../lib/format';
 import { confirmDialog, settingSaveError, toast, useStore } from '../../lib/store';
 import { count, fill, useT } from '../../lib/i18n';
 import type { McpServerView } from '../../lib/types';
-import { ArrowsClockwise, CheckCircle, ClipboardText, Plug, Plus, Trash, X } from '../icons';
+import { ArrowsClockwise, CheckCircle, ClipboardText, Plug, Plus, Trash, WarningCircle, X } from '../icons';
 import { Group, Item, LoadError, Loading, Page, PathNote, Segmented } from './Rows';
 
 type Kind = 'command' | 'url';
@@ -41,10 +42,12 @@ function State({ s }: { s: McpServerView }) {
     <span className={s.state === 'ready' ? 'is-ready' : s.state === 'failed' ? 'is-failed' : undefined} data-tip={s.error}>
       {s.state === 'ready' ? (
         <>
-          <CheckCircle size={14} weight="fill" /> {count(t, s.tools.length, '{n} tool', '{n} tools')}
+          <CheckCircle size={14} weight="bold" /> {count(t, s.tools.length, '{n} tool', '{n} tools')}
         </>
       ) : s.state === 'failed' ? (
-        t('Could not connect')
+        <>
+          <WarningCircle size={14} weight="bold" /> {t('Could not connect')}
+        </>
       ) : s.state === 'off' ? (
         t('Off')
       ) : (
@@ -220,7 +223,7 @@ export function McpSettings() {
     setError(null);
     api<McpServerView[]>('/mcp')
       .then(take)
-      .catch((e) => setError((e as Error).message));
+      .catch((e) => setError(errorText(e)));
   };
   useEffect(() => {
     load();

@@ -142,6 +142,15 @@ export interface Location {
   column: number;
 }
 
+export interface WorkspaceSymbol {
+  name: string;
+  kind: number;
+  container?: string;
+  file: string;
+  line: number;
+  column: number;
+}
+
 /** One running language server: JSON-RPC over stdio with Content-Length framing. */
 class LspClient {
   private proc: ChildProcessWithoutNullStreams;
@@ -154,6 +163,7 @@ class LspClient {
   private pushWaiters = new Map<string, Set<() => void>>();
   private capabilities: any = {};
   ready: Promise<void>;
+  initialized = false;
   dead = false;
   retired = false;
   lastUsed = Date.now();
@@ -191,7 +201,11 @@ class LspClient {
       },
     }).then((r) => {
       this.capabilities = r?.capabilities ?? {};
+      this.initialized = true;
       this.notify('initialized', {});
+    });
+    this.ready.catch(() => {
+      this.dead = true;
     });
   }
 
@@ -325,6 +339,15 @@ class LspClient {
     return signal.aborted ? null : (this.pushed.get(key) ?? null);
   }
 
+  /** Last pushed error diagnostics already cached for `file`, without syncing or waiting. */
+  peekErrors(file: string): Diagnostic[] | null {
+    if (this.retired || this.dead || !this.initialized) return null;
+    const direct = norm(file);
+    const key = this.documents.has(direct) ? direct : documentKey(file);
+    const cur = this.pushed.get(key);
+    return cur ? cur.filter((x) => x.severity === 'error') : null;
+  }
+
   async locations(method: 'textDocument/definition' | 'textDocument/references', file: string, line: number, column: number): Promise<Location[]> {
     await this.ready;
     this.lastUsed = Date.now();
@@ -341,6 +364,30 @@ class LspClient {
         return { file: fileURLToPath(uri), line: range.start.line + 1, column: range.start.character + 1 };
       })
       .filter(Boolean) as Location[];
+  }
+
+  async workspaceSymbols(query: string): Promise<WorkspaceSymbol[]> {
+    await this.ready;
+    this.lastUsed = Date.now();
+    const r = await this.request('workspace/symbol', { query });
+    const list = Array.isArray(r) ? r : [];
+    const out: WorkspaceSymbol[] = [];
+    for (const s of list) {
+      if (out.length >= 60) break;
+      const loc = s?.location;
+      const uri: string | undefined = loc?.uri;
+      if (!uri || !uri.startsWith('file:')) continue;
+      const start = loc?.range?.start;
+      out.push({
+        name: String(s.name ?? ''),
+        kind: Number(s.kind ?? 0),
+        container: s.containerName ? String(s.containerName) : undefined,
+        file: fileURLToPath(uri),
+        line: start ? start.line + 1 : 1,
+        column: start ? start.character + 1 : 1,
+      });
+    }
+    return out;
   }
 
   /**
@@ -475,10 +522,67 @@ export class LanguageServers {
     return c ? c.locations('textDocument/references', file, line, column) : null;
   }
 
+  /** Global workspace symbol search (`workspace/symbol`) across the active or detected project language server. */
+  async workspaceSymbols(query: string, pathHint?: string): Promise<WorkspaceSymbol[] | null> {
+    if (this.closed.signal.aborted) return null;
+    let c: LspClient | null = pathHint ? this.client(pathHint) : null;
+    if (!c) {
+      // Reuse any server already open for this workspace first.
+      const cwdNorm = norm(this.cwd);
+      for (const [k, e] of pool) {
+        if (!e.client.dead && k.endsWith(`:${cwdNorm}`)) {
+          e.users.add(this);
+          this.used.add(k);
+          c = e.client;
+          break;
+        }
+      }
+    }
+    if (!c) {
+      const probes: [string[], string][] = [
+        [['go.mod'], '__probe.go'],
+        [['tsconfig.json', 'jsconfig.json', 'package.json'], '__probe.ts'],
+        [['Cargo.toml'], '__probe.rs'],
+        [['pyproject.toml', 'setup.py'], '__probe.py'],
+      ];
+      for (const [markers, dummy] of probes) {
+        if (markers.some((m) => fs.existsSync(path.join(this.cwd, m)))) {
+          c = this.client(path.join(this.cwd, dummy));
+          if (c) break;
+        }
+      }
+    }
+    return c ? c.workspaceSymbols(query) : null;
+  }
+
   /** Start the server for a file and open it, so the first check after an edit does not wait for the project to load. */
   warm(file: string): void {
     const c = this.client(file);
     if (c) void c.ready.then(() => { if (!this.closed.signal.aborted) c.sync(file); }).catch(() => {});
+  }
+
+  /** True when the language server covering `file` is already running and past `initialize` (never spawns one). */
+  isWarm(file: string): boolean {
+    if (this.closed.signal.aborted) return false;
+    const root = projectRoot(file, this.cwd);
+    const spec = serverFor(file, root);
+    if (!spec) return false;
+    const e = pool.get(`${spec.name}:${norm(root)}`);
+    if (!e || e.client.dead || !e.client.initialized) return false;
+    e.users.add(this);
+    this.used.add(`${spec.name}:${norm(root)}`);
+    return true;
+  }
+
+  /** Cached error diagnostics for `file` from an already-warm server, or null if not warm / not yet published. */
+  peekErrors(file: string): Diagnostic[] | null {
+    if (this.closed.signal.aborted) return null;
+    const root = projectRoot(file, this.cwd);
+    const spec = serverFor(file, root);
+    if (!spec) return null;
+    const e = pool.get(`${spec.name}:${norm(root)}`);
+    if (!e || e.client.dead || !e.client.initialized) return null;
+    return e.client.peekErrors(file);
   }
 
   /** Whether some server covers this file. */

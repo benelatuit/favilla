@@ -22,7 +22,6 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-shadow-s-'));
 process.env.FAVILLA_HOME = home;
 process.env.FAVILLA_FOLDER_SNAPSHOTS = '0';
 process.env.FAVILLA_PREFETCH = '0';
-process.env.FAVILLA_FINISH_NOTE = '0';
 const project = path.join(home, 'project');
 
 const SOURCE = `package num
@@ -97,7 +96,7 @@ beforeAll(async () => {
   const port = (server.address() as AddressInfo).port;
   fs.writeFileSync(
     path.join(home, 'config.json'),
-    JSON.stringify({ model: 'fake/m1', tools: 'favilla', modelRegistry: false, languageServers: false, skills: false, shadowTests: { model: 'fake/s1' }, providers: { openai: { enabled: false }, fake: { api: 'openai-chat', baseUrl: `http://127.0.0.1:${port}/v1`, auth: 'none', models: { m1: { contextWindow: 200_000, family: 'gpt' }, s1: { contextWindow: 200_000, family: 'deepseek' } } } } }),
+    JSON.stringify({ model: 'fake/m1', tools: 'favilla', modelRegistry: false, languageServers: false, skills: false, shadowTests: { model: 'fake/s1' }, providers: { chatgpt: { enabled: false }, fake: { api: 'openai-chat', baseUrl: `http://127.0.0.1:${port}/v1`, auth: 'none', models: { m1: { contextWindow: 200_000, family: 'gpt' }, s1: { contextWindow: 200_000, family: 'deepseek' } } } } }),
   );
   ({ createRuntime } = await import('../src/runtime'));
 }, 120_000);
@@ -137,13 +136,13 @@ describe.skipIf(!hasGo)('shadow tests in a turn', () => {
   };
   const expectSentBack = () => {
     const testerFirst = bodies.find((b) => b.model === 's1')!;
-    expect(JSON.stringify(testerFirst.messages)).toContain('your job here is tests only');
+    expect(JSON.stringify(testerFirst.messages)).toContain('Write tests only');
     expect(JSON.stringify(testerFirst.messages)).toContain('Unicode minus returns 0');
     // The work came back once, with the failing test's own words, and ended after the second answer.
     const mains = bodies.filter((b) => b.model === 'm1');
     expect(mains).toHaveLength(4);
     const back = JSON.stringify(mains[2].messages.at(-1));
-    expect(back).toContain('another model wrote tests of this request');
+    expect(back).toContain('Pre-turn request-only shadow tests');
     expect(back).toContain('a minus after spaces reads as positive');
     expect(back).not.toContain('a Unicode minus reads as positive');
     // The project keeps the agent's change and none of the tester's files; the copy is gone.

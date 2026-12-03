@@ -116,7 +116,7 @@ afterAll(async () => {
 const start = () => rt.start({ cwd: project, interactive: true });
 const results = (s: Session, name: string): ToolResultPart[] =>
   s.messages.flatMap((m) => m.parts.filter((p): p is ToolResultPart => p.type === 'tool_result' && p.name === name));
-const reviewed = () => requests.filter((r) => JSON.stringify(r.messages).includes('Review finished work against its brief'));
+const reviewed = () => requests.filter((r) => JSON.stringify(r.messages).includes('Review the finished result independently against its brief'));
 const reviewNotices = (events: AgentEvent[]) => events.flatMap((e) => e.type === 'notice' && e.key === 'A reviewer checks the result against the brief ({n} of 2).' ? [e.text] : []);
 
 describe('the brief tool', () => {
@@ -130,7 +130,7 @@ describe('the brief tool', () => {
       await Promise.race([turn, delay(3500, undefined, { signal: limit.signal }).then(() => { throw new Error('The looks call held the turn.'); })]);
       await closed.promise;
       expect(requests).toHaveLength(5);
-      expect(JSON.stringify(requests[1].messages)).toContain('Here is a request for something people will look at:');
+      expect(JSON.stringify(requests[1].messages)).toContain('Here is a visual request:');
       expect(JSON.stringify(requests[2].messages)).not.toContain('A photo | an old ticket');
       expect(JSON.stringify(requests[2].messages)).not.toContain('The request fixes:');
       expect(s.meta.goal?.by).toBe('model');
@@ -163,7 +163,7 @@ describe('the brief tool', () => {
       { text: pass },
     ];
     await s.send('Make a ticket poster for our gig.');
-    expect(JSON.stringify(requests[1].messages)).toContain('Here is a request for something people will look at:');
+    expect(JSON.stringify(requests[1].messages)).toContain('Here is a visual request:');
     const asked = JSON.stringify(requests[2].messages);
     expect(asked).toContain('Make a ticket poster for our gig.');
     expect(asked).toContain(`The maker adds: ${note}`);
@@ -295,14 +295,14 @@ describe('the brief tool', () => {
       const names = built.map((b) => b.spec.name);
       expect(names[names.indexOf('review') + 1]).toBe('brief');
       expect(built.find((b) => b.spec.name === 'brief')?.spec.description).toContain(
-        'A fresh agent finds out what a request for something new needs before you make it',
+        'Runs a research agent to study real examples',
       );
       for (const role of ['explore', 'general'] as const) {
         expect(buildTools(profile, { ...pc, role }).map((b) => b.spec.name)).not.toContain('brief');
       }
     }
     expect(s.toolSpecs.find((t) => t.name === 'brief')).toMatchObject({
-      description: expect.stringContaining('Listed in short: load_tools gives its full instructions.'),
+      description: expect.stringContaining('Listed in short; call load_tools for full schema.'),
       parameters: { properties: { note: { type: 'string' } }, required: [] },
     });
   });

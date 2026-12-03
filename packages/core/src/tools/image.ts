@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
 import type { ImagePart } from '../types';
 import { BrowserSession, findBrowser } from './browser';
 import { imageHeaderSize } from '../util/tokens';
@@ -242,5 +243,103 @@ export async function normalizeImagePart(img: ImagePart, opts: { maxSide?: numbe
     width: norm.width,
     height: norm.height,
     blob: undefined,
+  };
+}
+
+function decodePng8(buf: Buffer): { width: number; height: number; bpp: number; pixels: Uint8Array } | null {
+  if (sniffImageMediaType(buf) !== 'image/png' || buf.length < 33) return null;
+  let off = 8, width = 0, height = 0, depth = 0, color = 0, interlace = 0;
+  const idats: Buffer[] = [];
+  while (off + 8 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const start = off + 8;
+    if (start + len + 4 > buf.length) return null;
+    if (type === 'IHDR' && len >= 13) {
+      width = buf.readUInt32BE(start);
+      height = buf.readUInt32BE(start + 4);
+      depth = buf[start + 8];
+      color = buf[start + 9];
+      interlace = buf[start + 12];
+    } else if (type === 'IDAT') {
+      idats.push(buf.subarray(start, start + len));
+    } else if (type === 'IEND') break;
+    off = start + len + 4;
+  }
+  const bpp = color === 6 ? 4 : color === 2 ? 3 : 0;
+  if (!width || !height || depth !== 8 || !bpp || interlace !== 0 || !idats.length || width * height > 4_500_000) return null;
+  let raw: Buffer;
+  try {
+    raw = zlib.inflateSync(Buffer.concat(idats));
+  } catch {
+    return null;
+  }
+  const stride = width * bpp;
+  if (raw.length < height * (stride + 1)) return null;
+  const pixels = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    const src = y * (stride + 1) + 1;
+    const dst = y * stride;
+    const prev = (y - 1) * stride;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[src + i];
+      const a = i >= bpp ? pixels[dst + i - bpp] : 0;
+      const b = y > 0 ? pixels[prev + i] : 0;
+      const c = y > 0 && i >= bpp ? pixels[prev + i - bpp] : 0;
+      let v = x;
+      if (f === 1) v = (x + a) & 255;
+      else if (f === 2) v = (x + b) & 255;
+      else if (f === 3) v = (x + ((a + b) >> 1)) & 255;
+      else if (f === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        v = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
+      }
+      pixels[dst + i] = v;
+    }
+  }
+  return { width, height, bpp, pixels };
+}
+
+/** Fast pure-Node pixel bounding-box diff between two equal-sized 8-bit PNG screenshots. */
+export function diffPngFrames(
+  prevBuf: Buffer,
+  nextBuf: Buffer,
+): { width: number; height: number; changedPixels: number; changedPct: number; box: Region | null } | null {
+  if (prevBuf.equals(nextBuf)) {
+    const sz = imageHeaderSize(nextBuf);
+    return sz ? { width: sz.width, height: sz.height, changedPixels: 0, changedPct: 0, box: null } : null;
+  }
+  const a = decodePng8(prevBuf);
+  const b = decodePng8(nextBuf);
+  if (!a || !b || a.width !== b.width || a.height !== b.height) return null;
+  const { width, height } = a;
+  let minX = width, minY = height, maxX = -1, maxY = -1, changed = 0;
+  for (let y = 0; y < height; y++) {
+    let ia = y * width * a.bpp;
+    let ib = y * width * b.bpp;
+    for (let x = 0; x < width; x++, ia += a.bpp, ib += b.bpp) {
+      const d =
+        Math.abs(a.pixels[ia] - b.pixels[ib]) +
+        Math.abs(a.pixels[ia + 1] - b.pixels[ib + 1]) +
+        Math.abs(a.pixels[ia + 2] - b.pixels[ib + 2]) +
+        Math.abs((a.bpp === 4 ? a.pixels[ia + 3] : 255) - (b.bpp === 4 ? b.pixels[ib + 3] : 255));
+      if (d > 9) {
+        changed++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const pct = Number(((changed / (width * height)) * 100).toFixed(1));
+  return {
+    width,
+    height,
+    changedPixels: changed,
+    changedPct: changed > 0 && pct === 0 ? 0.1 : pct,
+    box: changed > 0 ? [minX, minY, maxX - minX + 1, maxY - minY + 1] : null,
   };
 }

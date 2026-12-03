@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
@@ -9,6 +10,10 @@ import { timedSync } from '../util/slow';
 
 const QUALITY = 6;
 const brotli = promisify(zlib.brotliCompress);
+const decompress = promisify(zlib.brotliDecompress);
+const validId = /^[0-9a-f]{40}\.(br|bin)$/;
+const decodedLimit = 16 * 1024 * 1024;
+const fingerprint = (s: fs.BigIntStats) => `${s.ino}:${s.mtimeNs}:${s.size}`;
 const compression = (size: number) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: size } });
 const blobId = (buf: Buffer, compress: boolean) => `${createHash('sha256').update(buf).digest('hex').slice(0, 40)}.${compress ? 'br' : 'bin'}`;
 // Only the previews the page asks for are kept. An id is the hash of its content, so a hit needs no second read.
@@ -27,6 +32,8 @@ type Preview = { project: ProjectPreview; preview: Buffer; bytes: number };
 export class BlobStore {
   private previews = new Map<string, Preview>();
   private previewBytes = 0;
+  private decoded = new Map<string, { stamp: string; bytes: Buffer }>();
+  private decodedBytes = 0;
 
   constructor(readonly root = appPath('blobs')) {}
 
@@ -71,12 +78,59 @@ export class BlobStore {
     }
   }
 
+  private forget(id: string) {
+    const entry = this.decoded.get(id);
+    if (entry) {
+      this.decodedBytes -= entry.bytes.length;
+      this.decoded.delete(id);
+    }
+  }
+
+  private cached(id: string, stamp: string) {
+    const entry = this.decoded.get(id);
+    if (entry?.stamp !== stamp) return;
+    this.decoded.delete(id);
+    this.decoded.set(id, entry);
+    return Buffer.from(entry.bytes);
+  }
+
+  private remember(id: string, stamp: string, bytes: Buffer) {
+    this.forget(id);
+    if (bytes.length <= 2 * 1024 * 1024) {
+      while (this.decodedBytes + bytes.length > decodedLimit || this.decoded.size >= 4096)
+        this.forget(this.decoded.keys().next().value!);
+      this.decoded.set(id, { stamp, bytes: Buffer.from(bytes) });
+      this.decodedBytes += bytes.length;
+    }
+    return bytes;
+  }
+
   get(id: string): Buffer | null {
-    if (!/^[0-9a-f]{40}\.(br|bin)$/.test(id)) return null;
+    if (!validId.test(id)) return null;
     try {
-      const packed = unseal(fs.readFileSync(this.file(id)));
-      return id.endsWith('.br') ? zlib.brotliDecompressSync(packed) : packed;
+      const file = this.file(id);
+      const stamp = fingerprint(fs.statSync(file, { bigint: true }));
+      const hit = this.cached(id, stamp);
+      if (hit) return hit;
+      const packed = unseal(fs.readFileSync(file));
+      return this.remember(id, stamp, id.endsWith('.br') ? zlib.brotliDecompressSync(packed) : packed);
     } catch {
+      this.forget(id);
+      return null;
+    }
+  }
+
+  async getAsync(id: string): Promise<Buffer | null> {
+    if (!validId.test(id)) return null;
+    try {
+      const file = this.file(id);
+      const stamp = fingerprint(await fsp.stat(file, { bigint: true }));
+      const hit = this.cached(id, stamp);
+      if (hit) return hit;
+      const packed = unseal(await fsp.readFile(file));
+      return this.remember(id, stamp, id.endsWith('.br') ? await decompress(packed) : packed);
+    } catch {
+      this.forget(id);
       return null;
     }
   }
@@ -154,6 +208,7 @@ export class BlobStore {
           const st = fs.statSync(f);
           if (st.mtimeMs > cutoff) continue;
           fs.rmSync(f, { force: true });
+          this.forget(name);
           removed++;
           freed += st.size;
         } catch {

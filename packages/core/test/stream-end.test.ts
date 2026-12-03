@@ -316,5 +316,4 @@ describe('a reply whose terminal frame arrives before HTTP EOF', () => {
     await heldTruncated.closed;
     expect(heldSockets.size).toBe(0);
   });
-
 });

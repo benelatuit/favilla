@@ -78,3 +78,29 @@ describe('a turn that did not end in an answer', () => {
     expect(foldTurns(items)).toEqual(items);
   });
 });
+
+describe('work a wake cut short', () => {
+  const wake = (key: string) => ({ kind: 'wake', key });
+
+  it('folds whole, notes between its runs and all, the wake line after it and not inside', () => {
+    const items = [user('u1'), run('p1', 'tool'), note('t1'), run('p2', 'tool'), wake('w1'), run('p3', 'tool'), note('t2'), run('p4', 'tool'), answer('a1')];
+    const out = foldTurns(items, true);
+    expect(out.map((x) => x.key)).toEqual(['u1', 'w:p1', 'w1', 'w:p3', 'a1']);
+    expect(out[1]).toEqual({ kind: 'work', key: 'w:p1', items: items.slice(1, 4) });
+    // The answer after the wake is the stretch's answer, carried by its own line.
+    expect((out[3] as { answer?: { key: string } }).answer?.key).toBe('a1');
+  });
+
+  it('folds the same when the wake that cut it is the first of the next slice', () => {
+    const items = [user('u1'), run('p1', 'tool'), note('t1'), run('p2', 'tool')];
+    expect(foldTurns(items, true).map((x) => x.key)).toEqual(['u1', 'p1', 't1', 'p2']);
+    expect(foldTurns(items, true, 'wake').map((x) => x.key)).toEqual(['u1', 'w:p1']);
+  });
+
+  it('keeps the answer above a wake out of the next fold', () => {
+    const items = [user('u1'), run('p1', 'tool'), answer('a1'), wake('w1'), run('p2', 'tool'), note('t2'), run('p3', 'tool'), answer('a2')];
+    const out = foldTurns(items, true);
+    expect(out.map((x) => x.key)).toEqual(['u1', 'w:p1', 'a1', 'w1', 'w:p2', 'a2']);
+    expect((out[4] as { items: { key: string }[] }).items.map((x) => x.key)).toEqual(['p2', 't2', 'p3']);
+  });
+});

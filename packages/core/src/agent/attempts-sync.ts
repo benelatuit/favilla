@@ -5,7 +5,7 @@ import type { Copy } from './attempts';
 
 // The synchronous worktree API used by extensions. The agent uses the asynchronous exports in attempts.ts.
 function git(cwd: string, args: string[], input?: string): string {
-  return execFileSync('git', args, { cwd, input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  return execFileSync('git', ['-c', 'core.longpaths=true', ...args], { cwd, input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
 }
 
 export function gitRoot(cwd: string): string | null {
@@ -16,7 +16,7 @@ export function gitRoot(cwd: string): string | null {
   }
 }
 
-/** Folders of installed dependencies a copy can share: node_modules (not nested in another) and Python virtualenvs. */
+/** Folders of installed dependencies a copy can share: node_modules, Python virtualenvs, and git-ignored Foundry lib folders. */
 function dependencyDirs(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, depth: number) => {
@@ -26,10 +26,15 @@ function dependencyDirs(root: string): string[] {
     } catch {
       return;
     }
+    const hasFoundryToml = entries.some((e) => e.isFile() && e.name === 'foundry.toml');
     for (const e of entries) {
       if (!e.isDirectory() || e.name === '.git') continue;
       const full = path.join(dir, e.name);
-      if (e.name === 'node_modules' || ((e.name === '.venv' || e.name === 'venv' || e.name === 'env') && fs.existsSync(path.join(full, 'pyvenv.cfg')))) {
+      if (
+        e.name === 'node_modules' ||
+        (e.name === 'lib' && hasFoundryToml) ||
+        ((e.name === '.venv' || e.name === 'venv' || e.name === 'env') && fs.existsSync(path.join(full, 'pyvenv.cfg')))
+      ) {
         out.push(path.relative(root, full));
         continue;
       }

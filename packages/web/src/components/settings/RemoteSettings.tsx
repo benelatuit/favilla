@@ -2,6 +2,7 @@ import type { SettingBasis } from '@favilla/core/types';
 import { useEffect, useMemo, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import { api } from '../../lib/api';
+import { errorText } from '../../lib/format';
 import { confirmDialog, settingSaveError, toast } from '../../lib/store';
 import { fill, useT } from '../../lib/i18n';
 import { copyText } from '../../lib/clipboard';
@@ -17,6 +18,8 @@ interface Device {
   seen?: number;
   online: boolean;
   notify?: boolean;
+  passkey?: boolean;
+  browsers?: string[];
 }
 
 interface View {
@@ -135,7 +138,7 @@ export function RemoteSettings() {
         setView(null);
         // On a phone these settings are refused: they belong to the computer.
         setDenied((e as { status?: number }).status === 403);
-        setError((e as Error).message);
+        setError(errorText(e));
       });
   useEffect(() => {
     void load();
@@ -267,19 +270,27 @@ export function RemoteSettings() {
       {(view.enabled || view.devices.length > 0) && (
         <Group title={t('Phones')}>
           {view.devices.length === 0 && !pair && <p className="set-empty">{t('No phone is paired yet.')}</p>}
-          {view.devices.map((d) => (
-            <Item
-              key={d.id}
-              mark={<span className={`remote-state is-${d.online ? 'online' : 'off'}`} aria-hidden />}
-              name={d.name}
-              meta={`${d.online ? t('Connected now') : d.seen ? fill(t('Last here {n}'), when(d.seen)) : fill(t('Paired {n}'), when(d.added))}${d.notify ? ` · ${t('Notified')}` : ''}`}
-              end={
-                <button type="button" className="icon-btn is-small" aria-label={t('Forget')} data-tip={t('Forget')} onClick={() => void forget(d)}>
-                  <Trash size={14} />
-                </button>
-              }
-            />
-          ))}
+          {view.devices.map((d) => {
+            const parts = [
+              d.online ? t('Connected now') : d.seen ? fill(t('Last here {n}'), when(d.seen)) : fill(t('Paired {n}'), when(d.added)),
+              d.passkey ? t('Passkey') : '',
+              d.browsers?.length ? d.browsers.join(', ') : '',
+              d.notify ? t('Notified') : '',
+            ].filter(Boolean);
+            return (
+              <Item
+                key={d.id}
+                mark={<span className={`remote-state is-${d.online ? 'online' : 'off'}`} aria-hidden />}
+                name={d.name}
+                meta={parts.join(' · ')}
+                end={
+                  <button type="button" className="icon-btn is-small" aria-label={t('Forget')} data-tip={t('Forget')} onClick={() => void forget(d)}>
+                    <Trash size={14} />
+                  </button>
+                }
+              />
+            );
+          })}
           {!view.enabled ? null : pair && left > 0 ? (
             <div className="remote-pair">
               <Qr text={pair.url} />
@@ -298,7 +309,7 @@ export function RemoteSettings() {
                 {pair.via === 'lan' && view.lanAddresses.length > 1 && (
                   <Segmented value={pair.address} options={view.lanAddresses.map((a): [string, string] => [a.address, a.name])} onChange={(v) => void startPairing('lan', v)} label={t('Network')} />
                 )}
-                <p>{pair.via === 'lan' ? t('Scan this with the phone’s camera while the phone is on the same Wi-Fi as this computer. It works once, for ten minutes.') : t('Scan this with the phone’s camera, or open the link on it. It works once, for ten minutes.')}</p>
+                <p>{pair.via === 'lan' ? t('Scan this with the phone’s Camera app on the same Wi-Fi, or copy the link into your browser. It works once, for ten minutes.') : t('Scan this with the phone’s Camera app or open the link. Binding a device Passkey lets any browser on that phone connect without rescanning.')}</p>
                 <p className="num">{fill(t('{n} left'), `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`)}</p>
                 <div className="field-row">
                   <code className="mono remote-link">{pair.url}</code>

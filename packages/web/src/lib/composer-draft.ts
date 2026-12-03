@@ -1,9 +1,11 @@
 import { asPointed, type Pointed } from './point';
 
+/** A picture to send: its bytes, or, for one handed back after a stop, the address of the bytes the server keeps. */
 interface Attachment {
   mediaType: string;
   data: string;
   name: string;
+  url?: string;
 }
 
 interface Draft {

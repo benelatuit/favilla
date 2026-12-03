@@ -6,6 +6,8 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { applyPatch, copyChanges, gitRoot, makeCopy, removeCopy } from '@favilla/core/agent/attempts';
+import { makeCopyAsync, reapWorktrees } from '../src/agent/attempts';
+import { readTokenLog } from '../src/store/token-log';
 
 // Parallel attempts in copies of a real git repository, driven by a scripted model server.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-attempts-'));
@@ -141,6 +143,26 @@ describe('parallel attempts', () => {
     }
   });
 
+  it('recovers only a registered worktree whose engine is gone', async () => {
+    const dir = path.join(process.env.FAVILLA_HOME!, 'sessions', 'fixture', 'parent', 'attempts', 'copy');
+    const copy = await makeCopyAsync(repo, dir);
+    await expect(makeCopyAsync(repo, dir)).rejects.toMatchObject({ code: 'EEXIST' });
+    await reapWorktrees();
+    expect(fs.existsSync(dir)).toBe(true);
+    const pid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
+    const other = dir + '-other';
+    fs.mkdirSync(other);
+    fs.writeFileSync(copy.owner, JSON.stringify({ root: repo, dir: other, pid }));
+    await reapWorktrees();
+    expect(fs.existsSync(other)).toBe(true);
+    fs.writeFileSync(copy.owner, JSON.stringify({ root: repo, dir, pid }));
+    await reapWorktrees();
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.existsSync(copy.owner)).toBe(false);
+    expect(git('worktree', 'list').trim().split('\n')).toHaveLength(1);
+    expect(read('node_modules', 'dep', 'index.js')).toContain('module.exports');
+  });
+
   it('run in copies, are scored by the checks, judged when tied, and only the kept change comes back', async () => {
     const s = await rt.start({ cwd: repo, model: 'fake/m1' });
     await s.send('add() is broken; fix it.');
@@ -161,6 +183,10 @@ describe('parallel attempts', () => {
     expect(read('node_modules', 'dep', 'index.js')).toBe('module.exports = 1;\n');
     // No copies left behind; the change belongs to the turn and can be undone.
     expect(git('worktree', 'list').trim().split('\n')).toHaveLength(1);
+    expect(fs.readdirSync(path.join(process.env.FAVILLA_HOME!, 'running-worktrees'))).toEqual([]);
+    const children = (await readTokenLog()).filter(entry => entry.parent === s.id);
+    expect(new Set(children.map(entry => entry.session)).size).toBe(3);
+    expect(new Set(children.map(entry => entry.role))).toEqual(new Set(['attempts']));
     const turn = s.messages.find((m) => m.origin === 'user')!.turn!;
     expect((await s.turnChangesAsync(turn)).map((c) => c.path)).toContain('calc.js');
     await s.undoFiles(turn);

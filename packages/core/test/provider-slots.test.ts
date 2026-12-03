@@ -4,8 +4,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 // A provider on this computer is taken to answer one request at a time unless its settings say more. A proxy on
-// 127.0.0.1 to a cloud service was made local by its address when it was added, and its sessions never had
-// their summary written in the background (2026-11-05).
+// 127.0.0.1, a relay to a cloud service, was made local by its address when it was added, and its sessions never had
+// their summary written in the background.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-slots-'));
 process.env.FAVILLA_HOME = home;
 const { Catalog } = await import('../src/catalog/catalog');

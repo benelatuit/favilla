@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { workbench } from '../src/context/bench';
 import { planPrune, prunePays, sendable, tailOf, userWords } from '../src/context/prune';
+import { extractTurnHardAnchors, formatCompactionFactLedger, mergeFactAnchors } from '../src/agent/sidecar-facts';
 import { readTool } from '../src/tools/fs-tools';
 import { FileTracker } from '../src/tools/filestate';
 import { recallTool } from '../src/tools/recall';
@@ -432,5 +434,111 @@ describe('repeated reads', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('tail-preserving shell stubs and old repetitive/sibling folding', () => {
+  it('folds repetitive tables and 3+ sibling command batches outside keepRecent while preserving rare rows, tail summaries, and unique medium outputs', () => {
+    const makeSliceTable = (slice: string, anomaly?: string) =>
+      [
+        `=== replay slice=${slice} ===`,
+        ...Array.from({ length: 55 }, (_, i) =>
+          i === 24 && anomaly ? `WARN override=${anomaly} active` : `row=${String(i).padStart(2, '0')} shard=eu-west status=healthy latency=12ms`,
+        ),
+        `SUMMARY slice=${slice} status=PASS`,
+        `replay_digest=sha256:${slice}998877665544`,
+      ].join('\n');
+
+    const uniqueMediumDiff = Array.from({ length: 65 }, (_, i) => `+export const uniqueSymbolName_${i} = computeHandlerVariant_${i}(ctx_${i});`).join('\n');
+    expect(uniqueMediumDiff.length).toBeGreaterThan(2500);
+    expect(uniqueMediumDiff.length).toBeLessThan(6000);
+
+    const siblingOut = (mod: string) =>
+      `running suite ${mod}\n` +
+      Array.from({ length: 35 }, (_, i) => `  case_${mod}_${i}: verified assertion check_${i * 7}`).join('\n') +
+      `\nTOTAL ${mod}: 35 passed, 0 failed`;
+
+    const history: Message[] = [
+      user('Run checks and slices.'),
+      // Repetitive ~3.3k table (< 6000): should fold and retain header, rare WARN line, AND tail digest.
+      call('rep1', 'shell', { command: 'inspect-cluster --region eu' }),
+      result('rep1', 'shell', makeSliceTable('eu', 'WVR-777')),
+      // Unique ~3.5k diff (< 6000, non-repetitive, single command): must NOT be pruned.
+      call('uniq1', 'shell', { command: 'git diff HEAD~1' }),
+      result('uniq1', 'shell', uniqueMediumDiff),
+      // 3 sibling pytest module runs (~1.9k each, < 6000, non-identical commands in same family): all 3 should fold with tail totals preserved.
+      call('sib1', 'shell', { command: 'pytest tests/test_alpha.py -q' }),
+      result('sib1', 'shell', siblingOut('alpha')),
+      call('sib2', 'shell', { command: 'pytest tests/test_beta.py -q' }),
+      result('sib2', 'shell', siblingOut('beta')),
+      call('sib3', 'shell', { command: 'pytest tests/test_gamma.py -q' }),
+      result('sib3', 'shell', siblingOut('gamma')),
+      // Recent 2 rounds stay untouched.
+      call('k1', 'shell', { command: 'echo recent1' }),
+      result('k1', 'shell', 'ok'),
+      call('k2', 'shell', { command: 'echo recent2' }),
+      result('k2', 'shell', 'ok'),
+    ];
+
+    const items = planPrune(history, 0, 2);
+    expect(items.map((x) => x.callId)).toEqual(['rep1', 'sib1', 'sib2', 'sib3']);
+
+    const repStub = items.find((x) => x.callId === 'rep1')!.stub;
+    expect(repStub).toContain('WARN override=WVR-777 active');
+    expect(repStub).toContain('replay_digest=sha256:eu998877665544');
+    expect(repStub).toContain('recall with call_id rep1');
+    expect(repStub.length).toBeLessThan(650);
+
+    const sibStub = items.find((x) => x.callId === 'sib2')!.stub;
+    expect(sibStub).toContain('TOTAL beta: 35 passed, 0 failed');
+    expect(sibStub).toContain('recall with call_id sib2');
+  });
+
+  it('pins edited high-fan-in contract files ahead of leaf tests in workbench while keeping default recency order untouched', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-bench-'));
+    try {
+      const files: Record<string, string> = {
+        'tests/leaf-a.test.ts': 'expect(1).toBe(1);\n',
+        'tests/leaf-b.test.ts': 'expect(2).toBe(2);\n',
+        'src/handler.ts': 'export function handle() { return true; }\n',
+        'src/types.ts': 'export interface OrderContract { id: string; cents: number; }\n',
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        const abs = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, text);
+      }
+      const newestFirst = [
+        path.join(dir, 'tests/leaf-a.test.ts'),
+        path.join(dir, 'tests/leaf-b.test.ts'),
+        path.join(dir, 'src/handler.ts'),
+        path.join(dir, 'src/types.ts'),
+      ];
+
+      // Default call (no options) preserves exact newest-first greedy behavior.
+      const legacy = workbench(newestFirst, 10_000, 2);
+      expect(legacy.map((b) => path.basename(b.path))).toEqual(['leaf-a.test.ts', 'leaf-b.test.ts']);
+
+      // Centrality + edit-affinity ranking pins `types.ts` and `handler.ts` ahead of leaf test files.
+      const ranked = workbench(newestFirst, 10_000, 2, {
+        written: [path.join(dir, 'src/types.ts'), path.join(dir, 'src/handler.ts')],
+        importerCount: (p) => (p.endsWith('types.ts') ? 5 : p.endsWith('handler.ts') ? 2 : 0),
+      });
+      expect(ranked.map((b) => path.basename(b.path))).toEqual(['types.ts', 'handler.ts']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('extracts deduplicated hard user constraints and anchors for compaction without polluting live turns', () => {
+    const anchors = extractTurnHardAnchors('研究下做一下。自动切模型就算了！严禁让子代理碰前端代码，本地端口固定在 127.0.0.1:1234，基于 v1.2.36-v8 验证。');
+    expect(anchors.some((a) => a.includes('自动切模型就算了'))).toBe(true);
+    expect(anchors.some((a) => a.includes('127.0.0.1:1234'))).toBe(true);
+
+    const merged = mergeFactAnchors(anchors, ['User: 自动切模型就算了！', 'DO NOT push build artifacts into git commits.']);
+    const ledger = formatCompactionFactLedger(merged);
+    expect(ledger).toContain('Session fact ledger');
+    expect(ledger).toContain('DO NOT push build artifacts into git commits.');
+    expect(merged.filter((x) => x.includes('自动切模型就算了')).length).toBe(1);
   });
 });

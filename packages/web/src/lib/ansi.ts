@@ -1,3 +1,5 @@
+import { escapeHtml } from './html';
+
 /** Terminal output to HTML: SGR colours become theme classes; everything else is escaped. */
 const BASIC = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
 const ANSI_TOKEN = /\x1b\[([0-9;]*)m|\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -13,10 +15,6 @@ export function createAnsiState(): AnsiState {
   return { fg: null, bold: false, dim: false };
 }
 
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-}
-
 function normalizeCr(input: string): string {
   return input.replace(/\r\n/g, '\n').replace(/^.*\r(?=[^\r\n])/gm, '').replace(/\r/g, '');
 }
@@ -30,7 +28,7 @@ export function ansiChunkToHtml(input: string, state: AnsiState = createAnsiStat
   const flush = (chunk: string) => {
     if (!chunk) return;
     const cls = [state.fg ? `ansi-${state.fg}` : '', state.bold ? 'ansi-bold' : '', state.dim ? 'ansi-dim' : ''].filter(Boolean).join(' ');
-    out += cls ? `<span class="${cls}">${esc(chunk)}</span>` : esc(chunk);
+    out += cls ? `<span class="${cls}">${escapeHtml(chunk)}</span>` : escapeHtml(chunk);
   };
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {

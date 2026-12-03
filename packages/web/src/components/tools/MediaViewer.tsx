@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../lib/i18n';
+import { keepPicture, savedName } from '../../lib/picture';
 import type { ViewerImage } from '../../lib/store';
 import type { ToolResultPart } from '../../lib/types';
 import { openViewer } from '../ui/Viewer';
@@ -30,6 +31,15 @@ export function browseInResults(picture: ViewerImage, results: ReadonlyMap<strin
   return at >= 0 ? [all, at] : [[picture], 0];
 }
 
+/**
+ * The ref of an element (marked data-ctx="picture") that shows a picture of the session: a right click on it offers the
+ * picture itself, opened in the viewer from `from`, copied or saved, never a file to open, which it need not have.
+ */
+export function pictureMenu(picture: ViewerImage, results: () => ReadonlyMap<string, ToolResultPart>, from: (el: Element) => Element | null = (el) => el) {
+  return (el: Element | null) =>
+    keepPicture(el, { src: picture.src, name: savedName(picture.name), open: () => el && openViewer(...browseInResults(picture, results()), from(el)) });
+}
+
 export function Images({ result, caption }: { result: ToolResultPart; caption?: string }) {
   const { getResults } = useSessionScope();
   const shots = pictures(result, result.display);
@@ -37,7 +47,7 @@ export function Images({ result, caption }: { result: ToolResultPart; caption?: 
   return (
     <figure className="shots">
       {shots.map((s, i) => (
-        <button key={i} type="button" className="shot-open" aria-label={s.name} onClick={(e) => openViewer(...browseInResults(s, getResults()), e.currentTarget)}>
+        <button key={i} type="button" className="shot-open" aria-label={s.name} data-ctx="picture" ref={pictureMenu(s, getResults)} onClick={(e) => openViewer(...browseInResults(s, getResults()), e.currentTarget)}>
           <img src={s.src} alt={s.name} loading="lazy" />
         </button>
       ))}
@@ -65,5 +75,30 @@ export function Clamp({ html, className }: { html: string; className?: string })
         </button>
       )}
     </div>
+  );
+}
+
+/** The pictures a step looked at, small on its line, three at the most; a press opens the viewer on the session's. */
+export function StepThumbs({ shots }: { shots: readonly ViewerImage[] }) {
+  const { getResults } = useSessionScope();
+  if (!shots.length) return null;
+  return (
+    <span className="step-thumbs">
+      {shots.slice(0, 3).map((s, i) => (
+        <img
+          key={i}
+          src={s.src}
+          alt=""
+          loading="lazy"
+          data-ctx="picture"
+          ref={pictureMenu(s, getResults)}
+          onClick={(e) => {
+            e.stopPropagation();
+            openViewer(...browseInResults(s, getResults()), e.currentTarget);
+          }}
+        />
+      ))}
+      {shots.length > 3 && <span className="num">+{shots.length - 3}</span>}
+    </span>
   );
 }

@@ -48,7 +48,8 @@
     box-shadow var(--fast) var(--ease);
 }
 
-/* The field has the focus whenever the settings open: a ring round it said so at every opening. */
+/* The field has the focus whenever the settings open, so it is the one focus there: its edge firms, and the current
+   page beside it is marked the quiet way (below), never like a focus. */
 .set-search:focus-within {
   border-color: var(--accent-line);
 }
@@ -101,13 +102,12 @@
   background: var(--hover);
 }
 
+/* The current page: its name in ink and heavier, its icon in the accent, as the page's own title repeats it. No plate
+   and no line: a raised plate beside the search field's focus read as a second focus, and a short line by the icon
+   read as a caret. */
 .set-links button.is-on {
-  background: var(--sheet);
   color: var(--ink);
   font-weight: 500;
-  box-shadow:
-    inset 0 0 0 1px var(--rule),
-    var(--shadow-1);
 }
 
 .set-link-icon {
@@ -137,9 +137,9 @@
   text-align: left;
 }
 
+/* The result the keys or the pointer are on: the lit row of every list. */
 .set-results button.is-active {
-  background: var(--sheet);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  background: var(--hover);
 }
 
 .set-result-name {
@@ -229,6 +229,7 @@
    group and nothing more: a firm rule over every group and a hairline under its last had drawn two more lines per group,
    and a page of six settings read as a page of rules. */
 .set-group-head h3 {
+  white-space: nowrap;
   font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--ink-3);
@@ -254,7 +255,9 @@
 
 .set-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* The name keeps room for a few words beside a wide control: squeezed to nothing, a Chinese name (HTTPS 代理) had
+     stood one character a line. */
+  grid-template-columns: minmax(min(5.5em, 100%), 1fr) auto;
   align-items: center;
   column-gap: 28px;
   row-gap: 10px;
@@ -274,6 +277,7 @@
 }
 
 .set-name {
+  word-break: keep-all;
   font-size: var(--fs-ui);
   font-weight: 500;
   color: var(--ink);
@@ -305,7 +309,8 @@
 
 /* One column of controls down the page: selects and fields share a width, short controls end where they end. */
 .set-control > .select.is-field,
-.set-control > .field-row {
+.set-control > .field-row,
+.set-control > .search-order {
   width: 288px;
 }
 
@@ -319,6 +324,68 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+}
+
+/* ── Tools › Web search: the services' keys, their tests, the order they are asked in ── */
+
+/* A key test's outcome under its service: the mark in the state's ink, the words in the note's. */
+.search-test {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-test > svg {
+  flex: none;
+}
+
+.search-test.is-ok > svg {
+  color: var(--add);
+}
+
+.search-test.is-bad > svg {
+  color: var(--del);
+}
+
+/* The order: a line a service, its place, its name and its moves, in the column of the fields above it. */
+.search-order {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-order li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+}
+
+.search-order li + li {
+  border-top: 1px solid var(--rule);
+}
+
+.search-order-at {
+  width: 16px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-4);
+}
+
+.search-order-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-ui);
+  color: var(--ink);
+}
+
+.search-order li.is-off .search-order-name,
+.search-order-off {
+  color: var(--ink-3);
+}
+
+.search-order-off {
+  font-size: var(--fs-sm);
 }
 
 /* ── the theme: Favilla drawn large, the palettes under it, the mode ──── */
@@ -724,10 +791,9 @@
     box-shadow var(--fast) var(--ease);
 }
 
-.set-input:focus {
+.set-input:focus-visible {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
+  border-color: var(--accent-line);
 }
 
 .set-foot {
@@ -780,6 +846,11 @@ button.set-item-head:hover {
 }
 
 .set-item-head.is-static {
+  margin-right: 0;
+}
+
+/* With buttons after it (sign in), the head's hover plate stops short of them instead of running under their gap. */
+.set-item-head:not(:last-child) {
   margin-right: 0;
 }
 
@@ -846,8 +917,18 @@ button.set-item-head:hover {
   color: var(--add);
 }
 
+/* Kept from working reads as a diagnosis, in the fault's ink, as in the model picker: the removal red is for removing. */
 .set-item-state .is-failed {
-  color: var(--del);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fault);
+}
+
+.set-item-state .is-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .set-item-state .is-warn {
@@ -996,6 +1077,11 @@ button.set-item-head:hover {
   margin-top: 0;
 }
 
+/* The form under the adding line keeps a little air below its note, so the first field's name does not touch it. */
+.set-detail > .set-form {
+  margin-top: 6px;
+}
+
 .row-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1011,24 +1097,23 @@ button.set-item-head:hover {
 .set-check {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  font-size: var(--fs-sm);
-  color: var(--ink-2);
+  gap: 10px;
+  max-width: 64ch;
+  font-size: var(--fs-ui);
+  color: var(--ink);
   cursor: pointer;
 }
 
+/* The box is the app's own (controls.css); here it stands on the first line of the words beside it. */
 .set-check input {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin: 3px 0 0;
-  accent-color: var(--accent);
+  margin-top: 2px;
 }
 
 .set-check span {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .set-check small {
@@ -1037,39 +1122,135 @@ button.set-item-head:hover {
   color: var(--ink-3);
 }
 
-.account {
+/* An open provider: what it uses, one fact a line, the name of the fact in a column of its own and what can be done
+   with it at the end of the line. A fact being changed takes the line's whole width for its field. */
+.prov-facts {
   display: grid;
-  gap: 6px;
   margin: 0;
 }
 
-.account > div {
+.prov-fact {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
   gap: 10px;
+  min-height: 34px;
   font-size: var(--fs-ui);
 }
 
-.account dt {
+.prov-fact dt {
   color: var(--ink-3);
 }
 
-.account dd {
+.prov-fact dd {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 16px;
+  min-width: 0;
   margin: 0;
+}
+
+.prov-value {
+  flex: 1;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.account .is-ok svg {
+.prov-acts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.prov-from {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.prov-key {
+  font-size: var(--fs-sm);
+  letter-spacing: 0.04em;
+}
+
+.prov-address {
+  font-size: var(--fs-sm);
+}
+
+/* A fact being changed: its field and buttons fill the value column on the fact's own line, all one height. */
+.prov-edit {
+  flex: 1 1 100%;
+  min-width: 0;
+  align-items: center;
+}
+
+.prov-fact:has(.prov-edit) {
+  padding: 4px 0;
+}
+
+/* What a server on this computer does, under its facts and in their value column. */
+.set-detail > .set-check {
+  margin-left: 106px;
+}
+
+.prov-reading,
+.prov-sign {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prov-sign.is-ok svg {
   color: var(--add);
 }
 
-.account .is-warn svg {
+.prov-sign.is-warn svg {
   color: var(--warn);
+}
+
+/* What is wrong with a provider and what to do, over its facts: the mark in the state's ink, the words in the text's. */
+.prov-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  max-width: 64ch;
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+.prov-note > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.prov-note.is-failed {
+  color: var(--fault-ink);
+}
+
+.prov-note.is-failed > svg {
+  color: var(--fault);
+}
+
+.prov-note.is-warn > svg {
+  color: var(--warn);
+}
+
+/* A key saved in Favilla behind another: under the key, in the ink of a note. */
+.prov-aside {
+  margin: -2px 0 0 106px;
+  max-width: 64ch;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--ink-3);
+  text-wrap: pretty;
 }
 
 .device-code {
@@ -1103,12 +1284,18 @@ button.set-item-head:hover {
   font-size: var(--fs-ui);
   line-height: 1.55;
   box-shadow: var(--inset);
+  transition:
+    border-color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease);
 }
 
-.rule-text:focus {
+.rule-text:hover:not(:focus-visible) {
+  border-color: var(--ink-4);
+}
+
+.rule-text:focus-visible {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
+  border-color: var(--accent-line);
 }
 
 .rule-foot {
@@ -1121,6 +1308,168 @@ button.set-item-head:hover {
 .rule-count {
   margin-left: auto;
   font-size: var(--fs-xs);
+}
+
+/* List or text, in the field's head: two words and a hairline, the one shown in full ink. */
+.rule-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rule-views button {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.rule-views button:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.rule-views button.is-on {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.rule-views button:disabled:not(.is-on) {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.rule-views-rule {
+  width: 1px;
+  height: 12px;
+  background: var(--rule-strong);
+}
+
+/* The notes, a line each on the page's own sheet, hairlines between them; the field shows only while it is edited. */
+.note-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.note-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.note-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.note-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  field-sizing: content;
+  padding: 4px 6px;
+  resize: none;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.note-text:hover {
+  background: var(--hover);
+}
+
+.note-text:focus-visible,
+.note-text:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  background: var(--sheet);
+}
+
+.note-remove {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ink-4);
+  opacity: 0;
+}
+
+.note-row:hover .note-remove,
+.note-row:focus-within .note-remove {
+  opacity: 1;
+}
+
+.note-remove:hover {
+  color: var(--fault-ink);
+}
+
+.note-empty {
+  margin: 0;
+  padding: 8px 6px;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.note-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 0 0 7px;
+}
+
+.note-add-mark {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.note-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+}
+
+.note-add-input:focus {
+  outline: none;
+}
+
+/* Being written, the line shows the same edge as a note being edited. */
+.note-add:focus-within {
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.note-add-input::placeholder {
+  color: var(--ink-3);
+}
+
+.note-dedupe {
+  flex: none;
+  font-size: var(--fs-sm);
+}
+
+/* No hover on a touch screen: the crosses stay in sight, at a finger's size. */
+@media (pointer: coarse) {
+  .note-remove {
+    opacity: 1;
+    min-width: 32px;
+    min-height: 32px;
+  }
 }
 
 .persona-face {
@@ -1138,6 +1487,176 @@ button.set-item-head:hover {
   background: var(--sheet);
   color: var(--ink-3);
   font-size: var(--fs-ui);
+}
+
+.persona-face.is-letter.is-user {
+  border-style: dashed;
+  color: var(--ink-2);
+}
+
+.persona-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.persona-toolbar .segmented button {
+  min-height: 34px;
+}
+
+.persona-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 180px;
+  flex: 1 1 200px;
+  max-width: 280px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  color: var(--ink-3);
+}
+
+.persona-search:focus-within {
+  border-color: var(--accent-line);
+  color: var(--ink);
+}
+
+.persona-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.persona-active-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+}
+
+.persona-use-btn {
+  flex: none;
+  margin-right: 4px;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.persona-head-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.persona-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.persona-char-count {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.persona-editor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.persona-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+}
+
+.persona-preview {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--sheet-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A voice in the style library opens as the persona editor does: its fields one under another, each name over its
+   field with its count at the line's end, and the save at the foot. */
+.persona-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 640px;
+}
+
+.field > .field-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* A field's name stays on its line beside its count. */
+.field > .field-label > :first-child {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.persona-count {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.persona-detail-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.persona-detail-bar:empty {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .persona-head-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .persona-search {
+    max-width: none;
+  }
+  .persona-fields {
+    max-width: none;
+  }
+  .persona-detail-bar > .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
 }
 
 .preset-prefill {
@@ -1159,10 +1678,12 @@ button.set-item-head:hover {
   padding: 5px 0;
 }
 
+/* The box (controls.css) a size down, standing on the summary's line. */
 .preset-entry input {
-  flex: none;
-  margin-top: 3px;
-  accent-color: var(--accent);
+  --tick: 9px;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
 }
 
 .preset-entry.is-off .preset-entry-name {
@@ -1174,6 +1695,8 @@ button.set-item-head:hover {
   min-width: 0;
 }
 
+/* The entry opens on its own caret, the one the app's other folds turn: never the browser's triangle, and the keys'
+   ring keeps the app's small corners. */
 .preset-entry summary {
   display: flex;
   flex-wrap: wrap;
@@ -1182,10 +1705,41 @@ button.set-item-head:hover {
   list-style: none;
   cursor: pointer;
   font-size: var(--fs-sm);
+  border-radius: var(--r-xs);
 }
 
 .preset-entry summary::-webkit-details-marker {
   display: none;
+}
+
+.preset-entry summary::marker {
+  content: '';
+}
+
+.preset-entry summary:focus-visible {
+  outline-offset: 1px;
+}
+
+.preset-entry-caret {
+  flex: none;
+  align-self: center;
+  margin-right: -4px;
+  color: var(--ink-4);
+  transition: transform var(--fast) var(--ease);
+}
+
+.preset-entry details[open] > summary .preset-entry-caret {
+  transform: rotate(90deg);
+}
+
+.preset-entry summary:hover .preset-entry-caret {
+  color: var(--ink-2);
+}
+
+.preset-entry summary:hover .preset-entry-name {
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
 }
 
 .preset-entry-name {
@@ -1908,8 +2462,10 @@ button.set-item-head:hover {
   }
 
   .sheet-close {
-    top: 9px;
-    right: 10px;
+    top: 6px;
+    right: 6px;
+    width: 36px;
+    height: 36px;
   }
 
   .set-page {
@@ -1927,7 +2483,8 @@ button.set-item-head:hover {
   }
 
   .set-control > .select.is-field,
-  .set-control > .field-row {
+  .set-control > .field-row,
+  .set-control > .search-order {
     width: 100%;
   }
 
@@ -1937,6 +2494,26 @@ button.set-item-head:hover {
 
   .set-detail {
     padding-left: 0;
+  }
+
+  /* A fact's name over its value, and its actions after the value, on a line of their own when it is long. */
+  .prov-fact {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 6px 0;
+  }
+
+  .prov-aside {
+    margin-left: 0;
+  }
+
+  .set-detail > .set-check {
+    margin-left: 0;
+  }
+
+  /* A fact being changed: its name over its field, with room between them. */
+  .prov-fact:has(.prov-edit) {
+    gap: 6px;
   }
 
   /* An item with its own buttons (a mailbox) gives them a line under it, so its name and state read whole. */
@@ -1953,6 +2530,16 @@ button.set-item-head:hover {
   .set-item-actions {
     width: 100%;
     padding: 0 0 10px 38px;
+  }
+
+  /* The buttons on a line of their own: the head's state ends where every other item's does again. */
+  .set-item-line:has(> .set-item-actions) > .set-item-head {
+    margin-right: -8px;
+  }
+
+  /* An item with a caret and no mark: its buttons start under its name. */
+  .set-item-line:has(.set-caret):not(:has(.set-mark)) > .set-item-actions {
+    padding-left: 21px;
   }
 
   .storage-part {
@@ -2070,4 +2657,177 @@ button.set-item-head:hover {
   border-radius: var(--r-sm);
   background: var(--code-bg);
   user-select: all;
+}
+
+.style-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0 4px;
+}
+
+.style-preview-bar .btn {
+  min-height: 34px;
+}
+
+.style-preview-bar .segmented button {
+  min-height: 34px;
+}
+
+.style-preview-box {
+  margin-top: 8px;
+  margin-bottom: 6px;
+}
+
+.style-builtin-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.persona-style-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.persona-style-link .btn {
+  min-height: 34px;
+}
+
+@media (max-width: 720px) {
+  .set-control > .segmented {
+    width: 100%;
+  }
+
+  .set-control > .segmented button {
+    flex: 1 1 0;
+    min-height: 38px;
+    padding: 0 8px;
+    justify-content: center;
+  }
+
+  .set-bar-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .set-bar-actions .btn,
+  .persona-foot-actions .btn,
+  .style-preview-bar .btn,
+  .persona-style-link .btn {
+    min-height: 38px;
+  }
+
+  .persona-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .persona-toolbar .segmented,
+  .style-preview-bar .segmented {
+    width: 100%;
+  }
+
+  .persona-toolbar .segmented button,
+  .style-preview-bar .segmented button {
+    flex: 1 1 0;
+    min-height: 38px;
+    padding: 0 6px;
+    justify-content: center;
+  }
+
+  .persona-search {
+    width: 100%;
+    max-width: none;
+  }
+
+  .persona-search input {
+    min-height: 38px;
+    font-size: 16px;
+  }
+
+  .style-preview-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .style-preview-bar > .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .persona-style-link {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .persona-use-btn {
+    min-height: 34px;
+  }
+
+  .set-item-meta {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
+
+.ext-confirm {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  background: var(--sheet-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ext-confirm-head {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.ext-confirm-body {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+  color: var(--ink-2);
+  max-width: 66ch;
+}
+
+.ext-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ext-confirm-actions > .btn {
+  min-height: 36px;
+  padding: 0 14px;
+}
+
+@media (max-width: 720px) {
+  .ext-confirm-actions {
+    flex-wrap: wrap;
+  }
+
+  .ext-confirm-actions > .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
 }

@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import { actions, toast, useStore } from '../lib/store';
+import { warmOn } from '../lib/warm';
 import { fill, resolveLang, useT } from '../lib/i18n';
 import { dayGroup, folderName, plainTitle, shortTime } from '../lib/format';
 import { setComposing } from '../lib/layout';
 import type { SessionListItem } from '../lib/types';
+import { useLiveGenerations } from '../lib/branchTree';
 import { Eye, FolderSimple, GitBranch, MagnifyingGlass, NotePencil, Question, X } from './icons';
 import { Pen } from './Pen';
 import { pickFolder } from './Folders';
@@ -11,15 +13,20 @@ import { pickFolder } from './Folders';
 /** Sessions the list shows before "Show more". */
 const SHOWN = 30;
 
-function Row({ s, model }: { s: SessionListItem; model: string }) {
+function Row({ s, model, generation }: { s: SessionListItem; model: string; generation: number }) {
   const t = useT();
   const lang = useStore((st) => resolveLang(st.info?.config.language));
   const title = plainTitle(s.title) || t('Untitled session');
   const state = s.live === 'waiting' ? 'waiting' : s.live === 'running' || s.live === 'compacting' ? 'running' : null;
   return (
-    <button type="button" className={`simple-row ${state ? `is-${state}` : ''}`} onClick={() => actions.open(s.id).catch((e) => toast(String(e), 'error'))}>
+    <button type="button" className={`simple-row ${state ? `is-${state}` : ''}`} {...warmOn(s.id)} onClick={() => actions.open(s.id).catch((e) => toast(String(e), 'error'))}>
       <span className="simple-row-title">
-        {s.branchOf && <GitBranch size={14} className="simple-row-branch" aria-hidden />}
+        {generation > 0 && (
+          <span className={`simple-row-branch ${generation > 1 ? 'is-multi num' : ''}`} aria-hidden>
+            <GitBranch size={13} />
+            {generation > 1 && <span>{generation}</span>}
+          </span>
+        )}
         {s.home && <Eye size={14} className="simple-row-branch" aria-label={fill(t('Read-only, from {n}'), s.home)} />}
         {title}
       </span>
@@ -55,6 +62,8 @@ export function SimpleHome() {
   const providers = useStore((s) => s.providers);
   // Models by the name the picker shows, once for the list, not once a row on every event.
   const names = useMemo(() => new Map(providers.flatMap((p) => p.models.map((m) => [m.ref, m.name] as const))), [providers]);
+  // A session shows itself a branch only while a session of its family is still listed (the same rule as the sidebar).
+  const liveGen = useLiveGenerations(sessions);
   const [query, setQuery] = useState('');
   const [all, setAll] = useState(false);
 
@@ -112,7 +121,7 @@ export function SimpleHome() {
             <h2>{g.title}</h2>
             <div className="simple-rows">
               {g.items.map((s) => (
-                <Row key={s.id} s={s} model={names.get(`${s.provider}/${s.model}`) ?? s.model} />
+                <Row key={s.id} s={s} generation={liveGen.get(s.id) ?? 0} model={names.get(`${s.provider}/${s.model}`) ?? s.model} />
               ))}
             </div>
           </section>

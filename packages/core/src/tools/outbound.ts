@@ -84,7 +84,7 @@ export function documentNote(file: string, content: string, cp?: object): string
   const html = ext === '.html' || ext === '.htm';
   // Notes and readmes of a code project may name its own paths; pages and letters never should.
   const found = outboundLeaks(html ? visibleText(content) : content, cp, html || ext === '.eml');
-  return found.length ? `\n\nThis document is for its readers, and it carries words meant for the user alone: ${found.join('; ')}. Write those parts as the reader should see them, unless the user asked for these words.` : '';
+  return found.length ? `\n\nOutbound reader-leak check: contains ${found.join('; ')}. Rewrite for external readers unless the user asked for these words.` : '';
 }
 
 const warned = new WeakMap<object, Set<string>>();
@@ -98,5 +98,5 @@ export function mailHold(subject: string, body: string, cp?: object): string | n
   if (cp) warned.set(cp, seen);
   if (seen.has(key)) return null;
   seen.add(key);
-  return `Not saved or sent yet: this email goes to other people, and it carries words meant for the user alone: ${found.join('; ')}. Write it as the user would, to its reader. If the user asked for exactly these words, send the same email again and it goes.`;
+  return `Not saved or sent yet: this outbound email contains ${found.join('; ')}. Rewrite for its reader, or call again with the exact same draft if the user asked for these words.`;
 }

@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { actions, setUi, toast, useStore } from '../lib/store';
 import { useT } from '../lib/i18n';
 import { ArrowUp, FolderSimple, HardDrives, House, MagnifyingGlass, X } from './icons';
+import { firstStep, leftRows, pointTo, typeAhead, useReturnFocus } from '../lib/focus';
 
 interface Listing {
   path: string;
@@ -14,11 +15,13 @@ interface Listing {
 
 /** Folder browser for the browser UI; the desktop app opens the system dialog instead. */
 export function FolderPicker() {
+  useReturnFocus();
   const t = useT();
   const start = useStore((s) => s.folder);
   const [listing, setListing] = useState<Listing | null>(null);
   const [filter, setFilter] = useState('');
-  const [active, setActive] = useState(0);
+  // None lit until a filter or an arrow lights one: the caret in the filter is the one focus.
+  const [active, setActive] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const close = () => setUi({ picker: false });
   const go = (p: string) =>
@@ -26,8 +29,8 @@ export function FolderPicker() {
       .then((l) => {
         setListing(l);
         setFilter('');
-        setActive(0);
-        input.current?.focus();
+        setActive(-1);
+        if (typeAhead()) input.current?.focus();
       })
       .catch((e) => toast(String(e), 'error'));
   useEffect(() => {
@@ -67,10 +70,10 @@ export function FolderPicker() {
             ref={input}
             placeholder={t('Filter folders')}
             value={filter}
-            onChange={(e) => (setFilter(e.target.value), setActive(0))}
+            onChange={(e) => (setFilter(e.target.value), setActive(e.target.value ? 0 : -1))}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') e.preventDefault(), setActive((a) => Math.min(a + 1, dirs.length - 1));
-              else if (e.key === 'ArrowUp') e.preventDefault(), setActive((a) => Math.max(a - 1, 0));
+              if (e.key === 'ArrowDown') e.preventDefault(), setActive((a) => firstStep(a, 1, dirs.length, -1));
+              else if (e.key === 'ArrowUp') e.preventDefault(), setActive((a) => firstStep(a, -1, dirs.length, -1));
               else if (e.key === 'Enter' && dirs[active]) e.preventDefault(), go(dirs[active].path);
               else if (e.key === 'Backspace' && !filter && listing?.parent) go(listing.parent);
               else if (e.key === 'Escape') close();
@@ -81,7 +84,7 @@ export function FolderPicker() {
           {dirs.length === 0 && <li className="pop-empty">{t('No folders here.')}</li>}
           {dirs.map((d, i) => (
             <li key={d.path}>
-              <button type="button" className={`menu-item ${i === active ? 'is-active' : ''}`} onPointerMove={() => setActive(i)} onClick={() => go(d.path)}>
+              <button type="button" className={`menu-item ${i === active ? 'is-active' : ''}`} onPointerMove={(e) => (setActive(i), pointTo(e.currentTarget))} onFocus={() => setActive(i)} onBlur={(e) => leftRows(e) && setActive(-1)} onClick={() => go(d.path)}>
                 <span className="menu-icon">
                   <FolderSimple size={16} />
                 </span>

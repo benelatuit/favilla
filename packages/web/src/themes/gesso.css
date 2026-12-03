@@ -11,7 +11,7 @@
    The bare :root is Gesso too: the default theme's light half (core config/theme.ts) under every theme, for the frame
    before the page names one and for the two QR tokens only Drafting sets as well, which keep the values every theme
    had from the bare :root up to 1.2.26. The user's plate is Gesso's own, below, since the themes without one draw
-   theirs on sheet-3 (timeline.css). */
+   theirs on sheet-3 (styles/timeline/turns.css). */
 :root,
 :root[data-theme='gesso'],
 [data-theme-preview='gesso'] {
@@ -96,6 +96,9 @@
   /* The pairing code under Settings > Remote: black on white in every theme that does not set its own */
   --qr-paper: #ffffff;
   --qr-ink: #1b2127;
+
+  /* A PDF's pages: white paper in every theme that does not set its own, as the PDF was made to be read */
+  --page-paper: #ffffff;
 }
 
 :root[data-theme='gesso'],

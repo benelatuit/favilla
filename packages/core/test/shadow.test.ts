@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,10 +97,21 @@ describe("the folder's own snapshots", () => {
     git('config', 'core.autocrlf', 'false');
     for (let i = 0; i < 401; i++) fs.writeFileSync(path.join(work, `tracked-${i}.txt`), `already in Git ${i % 4}\n`);
     git('add', 'a.txt', 'tracked-*.txt');
+    const gitFiles = () => {
+      const root = path.join(work, '.git');
+      return fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort().map(rel => {
+        const f = path.join(root, rel);
+        return [rel, fs.statSync(f).isFile() ? createHash('sha256').update(fs.readFileSync(f)).digest('hex') : null];
+      });
+    };
+    const untouched = gitFiles();
     const file = path.join(work, 'a.txt');
     const original = Buffer.from('unstaged\r\nworking tree\r\n');
     fs.writeFileSync(file, original);
     await points.begin('turn');
+    expect(gitFiles()).toEqual(untouched);
+    const start = await shadow.snapshot('check untracked file');
+    expect((await shadow.show(start!, 'sub/b.txt'))?.toString()).toBe('b before\n');
     expect(fs.readdirSync(path.join(shadow.dir, 'objects', 'pack')).some((name) => name.endsWith('.pack'))).toBe(true);
     expect(fs.existsSync(path.join(shadow.dir, 'objects', 'info', 'alternates'))).toBe(false);
 
@@ -143,6 +155,14 @@ describe("the folder's own snapshots", () => {
     const c = await shadow.snapshot('three');
     expect(await shadow.changed(a!, c!)).toEqual([]);
   }, 60_000);
+  it('keeps distinct and duplicate bytes on a large initial import without a project index', async () => {
+    const { work, shadow } = folder('plain-cold');
+    for (let i = 0; i < 410; i++) fs.writeFileSync(path.join(work, String(i)), Buffer.from([0, i % 251, 255, 13, 10]));
+    const at = await shadow.snapshot('first');
+    expect(at).toBeTruthy();
+    for (const i of [0, 251, 409]) expect(await shadow.show(at!, String(i))).toEqual(Buffer.from([0, i % 251, 255, 13, 10]));
+    expect(await shadow.show(at!, 'node_modules/pkg/index.js')).toBeNull();
+  });
   it('reads many files of a snapshot in one go, as one by one would: past a batch, spaces, bytes, files not there', async () => {
     const { work, shadow, points } = folder('many');
     fs.writeFileSync(path.join(work, 'with space.txt'), 'spaced\n');

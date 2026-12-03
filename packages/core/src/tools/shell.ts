@@ -1,10 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { isWindows } from '../util/paths';
-import { killChild, which } from '../util/proc';
+import { inspectHungTree, killChild, which } from '../util/proc';
 import { watchMemory } from '../util/memguard';
 import { decodeOutput } from '../util/text';
+import { prepareSteps } from './shell-steps';
+import type { TerminalStep } from '../types';
 
 export interface ShellInfo {
   kind: 'bash' | 'zsh' | 'sh' | 'pwsh' | 'powershell' | 'cmd';
@@ -95,12 +98,55 @@ export function addAgentPath(dir: string): void {
  */
 export const NO_SEQUENCE_EDITOR = `echo >&2 "No editor can open here, so the list of commits cannot be edited by hand. Set GIT_SEQUENCE_EDITOR for this command to one that edits the list (sed -i -e '2s/^pick/squash/' for example), or use git rebase --onto, git commit --fixup with git rebase --autosquash, or git reset --soft."; false`;
 
+const WINDOWS_APPS_STUB = /[\\/]Microsoft[\\/]WindowsApps[\\/]/i;
+let windowsPy3ShimDir: string | null | undefined;
+
+/**
+ * On Windows 11 with Miniconda or standalone Python, `python.exe` is real Python 3 while `python3` resolves
+ * to Microsoft's App Execution Alias stub (`WindowsApps/python3.exe`), which silently exits with code 49 and
+ * zero output. Expose a forwarding `python3` / `python3.cmd` shim ahead on PATH when that happens.
+ */
+export function resolveWindowsPython3Shim(
+  findExe: (cmd: string) => string | null = which,
+  baseDir: string = os.tmpdir(),
+): string | null {
+  const py3 = findExe('python3');
+  if (py3 && !WINDOWS_APPS_STUB.test(py3)) return null;
+  const py = findExe('python');
+  if (!py || WINDOWS_APPS_STUB.test(py)) return null;
+  try {
+    const dir = path.join(baseDir, 'favilla-py3-shim');
+    fs.mkdirSync(dir, { recursive: true });
+    const forward = py.replace(/\\/g, '/');
+    const shScript = `#!/usr/bin/env sh\nexec "${forward}" "$@"\n`;
+    const cmdScript = `@echo off\r\n"${py}" %*\r\n`;
+    const shPath = path.join(dir, 'python3');
+    const cmdPath = path.join(dir, 'python3.cmd');
+    if (!fs.existsSync(shPath) || fs.readFileSync(shPath, 'utf8') !== shScript) {
+      fs.writeFileSync(shPath, shScript, { mode: 0o755 });
+    }
+    if (!fs.existsSync(cmdPath) || fs.readFileSync(cmdPath, 'utf8') !== cmdScript) {
+      fs.writeFileSync(cmdPath, cmdScript);
+    }
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
 /** Environment for agent commands: never page, never prompt, never open an editor, flush output promptly. */
 export function agentEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  if (extraPath.length) {
+  delete env.npm_config_dir;
+  delete env.INIT_CWD;
+  const prepend = [...extraPath];
+  if (isWindows) {
+    if (windowsPy3ShimDir === undefined) windowsPy3ShimDir = resolveWindowsPython3Shim();
+    if (windowsPy3ShimDir && !prepend.includes(windowsPy3ShimDir)) prepend.push(windowsPy3ShimDir);
+  }
+  if (prepend.length) {
     const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
-    env[key] = [...extraPath, env[key] ?? ''].join(path.delimiter);
+    env[key] = [...prepend, env[key] ?? ''].join(path.delimiter);
   }
   return {
     ...env,
@@ -117,7 +163,8 @@ export function agentEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
     GCM_INTERACTIVE: 'never',
     DEBIAN_FRONTEND: 'noninteractive',
     PYTHONUNBUFFERED: '1',
-    PYTHONIOENCODING: 'utf-8',
+    PYTHONIOENCODING: env.PYTHONIOENCODING ?? 'utf-8',
+    PYTHONUTF8: env.PYTHONUTF8 ?? '1',
     NO_UPDATE_NOTIFIER: '1',
     npm_config_yes: 'true',
     npm_config_update_notifier: 'false',
@@ -166,8 +213,10 @@ function launchShell(file: string, args: string[], options: SpawnOptions, mark?:
 }
 
 /** `stdin` keeps a pipe to the command's input (background jobs the agent may answer); otherwise input is empty. */
-export function spawnShell(shell: ShellInfo, command: string, cwd: string, env: NodeJS.ProcessEnv, opts: { stdin?: boolean; jobMark?: string } = {}): ChildProcess {
+export function spawnShell(shell: ShellInfo, command: string, cwd: string, env: NodeJS.ProcessEnv, opts: { stdin?: boolean; jobMark?: string; persist?: boolean; outFd?: number } = {}): ChildProcess {
   const mark = opts.jobMark;
+  const persistent = opts.persist && opts.outFd !== undefined;
+  const stdio: SpawnOptions['stdio'] = persistent ? ['ignore', opts.outFd!, opts.outFd!] : [opts.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'];
   if (shell.kind === 'cmd') {
     // cmd takes the whole line as one verbatim argument; code page 65001 makes its output UTF-8.
     return launchShell(shell.path, ['/d', '/s', '/c', `"chcp 65001>nul & ${command}"`], {
@@ -175,7 +224,8 @@ export function spawnShell(shell: ShellInfo, command: string, cwd: string, env: 
       env,
       windowsHide: true,
       windowsVerbatimArguments: true,
-      stdio: [opts.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      detached: persistent,
+      stdio,
     }, mark);
   }
   const powershell = shell.kind === 'pwsh' || shell.kind === 'powershell';
@@ -192,15 +242,17 @@ export function spawnShell(shell: ShellInfo, command: string, cwd: string, env: 
     cwd,
     env: viaEnv ? { ...env, FAVILLA_COMMAND: command } : env,
     windowsHide: true,
-    detached: !isWindows || (viaEnv && !!mark),
-    stdio: [opts.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    detached: persistent || !isWindows || (viaEnv && !!mark),
+    stdio,
   }, viaEnv ? undefined : mark);
 }
 
 export interface ShellRun {
+  steps?: TerminalStep[];
   output: string;
   exitCode: number | null;
   timedOut: boolean;
+  timeoutDetail?: string;
   aborted: boolean;
   durationMs: number;
   /** Full output on disk when it was too large to keep in memory. */
@@ -216,13 +268,15 @@ const MEMORY_LIMIT = 6 * 1024 * 1024;
 export function runShell(
   shell: ShellInfo,
   command: string,
-  opts: { cwd: string; timeoutMs: number; signal: AbortSignal; onData?: (text: string) => void; logFile: string; env?: NodeJS.ProcessEnv; memoryGuard?: boolean },
+  opts: { cwd: string; timeoutMs: number; signal: AbortSignal; onData?: (text: string) => void; logFile: string; env?: NodeJS.ProcessEnv; memoryGuard?: boolean; steps?: boolean },
 ): Promise<ShellRun> {
   const started = Date.now();
   return new Promise((resolve) => {
     let child: ChildProcess;
+    const tracking = opts.steps && prepareSteps(shell, command);
     try {
-      child = spawnShell(shell, command, opts.cwd, opts.env ?? agentEnv());
+      const env = opts.env ?? agentEnv();
+      child = spawnShell(shell, tracking ? tracking.script : command, opts.cwd, tracking ? { ...env, ...tracking.env } : env);
     } catch (e) {
       resolve({ output: `Failed to start shell: ${(e as Error).message}`, exitCode: null, timedOut: false, aborted: false, durationMs: 0, totalBytes: 0 });
       return;
@@ -234,6 +288,8 @@ export function runShell(
     let tail: Buffer[] = [];
     let tailSize = 0;
     let timedOut = false;
+    let timeoutDetail: string | undefined;
+    let sampling: Promise<void> | undefined;
     let aborted = false;
 
     const onChunk = (d: Buffer) => {
@@ -254,12 +310,17 @@ export function runShell(
       tailSize += d.length;
       while (tailSize > 512 * 1024 && tail.length > 1) tailSize -= tail.shift()!.length;
     };
-    child.stdout?.on('data', onChunk);
-    child.stderr?.on('data', onChunk);
+    child.stdout?.on('data', tracking ? d => tracking.reader.push(0, d, onChunk) : onChunk);
+    child.stderr?.on('data', tracking ? d => tracking.reader.push(1, d, onChunk) : onChunk);
 
     const timer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       timedOut = true;
-      killChild(child, started);
+      sampling = Promise.race([
+        inspectHungTree(child.pid, started),
+        new Promise<undefined>(r => setTimeout(() => r(undefined), 900).unref()),
+      ]).catch(() => undefined).then(detail => { timeoutDetail = detail; }).finally(() => { sampling = undefined; });
+      void sampling.then(() => killChild(child, started));
     }, opts.timeoutMs);
     const onAbort = () => {
       aborted = true;
@@ -287,13 +348,15 @@ export function runShell(
       }, 1500);
     });
     let finished = false;
-    const finish = (code: number | null) => {
+    const finish = async (code: number | null) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       clearTimeout(exitTimer);
       opts.signal.removeEventListener('abort', onAbort);
       unwatch();
+      if (sampling) await Promise.race([sampling, new Promise<void>(r => setTimeout(r, 50))]);
+      const steps = tracking ? tracking.reader.finish(code, onChunk) : undefined;
       let output: string;
       if (fileStream) {
         fileStream.end();
@@ -303,7 +366,7 @@ export function runShell(
         output = decodeOutput(Buffer.concat(chunks));
       }
       if (leftRunning) output += '\n(The shell exited, but a process it started is still running in the background.)';
-      resolve({ output, exitCode: code, timedOut, aborted, durationMs: Date.now() - started, logPath: fileStream ? opts.logFile : undefined, totalBytes: total, stoppedFor });
+      resolve({ output, exitCode: code, timedOut, ...(timeoutDetail && { timeoutDetail }), aborted, durationMs: Date.now() - started, logPath: fileStream ? opts.logFile : undefined, totalBytes: total, stoppedFor, ...(steps && { steps }) });
     };
     child.on('error', (e) => {
       chunks.push(Buffer.from(`\n${e.message}`));

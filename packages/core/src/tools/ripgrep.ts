@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { which, killLeaf } from '../util/proc';
 import { addAgentPath } from './shell';
 import { decodeOutput } from '../util/text';
+import { mapConcurrent } from '../util/async';
 
 let cached: string | null | undefined;
 
@@ -54,6 +55,15 @@ export function newestFirst(files: string[], cwd: string): string[] {
     }),
   );
   return [...files].sort((a, b) => at.get(b)! - at.get(a)!);
+}
+
+export async function newestFirstAsync(files: string[], cwd: string): Promise<string[]> {
+  if (files.length <= 1) return files.slice();
+  const head = await mapConcurrent(files.slice(0, 2000), 32, async (file, index) => {
+    const mtime = await fs.promises.stat(path.resolve(cwd, file)).then(s => s.mtimeMs, () => 0);
+    return { file, index, mtime };
+  });
+  return head.sort((a, b) => b.mtime - a.mtime || a.index - b.index).map(row => row.file).concat(files.slice(head.length));
 }
 
 /** Run ripgrep, stopping early once enough output has arrived. */

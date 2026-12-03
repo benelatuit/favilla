@@ -12,9 +12,16 @@
 !macroend
 
 !macro customInstall
+  SetOutPath "$INSTDIR\resources"
+  File "/oname=favilla-user-path.ps1" "${BUILD_RESOURCES_DIR}\user-path.ps1"
   !insertmacro favillaUserPath add
+  nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
+  Pop $0
 !macroend
 
 !macro customUnInstall
+  Delete "$INSTDIR\resources\favilla-user-path.ps1"
   !insertmacro favillaUserPath remove
+  nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
+  Pop $0
 !macroend

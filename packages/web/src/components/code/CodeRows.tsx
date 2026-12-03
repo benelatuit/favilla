@@ -2,10 +2,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { count, useT } from '../../lib/i18n';
 import { useMedia } from '../../lib/layout';
 import type { CodeRow } from '../../lib/diff';
+import { escapeHtml } from '../../lib/html';
 
 /** Rows drawn together; a chunk is drawn when it comes near the view and kept once drawn. */
 export const CHUNK = 64;
-/** The height of a code row and of a gap row while lines do not wrap; set in timeline.css as well. */
+/** The height of a code row and of a gap row while lines do not wrap; set in styles/timeline/plates.css as well. */
 export const ROW = 20;
 const GAP = 28;
 /** Rows drawn ahead in idle time by default; past this the rest is drawn only where it is read. */
@@ -34,6 +35,7 @@ export function CodeRows({
   around,
   ahead = AHEAD,
   hold,
+  wrap: wrapOn,
   onGap,
 }: {
   rows: CodeRow[];
@@ -48,9 +50,11 @@ export function CodeRows({
   ahead?: number;
   /** The rows are about to change (their colours are on the way): nothing is drawn ahead until they do. */
   hold?: boolean;
+  /** Long lines wrap where the reader asked for it (a file view's wrap); on a phone they always do. */
+  wrap?: boolean;
   onGap?: (index: number) => void;
 }) {
-  const wrap = useMedia(WRAP);
+  const wrap = useMedia(WRAP) || !!wrapOn;
   const chunks = Math.ceil(rows.length / CHUNK);
   // Opened at a line, the chunks there; else the top. A file opened far down has no use for its first lines yet.
   const first = useCallback(() => {
@@ -164,7 +168,7 @@ export function CodeRows({
   };
   const sized = !wrap && widest.length > 0 && rows.length > 2 * CHUNK;
   return (
-    <div className={`dl ${sides === 1 ? 'is-file' : ''} ${sized ? 'is-sized' : ''}`} style={style} onClick={onGap ? click : undefined}>
+    <div className={`dl ${sides === 1 ? 'is-file' : ''} ${sized ? 'is-sized' : ''} ${wrap ? 'is-wrap' : ''}`} style={style} onClick={onGap ? click : undefined}>
       {sized && (
         <div className="dl-sizer" aria-hidden dangerouslySetInnerHTML={{ __html: widest.map((i) => rowHtml(rows[i], sides, i, false, gap, false)).join('') }} />
       )}
@@ -172,8 +176,6 @@ export function CodeRows({
     </div>
   );
 }
-
-const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** A wrapped line goes on under its own indent and two columns in, as editors wrap it, not from the left edge. */
 const WRAP_AT = 32;
@@ -190,16 +192,16 @@ function hang(text: string): string {
 
 /** One row as markup: a chunk is written in one go, which costs a fraction of a component for each row. */
 function rowHtml(r: CodeRow, sides: 1 | 2, index: number, open: boolean, gap: (n: number) => string, wrap: boolean): string {
-  if (r.k === 'note') return `<div class="dl-gap is-note"><span>${esc(r.text)}</span></div>`;
+  if (r.k === 'note') return `<div class="dl-gap is-note"><span>${escapeHtml(r.text)}</span></div>`;
   if (r.k === 'gap') {
-    const label = esc(gap(r.count));
+    const label = escapeHtml(gap(r.count));
     // A view that can open a run says so with `onGap`: it has the lines already or asks for them.
     return open
       ? `<div class="dl-gap"><button type="button" class="dl-gap-open" data-gap="${index}">${label}</button></div>`
       : `<div class="dl-gap"><span>${label}</span></div>`;
   }
   const o = sides === 2 ? `<span class="dl-n" data-n="${r.o ?? ''}"></span>` : '';
-  return `<div class="dl-row is-${r.k}${r.mark ? ' is-mark' : ''}">${o}<span class="dl-n" data-n="${r.n ?? ''}"></span><code${wrap ? hang(r.text) : ''}>${r.html || ' '}</code></div>`;
+  return `<div class="dl-row is-${r.k}${r.mark ? ' is-mark' : ''}${r.edit ? ' is-edit' : ''}">${o}<span class="dl-n" data-n="${r.n ?? ''}"></span><code${wrap ? hang(r.text) : ''}>${r.html || ' '}</code></div>`;
 }
 
 const Chunk = memo(function Chunk({ rows, from, to, sides, open, gap, wrap }: { rows: CodeRow[]; from: number; to: number; sides: 1 | 2; open: boolean; gap: (n: number) => string; wrap: boolean }) {

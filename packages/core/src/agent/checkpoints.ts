@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BlobStore } from '../store/blobs';
 import { binaryContent, fileContent, isBinary, type BinaryContent, type FileContent } from '../util/file-content';
+import { isInside, normalizeForCompare } from '../util/paths';
+import { ModelPoints, type ModelRow } from './model-points';
 import type { Shadow } from './shadow';
 
 /** A file a turn changed: its content before the turn (null: it did not exist) and now (null: it is gone). */
@@ -18,6 +20,7 @@ interface Entry {
   path: string;
   /** Blob id of the file before the turn touched it; null when it did not exist. */
   blob: string | null;
+  ctime?: number;
   binary?: BinaryContent;
 }
 
@@ -44,10 +47,14 @@ const MAX_FILE = 20 * 1024 * 1024;
 export class Checkpoints {
   private entries: Entry[] = [];
   private seen = new Set<string>();
+  private commandBefore = new Map<string, { bytes: Buffer | null; ctime?: number }>();
   private points = new Map<string, Point>();
   /** Turns in the order they first left a mark, file or snapshot. */
   private order: string[] = [];
+  private changedTurns?: string[];
 
+  readonly model: ModelPoints;
+  private pendingMark?: Extract<ModelRow, { kind: 'bookmark' }>;
   constructor(
     private readonly dir: string,
     /** Snapshots go to the shared blob store: compressed, and kept once across turns and sessions. */
@@ -55,46 +62,52 @@ export class Checkpoints {
     private readonly enabled = true,
     /** The folder's own snapshots, which also see what commands changed; null where there are none. */
     private readonly shadow: Shadow | null = null,
+    private readonly writers = shadow,
+    private readonly owner?: string,
   ) {
+    this.writer = crypto.createHash('sha1').update(this.dir).digest('hex').slice(0, 12);
+    this.model = new ModelPoints(row => this.write(row), id => this.readBlob(id), this.shadow);
     this.load();
   }
 
   /** This session as the folder's work log names it (shadow.ts note). */
-  private get writer(): string {
-    return crypto.createHash('sha1').update(this.dir).digest('hex').slice(0, 12);
-  }
+  private readonly writer: string;
 
   private mark(turn: string): void {
+    this.changedTurns = undefined;
     if (!this.order.includes(turn)) this.order.push(turn);
   }
 
-  private write(line: Entry | Point): void {
-    fs.mkdirSync(this.dir, { recursive: true });
-    // A process killed mid-write leaves a line without its end: the next one starts on a line of its own, or it
-    // would run into the torn one and be lost with it. One byte read per line written.
-    let torn = false;
-    try {
-      const fd = fs.openSync(this.indexFile, 'r');
-      try {
-        const size = fs.fstatSync(fd).size;
-        const b = Buffer.alloc(1);
-        torn = size > 0 && fs.readSync(fd, b, 0, 1, size - 1) === 1 && b[0] !== 0x0a;
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      /* a new index */
+  private write(line: Entry | Point | ModelRow): void {
+    // A leading newline also separates the record from a torn last line, without opening the log to inspect it.
+    const root = this.writers?.cwd;
+    const packed = 'kind' in line && line.kind === 'receipt'
+      ? { r: [line.turn, root ? path.relative(root, line.path) : line.path, line.before, line.after, line.stamp] }
+      : line;
+    const record = `\n${JSON.stringify(packed)}\n`;
+    try { fs.appendFileSync(this.indexFile, record); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.appendFileSync(this.indexFile, record);
     }
-    fs.appendFileSync(this.indexFile, `${torn ? '\n' : ''}${JSON.stringify(line)}\n`);
   }
 
-  /** Take the folder as the turn finds it. Resolves once taken: tools that change files wait for it. */
-  async begin(turn: string): Promise<void> {
-    if (!this.enabled || !this.shadow) return;
+  /** Set the turn's coverage before tools run, even if its cold scan is still building the index. */
+  async begin(turn: string, toolsReady?: AbortSignal, whenSent?: () => Promise<boolean>): Promise<void> {
+    if (!this.enabled) return;
     const at = Date.now();
-    this.shadow.note(this.writer, 's');
-    const before = await this.shadow.snapshot(`before ${turn}`);
-    if (!before) return;
+    this.shadow?.note(this.writer, 's');
+    const label = `before ${turn}`;
+    const before = toolsReady ? await this.shadow?.beforeTools(label, toolsReady, whenSent) : await this.shadow?.snapshot(label);
+    const mark = { kind: 'bookmark' as const, id: turn, turn, at, tree: before ?? undefined };
+    if (!before) {
+      this.pendingMark = mark;
+      // Even a shell-only cold turn must still list its limited coverage after a restart.
+      if (toolsReady && this.shadow && !this.shadow.disabled) this.flushMark();
+      return;
+    }
+    this.pendingMark = undefined;
+    this.model.ingest(mark);
     const p: Point = { kind: 'point', turn, before, at };
     this.points.set(turn, p);
     this.mark(turn);
@@ -104,12 +117,17 @@ export class Checkpoints {
   /** Take the folder as the turn leaves it; resolves to what changed in it, whoever changed it. */
   async end(turn: string): Promise<string[]> {
     const p = this.points.get(turn);
-    if (!p || !this.shadow) return [];
+    if (!this.enabled || !this.shadow) return [];
+    if (!p) {
+      this.shadow.note(this.writer, 'e');
+      return [];
+    }
     const after = await this.shadow.snapshot(`after ${turn}`);
     this.shadow.note(this.writer, 'e');
     if (!after) return [];
     const paths = await this.shadow.changed(p.before, after);
     Object.assign(p, { after, paths });
+    this.changedTurns = undefined;
     this.write(p);
     return paths.map((r) => path.join(this.shadow!.cwd, r));
   }
@@ -123,18 +141,26 @@ export class Checkpoints {
       for (const line of fs.readFileSync(this.indexFile, 'utf8').split('\n')) {
         if (!line.trim()) continue;
         // One torn line (a process killed mid-write) had hidden every restore point after it.
-        let e: Entry | Point;
+        let e: Entry | Point | ModelRow;
         try {
-          e = JSON.parse(line) as Entry | Point;
+          const parsed = JSON.parse(line);
+          if (Array.isArray(parsed?.r)) {
+            const [turn, file, before, after, stamp] = parsed.r;
+            if (typeof turn !== 'string' || typeof file !== 'string' || typeof stamp !== 'string' || !path.isAbsolute(file) && !this.writers) continue;
+            e = { kind: 'receipt', turn, path: path.resolve(this.writers?.cwd ?? '', file), before, after, stamp };
+          } else e = parsed as Entry | Point | ModelRow;
         } catch {
           continue;
         }
+        if ('kind' in e && e.kind !== 'point') { this.model.ingest(e); continue; }
         this.mark(e.turn);
         if ('kind' in e && e.kind === 'point') {
+          this.model.ingest({ kind: 'bookmark', id: e.turn, turn: e.turn, at: e.at ?? 0, tree: e.before });
           this.points.set(e.turn, { ...this.points.get(e.turn), ...e });
           continue;
         }
         const f = e as Entry;
+        this.model.ingest({ kind: 'basis', ...f });
         this.entries.push(f);
         this.seen.add(`${f.turn}\0${f.path}`);
       }
@@ -143,21 +169,64 @@ export class Checkpoints {
     }
   }
 
+  /**
+   * Stages pre-command original bytes in memory without recording a file-tool checkpoint entry.
+   * If a file tool (`write`/`edit`/`patch`) later touches the same path in the same turn, `capture`
+   * preserves these pre-turn bytes instead of reading the already-mutated post-command file from disk.
+   */
+  stageCommandBefore(turn: string, file: string, bytes: Buffer | null, ctime?: number): void {
+    if (!this.enabled) return;
+    const normKey = `${turn}\0${normalizeForCompare(file)}`;
+    if (this.seen.has(`${turn}\0${file}`) || this.commandBefore.has(normKey)) return;
+    if (bytes && bytes.length > MAX_FILE) return;
+    this.commandBefore.set(normKey, { bytes, ctime });
+  }
+
   capture(turn: string, file: string): void {
     if (!this.enabled) return;
-    this.shadow?.note(this.writer, 'w', file);
+    this.flushMark();
+    this.writers?.note(this.writer, 'w', file);
     const key = `${turn}\0${file}`;
-    if (this.seen.has(key)) return;
-    const st = fs.statSync(file, { throwIfNoEntry: false });
-    if (st?.isFile() && st.size > MAX_FILE) return;
-    // A failed backup must not be recorded as a nonexistent original, or let the next edit through.
-    const bytes = st?.isFile() ? fs.readFileSync(file) : null;
+    const already = this.seen.has(key);
+    if (already && !this.model.needsBasis(file)) return;
+    const normKey = `${turn}\0${normalizeForCompare(file)}`;
+    const staged = this.commandBefore.get(normKey);
+    let bytes: Buffer | null;
+    let ctime: number | undefined;
+    if (staged) {
+      bytes = staged.bytes;
+      ctime = staged.ctime;
+      this.commandBefore.delete(normKey);
+    } else {
+      const st = fs.statSync(file, { throwIfNoEntry: false });
+      if (st?.isFile() && st.size > MAX_FILE) return;
+      // A failed backup must not be recorded as a nonexistent original, or let the next edit through.
+      bytes = st?.isFile() ? fs.readFileSync(file) : null;
+      ctime = st?.ctimeMs;
+    }
     const binary = bytes && isBinary(bytes) ? binaryContent(bytes) : undefined;
-    const entry: Entry = { turn, path: file, blob: bytes ? this.blobs.put(bytes) : null, ...(binary && { binary }) };
+    const entry: Entry = { turn, path: file, blob: bytes ? this.blobs.put(bytes) : null, ctime, ...(binary && { binary }) };
+    const basis = { kind: 'basis' as const, ...entry };
+    if (already) { this.model.record(basis); return; }
     this.write(entry);
+    this.model.ingest(basis);
     this.entries.push(entry);
     this.seen.add(key);
     this.mark(turn);
+  }
+
+  written(turn: string, file: string, before: Buffer | null, after: Buffer | null, session?: string) {
+    if (this.owner && session && session !== this.owner) { this.writers?.note(session, 'u', file); return; }
+    if (this.enabled) this.model.written(turn, file, before, after);
+  }
+
+  editorWrite(file: string) { this.writers?.note('editor', 'u', file); }
+  otherWrites(since: number) { return this.writers?.othersSince(this.writer, since, {}, true).wrote ?? new Set<string>(); }
+  get canRestore() { return this.enabled; }
+  flushMark() {
+    if (!this.pendingMark) return;
+    this.model.record(this.pendingMark);
+    this.pendingMark = undefined;
   }
 
   /**
@@ -170,6 +239,13 @@ export class Checkpoints {
     if (!this.enabled) return;
     for (const t of src.order) {
       if (!turns.has(t) || this.order.includes(t)) continue;
+      const p = src.points.get(t);
+      if (p) {
+        const point: Point = { ...p, from: p.from ?? { writer: src.writer, until } };
+        this.points.set(t, point);
+        this.write(point);
+        this.model.ingest({ kind: 'bookmark', id: t, turn: t, at: p.at ?? 0, tree: p.before });
+      }
       for (const e of src.entries.filter((x) => x.turn === t)) {
         // A copy from before the shared store lives in the source's own folder: it moves to the shared store.
         const data = e.blob && !e.blob.includes('.') ? src.readBlob(e.blob) : null;
@@ -177,12 +253,7 @@ export class Checkpoints {
         this.entries.push(entry);
         this.seen.add(`${t}\0${e.path}`);
         this.write(entry);
-      }
-      const p = src.points.get(t);
-      if (p) {
-        const point: Point = { ...p, from: p.from ?? { writer: src.writer, until } };
-        this.points.set(t, point);
-        this.write(point);
+        this.model.ingest({ kind: 'basis', ...entry });
       }
       this.mark(t);
     }
@@ -197,7 +268,12 @@ export class Checkpoints {
   }
 
   turns(): string[] {
-    return this.order.filter((t) => this.entries.some((e) => e.turn === t) || !!this.points.get(t)?.paths?.length);
+    if (!this.changedTurns) {
+      const captured = new Set(this.entries.map(e => e.turn));
+      this.changedTurns = this.order.filter(t => captured.has(t) || this.points.get(t)?.paths?.length);
+    }
+    // Callers may reverse the list. Restoring files does not erase their checkpoint history.
+    return this.changedTurns.slice();
   }
 
   files(turn: string): string[] {
@@ -220,6 +296,28 @@ export class Checkpoints {
     const out = new Map<string, Buffer | null>();
     for (const e of this.entries) if (!out.has(e.path)) out.set(e.path, this.readBlob(e.blob));
     return out;
+  }
+
+  /** Most recent non-empty pre-edit bytes of `absFile` in this session that differ from `currentBytes` (works for newly created files edited again in a later turn). */
+  async priorBufferAsync(absFile: string, currentBytes: Buffer): Promise<Buffer | null> {
+    const target = normalizeForCompare(absFile);
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const e = this.entries[i];
+      if (!e.blob || normalizeForCompare(e.path) !== target) continue;
+      const buf = this.readBlob(e.blob);
+      if (buf && buf.length > 0 && !buf.equals(currentBytes)) return buf;
+    }
+    if (this.shadow && isInside(this.shadow.cwd, absFile)) {
+      const rel = path.relative(this.shadow.cwd, absFile).split(path.sep).join('/');
+      for (let i = this.order.length - 1; i >= 0; i--) {
+        const p = this.points.get(this.order[i]);
+        if (!p?.before || !p.paths?.includes(rel)) continue;
+        const got = await this.shadow.showMany(p.before, [rel]).catch(() => null);
+        const buf = got?.get(rel) ?? null;
+        if (buf && buf.length > 0 && !buf.equals(currentBytes)) return buf;
+      }
+    }
+    return null;
   }
 
   /** Content before the turn and now, per file the turn changed: by a file tool, or by a command (seen by the snapshots). */
@@ -336,6 +434,13 @@ export class Checkpoints {
     const first = later.map((t) => this.points.get(t)).find((p) => p?.before);
     if (first && this.shadow) {
       let paths = [...new Set(later.flatMap((t) => this.points.get(t)?.paths ?? []))];
+      // A cold turn's file captures predate the first folder tree. That newer tree must not overwrite them.
+      if (first.turn !== turn) {
+        const cold = new Set(later.slice(0, later.indexOf(first.turn)));
+        const key = (p: string) => process.platform === 'win32' ? p.toLowerCase() : p;
+        const earlier = new Set(this.entries.filter(e => cold.has(e.turn)).map(e => key(path.resolve(e.path))));
+        paths = paths.filter(r => !earlier.has(key(path.resolve(this.shadow!.cwd, r))));
+      }
       // A turn's paths are everything that changed in the folder while it ran, whoever changed it. When another
       // session worked here meanwhile, its writes and its commands' cannot be told from this one's: undoing a turn
       // put back another session's file and deleted the one it had made (2026-11-06). Then only the files this

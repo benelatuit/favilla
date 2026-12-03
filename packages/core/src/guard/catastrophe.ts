@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { appHome } from '../util/paths';
-import { splitCommands, words } from './guard';
+import { guardCommandParts, guardLine, recoverGuardText, splitCommands, withoutComments, withoutHereText, words, type GuardContext } from './guard';
 import { catastropheReason, type catastropheText } from './i18n';
 
 export interface Catastrophe {
@@ -15,6 +15,7 @@ export interface Catastrophe {
 export interface CatastropheContext {
   cwd: string;
   workspace: string;
+  shell?: GuardContext['shell'];
   home?: string;
   data?: string;
 }
@@ -45,10 +46,19 @@ function gitHistory(p: string): boolean {
   return /(?:^|\/)\.git(?:$|\/(?:objects|refs)(?:\/|$)|\/(?:HEAD|packed-refs)$)/i.test(p);
 }
 
+function ephemeralGit(abs: string, ctx: CatastropheContext): boolean {
+  const workspace = absolute(ctx.workspace, ctx);
+  if (/\/\.favilla(?:-[\w-]+)?\/projects\/[^/]+\/scratch(?:\/|$)/i.test(abs)) {
+    return !within(abs, workspace) && !within(workspace, abs);
+  }
+  const tmp = absolute(os.tmpdir(), ctx);
+  return within(tmp, abs) && !within(abs, workspace) && !within(workspace, abs);
+}
+
 function fileRisk(target: string, ctx: CatastropheContext): Catastrophe | null {
   const abs = absolute(target, ctx);
   if (device(target)) return risk('disk', target);
-  return gitHistory(abs) ? risk('git', abs) : null;
+  return gitHistory(abs) && !ephemeralGit(abs, ctx) ? risk('git', abs) : null;
 }
 
 function deletion(target: string, recursive: boolean, ctx: CatastropheContext): Catastrophe | null {
@@ -65,7 +75,7 @@ function deletion(target: string, recursive: boolean, ctx: CatastropheContext): 
   }
   const whole = target === '*' ? '.' : target.replace(/([/\\])\*+$/, '$1');
   const abs = absolute(whole, ctx);
-  if (gitHistory(abs)) return risk('git', abs);
+  if (gitHistory(abs) && !ephemeralGit(abs, ctx)) return risk('git', abs);
   if (!recursive && !/[*?]/.test(target)) return null;
   const home = absolute(ctx.home ?? os.homedir(), ctx);
   const data = absolute(ctx.data ?? appHome(), ctx);
@@ -78,8 +88,9 @@ function deletion(target: string, recursive: boolean, ctx: CatastropheContext): 
 
 /** File tools cannot remove directories. They can overwrite a device, git objects, refs or a worktree's .git file. */
 export function checkFileCatastrophe(kind: string, input: Record<string, unknown>, ctx: CatastropheContext): Catastrophe[] {
+  const patchText = typeof input.patch === 'string' ? input.patch : typeof input.input === 'string' ? input.input : undefined;
   const targets = (kind === 'write' || kind === 'edit') && typeof input.path === 'string' ? [input.path]
-    : kind === 'patch' && typeof input.patch === 'string' ? [...input.patch.matchAll(/^\s*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((m) => m[1].trim()) : [];
+    : kind === 'patch' && patchText ? [...patchText.matchAll(/^\s*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((m) => m[1].trim()) : [];
   return targets.flatMap((target) => { const r = fileRisk(target, ctx); return r ? [r] : []; });
 }
 
@@ -101,13 +112,13 @@ function deleteTargets(cmd: string, args: string[]): { targets: string[]; recurs
   return { targets, recursive };
 }
 
-const executable = (s: string) => s.replace(/\\/g, '/').split('/').at(-1)!.toLowerCase().replace(/\.(?:exe|com)$/, '');
+const executable = (s: string) => s.slice(Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')) + 1).toLowerCase().replace(/\.(?:exe|com)$/, '');
 
 /** Keep heredoc data out of the command list; SQL clients still receive their literal input. */
-function segments(command: string): { text: string; andThen: boolean }[] {
-  const line = command.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n([\s\S]*?)\n\s*\2(?=\s|$)/g, (_all, _quote, _end, body: string) => ` '${body.replace(/'/g, `'"'"'`)}'`);
+function segments(line: string, shell: GuardContext['shell']): { text: string; andThen: boolean }[] {
+  if (!/[;&|\n]/.test(line)) return [{ text: line.trim(), andThen: false }];
   let end = 0;
-  return splitCommands(line).map((text) => {
+  return splitCommands(line, shell).map((text) => {
     end = line.indexOf(text, end) + text.length;
     return { text, andThen: /^\s*&&/.test(line.slice(end)) };
   });
@@ -181,12 +192,31 @@ function databaseEffects(cmd: string, args: string[], stdin: string, environment
 
 export function checkCatastrophe(command: string, ctx: CatastropheContext): CommandEffects {
   const effects: CommandEffects = { risks: [], created: [], dropped: [] };
+  const joined = guardLine(command, ctx.shell);
+  command = joined ?? command;
+  if (ctx.shell !== 'cmd' && ctx.shell !== 'powershell') command = withoutHereText(command, true);
+  let recovered = false;
+  if (joined === undefined) {
+    const retry = guardLine(command, ctx.shell);
+    recovered = retry === undefined;
+    command = retry ?? recoverGuardText(command, ctx.shell);
+  }
+  if (/\$\(|`/.test(command) && ctx.shell !== 'cmd') {
+    const parsed = guardCommandParts(command, ctx.shell, tail => {
+      recovered = true;
+      return recoverGuardText(tail, ctx.shell);
+    });
+    if (parsed) {
+      if (ctx.shell === 'posix' || recovered) command = parsed.outer;
+      for (const sub of parsed.subs) effects.risks.push(...checkCatastrophe(sub, ctx).risks);
+    }
+  } else if (ctx.shell === 'posix') command = withoutComments(command);
   let cwds = [ctx.cwd];
   let previous = cwds;
   const stack: string[][] = [];
   let stdin = '';
   const vars = new Map<string, string>();
-  const commands = segments(command);
+  const commands = segments(command, ctx.shell);
   for (const { text: seg, andThen } of commands) {
     let w = words(seg);
     const assignment = /^\$?(\w+)\s*=\s*(.*)$/.exec(seg);
@@ -208,8 +238,9 @@ export function checkCatastrophe(command: string, ctx: CatastropheContext): Comm
     }
     if (!w.length) continue;
     const cmd = executable(w[0]);
-    const args = w.slice(1).map((a) => a.replace(/\$\{(\w+)\}|\$(\w+)\b|%(\w+)%/g, (raw, a, b, c) => vars.get(a ?? b ?? c) ?? raw));
-    const contexts = cwds.map((cwd) => ({ ...ctx, cwd }));
+    const rawArgs = w.slice(1);
+    const args = vars.size ? rawArgs.map((a) => a.replace(/\$\{(\w+)\}|\$(\w+)\b|%(\w+)%/g, (raw, a, b, c) => vars.get(a ?? b ?? c) ?? raw)) : rawArgs;
+    const contexts = cwds.length === 1 && cwds[0] === ctx.cwd ? [ctx] : cwds.map((cwd) => ({ ...ctx, cwd }));
     if (cmd === 'popd' || cmd === 'pop-location') { cwds = stack.pop() ?? cwds; continue; }
     if (/^(?:cd|chdir|set-location|sl|pushd)$/.test(cmd)) {
       const dir = args.find((a) => (!a.startsWith('-') || a === '-') && a.toLowerCase() !== '/d');
@@ -226,7 +257,7 @@ export function checkCatastrophe(command: string, ctx: CatastropheContext): Comm
     if (/^(?:bash|sh|zsh|pwsh|powershell|cmd)$/.test(cmd)) {
       const i = args.findIndex((a) => /^(?:-[a-z]*c|--command|-command|\/[ck])$/i.test(a));
       if (i >= 0 && args[i + 1]) for (const local of contexts) {
-        const inner = checkCatastrophe(cmd === 'cmd' ? args.slice(i + 1).join(' ') : args[i + 1], local);
+        const inner = checkCatastrophe(cmd === 'cmd' ? args.slice(i + 1).join(' ') : args[i + 1], { ...local, shell: cmd === 'cmd' ? 'cmd' : /^(pwsh|powershell)$/.test(cmd) ? 'powershell' : 'posix' });
         effects.risks.push(...inner.risks); effects.created.push(...inner.created); effects.dropped.push(...inner.dropped);
       }
       continue;
@@ -258,7 +289,7 @@ export function checkCatastrophe(command: string, ctx: CatastropheContext): Comm
     if (cmd === 'shred' || cmd === 'cp') for (const target of cmd === 'cp' ? args.slice(-1) : args) {
       if (device(target)) effects.risks.push(risk('disk', target));
     }
-    for (const m of seg.matchAll(/"[^"]*"|'[^']*'|\d*>{1,2}\s*("[^"]+"|'[^']+'|[^\s;|&]+)/g)) {
+    if (seg.includes('>')) for (const m of seg.matchAll(/"[^"]*"|'[^']*'|\d*>{1,2}\s*("[^"]+"|'[^']+'|[^\s;|&]+)/g)) {
       if (m[1]) for (const local of contexts) { const r = fileRisk(words(m[1])[0], local); if (r) effects.risks.push(r); }
     }
     databaseEffects(cmd, args, stdin, environment, effects);
@@ -266,13 +297,13 @@ export function checkCatastrophe(command: string, ctx: CatastropheContext): Comm
   }
   effects.risks = effects.risks.filter((r, i, all) => all.findIndex((other) => other.kind === r.kind && other.target === r.target && other.databaseKey === r.databaseKey) === i);
   // A compound command's exit status cannot establish that its CREATE succeeded (createdb x; echo done).
-  if (commands.length !== 1) effects.created = [];
+  if (commands.length !== 1 || recovered) effects.created = [];
   return effects;
 }
 
 /** Only an affirmative instruction and an exact target in the same clause count, never a mere mention. */
 export function explicitlyRequested(text: string, r: Catastrophe, ctx: CatastropheContext): boolean {
-  if (r.kind === 'variable') return false;
+  if (r.kind === 'variable' || r.kind === 'syntax') return false;
   if (r.kind === 'disk' && !device(r.target) && !/^[a-z]:[/\\]?$|^disk \d+$/i.test(r.target)) return false;
   const run = /^(?:please\s+)?(?:run|execute|请执行|执行)\s*(?:this command\s*:\s*|以下命令\s*[:：]\s*)?(?:`([^`]+)`|```(?:\w+)?\n([\s\S]*?)\n```)\s*[.!。！]?$/i.exec(text.trim());
   if (run) return checkCatastrophe(run[1] ?? run[2], ctx).risks.some((asked) => asked.kind === r.kind && asked.target === r.target && asked.databaseKey === r.databaseKey);

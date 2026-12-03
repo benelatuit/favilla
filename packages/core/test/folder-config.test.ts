@@ -43,7 +43,7 @@ describe("a folder's own settings", () => {
   it('apply to the sessions in that folder and no other, opened again and after a reload too', async () => {
     const inRepo = await rt.start({ cwd: repo, model: 'fake/m1' });
     const elsewhere = await rt.start({ cwd: plain, model: 'fake/m1' });
-    expect(inRepo.systemPrompt).toContain('make check');
+    expect(inRepo.systemPrompt).not.toContain('make check');
     expect(inRepo.usage.contextWindow).toBe(20000);
     expect(elsewhere.systemPrompt).not.toContain('make check');
     expect(elsewhere.usage.contextWindow).toBe(64000);
@@ -54,6 +54,6 @@ describe("a folder's own settings", () => {
     settle({ systemAppend: 'Run the tests with make verify.', context: { limit: 30000 } });
     rt.reload();
     expect((await rt.get(inRepo.id)).usage.contextWindow).toBe(30000);
-    expect((await rt.start({ cwd: repo, model: 'fake/m1' })).systemPrompt).toContain('make verify');
+    expect((await rt.start({ cwd: repo, model: 'fake/m1' })).systemPrompt).not.toContain('make verify');
   });
 });

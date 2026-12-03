@@ -82,6 +82,35 @@ describe('a session is named after what its first message asks', () => {
     expect(titleWithFile('继续', 'C:/dev/tally/src/parse.ts')).toBe('继续 · parse.ts');
   });
 
+  it('skips chatty timing/process preambles, delegation glue and emoticons to reach the real task', () => {
+    expect(
+      name('基于最新的1.2.34我们继续制定开发计划和开发。这一轮。该会话不用子代理。这一轮我的第一个新想法是，优化上下文定位能力'),
+    ).toBe('优化上下文定位能力');
+    expect(
+      name('趁着后台的模型在跑，我们进行一个小开发。主要是远控方面的，在iphone上扫码配对时，会在扫码应用里'),
+    ).toBe('主要是远控方面的，在iphone上扫码配对时');
+    expect(name('刚刚电脑重启了- -，小提琴混响还是有点刺耳修一下')).toBe('小提琴混响还是有点刺耳修一下');
+    expect(name('哦，顺便把设置界面，供应商这里的优化也派给OPUS')).toBe('设置界面供应商这里的优化');
+    expect(name('挂个6.2a(不阻塞，让子代理在后台)研究和修一下手机端换行')).toBe('研究和修一下手机端换行');
+  });
+
+  it('names pointed elements from sandbox previews and cleans noisy paste headers', () => {
+    const el = '<element page="index.html" selector="button.hero-cta" label="立即预约 button.hero-cta">\nstyle: ...\n</element>';
+    expect(name(attach('改紧凑一点', [el]))).toBe('改紧凑一点 · 立即预约');
+    expect(name(attach('', [el]))).toBe('立即预约');
+
+    const tsLog = [
+      '2026-11-25T10:12:00.000Z INFO starting check',
+      'PS C:\\Projects\\demo>',
+      'packages/core/src/runtime.ts(42,9): error TS2345: Argument of type string is not assignable',
+    ].join('\n');
+    expect(name(attach('看看报错', [pastedBlock(tsLog, 1)]))).toContain('TS2345');
+    expect(name(attach('看看报错', [pastedBlock(tsLog, 1)]))).toContain('runtime.ts');
+
+    const gitDiff = 'diff --git a/packages/web/src/components/ModelPicker.tsx b/packages/web/src/components/ModelPicker.tsx\n@@ -1,3 +1,3 @@';
+    expect(name(attach('', [pastedBlock(gitDiff, 1)]))).toBe('ModelPicker.tsx');
+  });
+
   it('takes no time worth counting', () => {
     const long = `${'The import drops rows when a payee has a comma, '.repeat(200)}\n${'x'.repeat(20_000)}`;
     const start = performance.now();

@@ -26,6 +26,8 @@ export interface TextPart {
   synthetic?: boolean;
   /** In a note that carries a message the user sent mid-turn: their words as they wrote them. */
   said?: string;
+  /** Queue entry this text or attachment header belongs to. */
+  queueId?: string;
   /** Full mid-turn `said` text in the blob store when `said` was clipped in context to fit the window. */
   saidBlob?: string;
   /** Provider bookkeeping that must travel back with the part (Gemini thought signature, OpenAI item id/phase). */
@@ -34,6 +36,7 @@ export interface TextPart {
 
 export interface ImagePart {
   type: 'image';
+  queueId?: string;
   mediaType: string;
   /** Base64 without a data: prefix; empty while the image waits in the blob store. */
   data: string;
@@ -105,6 +108,8 @@ export interface ToolResultPart {
   isError?: boolean;
   /** UI-only structured view of the result. Never sent to a model. */
   display?: ToolDisplay;
+  /** Present only on a completed model restore, including one that skipped every file. */
+  restore?: { point: string; pointAt?: { time: number; turn: string; messageId: string | null }; undoPoint: string; restored: string[]; skipped: { path: string; reason: string }[] };
   durationMs?: number;
   /** Bounded observations for resume/compaction; not sent as provider tool content. */
   evidence?: ToolEvidence;
@@ -130,6 +135,17 @@ export interface ReadEvidence extends FileVersion {
   ranges: [number, number][];
 }
 
+export interface WebRead {
+  url: string;
+  digest: string;
+  /** Half-open offsets of literal text returned to the main model. */
+  ranges: [number, number][];
+  /** Formatted passages whose repeated table headers or code fences have no single source interval. */
+  excerpts?: string[];
+  /** A summary is available for this question. Its source spans have not been shown verbatim. */
+  summary?: { question: string; starts: number[] };
+}
+
 export interface ToolEvidence {
   reads?: ReadEvidence[];
   writes?: string[];
@@ -140,6 +156,8 @@ export interface ToolEvidence {
     cwd: string;
     outcome: 'passed' | 'failed' | 'unknown';
     before?: boolean;
+    isCheck?: boolean;
+    runnerFamily?: string;
     diagnostic?: string;
     logPath?: string;
     inputs: FileVersion[];
@@ -201,6 +219,8 @@ export interface Message {
   time: number;
   /** Where a user-role message came from. */
   origin?: 'user' | 'tool' | 'compaction' | 'harness';
+  /** On the appended note for a user's undo of a model restore. */
+  undonePoint?: string;
   /** A preset's system prompt inside the conversation: sent as a system message where the provider has those. */
   asSystem?: boolean;
   provider?: string;
@@ -253,11 +273,21 @@ export interface MailSummaryView {
   labels?: string[];
 }
 
+export interface TerminalStep {
+  n: number;
+  from: number;
+  to: number;
+  state: 'ok' | 'failed' | 'stopped' | 'not-run';
+  exitCode?: number;
+  tail?: string;
+}
+
 export type ToolDisplay =
   | { kind: 'diff'; files: DiffFile[]; /** The UI got only the start of a long patch. */ clipped?: boolean }
   | {
       kind: 'terminal';
       command: string;
+      steps?: TerminalStep[];
       output: string;
       exitCode: number | null;
       durationMs: number;
@@ -266,8 +296,11 @@ export type ToolDisplay =
       truncated?: boolean;
       logPath?: string;
       timedOut?: boolean;
+      stopped?: boolean;
       /** Why Favilla stopped the command (the computer ran short of memory). */
       stoppedFor?: string;
+      /** Workspace files created or modified on disk by this foreground command. */
+      written?: string[];
       /** The UI got only the end of the output. */
       clipped?: boolean;
     }
@@ -308,6 +341,7 @@ export type ToolDisplay =
     }
   | {
       kind: 'web';
+      read?: WebRead;
       url: string;
       status: number;
       bytes: number;
@@ -326,7 +360,7 @@ export type ToolDisplay =
       engines?: string[];
       dropped?: number;
       /** quote: what the opened page says on the query. */
-      results: { title: string; url: string; snippet: string; date?: string; quote?: string }[];
+      results: { title: string; url: string; snippet: string; date?: string; quote?: string; read?: WebRead }[];
     }
   | { kind: 'shot'; url: string; width: number; height: number }
   | {
@@ -391,8 +425,13 @@ export interface Question {
 export type Mode = 'build' | 'plan';
 
 export interface SessionMeta {
+  /** File panel saves not yet reported to the model. */
+  savedFiles?: Record<string, number>;
+  agentPurpose?: 'main' | 'explore' | 'general' | 'review' | 'brief' | 'brief-review' | 'shadow' | 'attempts';
   id: string;
   title: string;
+  /** Set when the user named the session themselves, so automatic naming never overwrites it. */
+  titleCustom?: boolean;
   cwd: string;
   created: number;
   updated: number;
@@ -407,8 +446,8 @@ export interface SessionMeta {
   profile: string;
   parentId?: string;
   agent?: string;
-  /** The session this one branched from, and the message where it did. */
-  branchOf?: { id: string; title: string; message: string };
+  /** The session this one branched from, the message where it did, and its lineage depth / root when multi-level. */
+  branchOf?: { id: string; title: string; message: string; depth?: number; rootId?: string };
   /** The session whose file holds this one's first `messages` messages (its history up to the branch point), read from there instead of copied. */
   base?: { id: string; messages: number };
   /** Deleted while branches still read its history: kept on disk for them, out of every list. */
@@ -419,8 +458,10 @@ export interface SessionMeta {
   goal?: Goal;
   /** The prompt preset this session keeps a copy of, and the library it came from. */
   preset?: { name: string; scope: 'global' | 'workspace' };
-  /** The persona this session keeps, in the words it started with: changing the library later does not reach it. */
+  /** The AI persona this session keeps, in the words it started with: changing the library later does not reach it. */
   persona?: { name: string; text: string };
+  /** The user persona this session keeps (who the user is playing), frozen when the session started. */
+  userPersona?: { name: string; text: string };
   /** Messages sent while it worked that it had not read yet, kept on disk so a crash does not lose them. */
   queued?: { id?: string; text: string; at: number; images?: { id?: string; mediaType: string; blob: string; name?: string; width?: number; height?: number; sourcePath?: string; sourceSha256?: string }[] }[];
   /** The calls whose background sub-agents the user stopped (the latest 50), for a front end opened later. */
@@ -432,7 +473,7 @@ export interface SessionMeta {
 }
 
 /**
- * A tool call whose work went on in the background (a long-running check), as the session keeps it: so a front end opened later
+ * A tool call whose work went on in the background (an audit), as the session keeps it: so a front end opened later
  * draws its card, and one cut off by a stop of Favilla is told as such when the session opens again.
  */
 export interface BackgroundTask {
@@ -492,7 +533,12 @@ export interface SessionUsage {
   cacheWrite: number;
   cost: number;
   requests: number;
-  /** Subscription plan meters, as a provider last reported them. */
+  /** Output tokens per second on the most recent timed main request (excluding TTFT). */
+  lastSpeed?: number;
+  /** Cumulative streamed output tokens and duration (ms) across timed main requests in this session. */
+  streamTokens?: number;
+  streamMs?: number;
+  /** Subscription plan meters (ChatGPT), as the server last reported them. */
   plan?: PlanUsage;
 }
 
@@ -559,12 +605,26 @@ export interface ReturnedInput {
   images: ImagePart[];
 }
 
-export interface QueuedInput {
-  id: string;
+export interface PreparingInput {
   text: string;
   /** How many images go with it. */
   images: number;
+  /** Fetch pixels with the authenticated GET /api/blob/:blob route. */
+  attachments?: QueuedImage[];
+}
+
+export interface QueuedInput extends PreparingInput {
+  id: string;
   at: number;
+}
+
+export interface QueuedImage {
+  id: string;
+  mediaType: string;
+  blob: string;
+  name?: string;
+  width?: number;
+  height?: number;
 }
 
 /** The streamed reply so far, as emitted to a front end that joins it mid-stream. */
@@ -617,10 +677,11 @@ export type AgentEventBody =
   | { type: 'checkpoint'; turn: string; files: string[] }
   /** The sub-agents at work in the background, sent whole whenever one starts or ends; they can outlast the turn. */
   | { type: 'background'; running: BackgroundRun[] }
+  | { type: 'shell.jobs'; jobs: ShellJobRun[] }
   /**
    * The user's message while the turn looks up code or compacts, so it shows at once; null once it is in the conversation.
    */
-  | { type: 'preparing'; text: string | null; images?: number }
+  | { type: 'preparing'; text: string | null; images?: number; attachments?: QueuedImage[] }
   | { type: 'subagent'; callId: string; event: AgentEvent };
 
 /** A sub-agent at work in the background: the call that started it, its brief's title, its own session. */
@@ -635,7 +696,53 @@ export interface BackgroundRun {
   display?: ToolDisplay;
 }
 
+/** Session IDs scope job IDs. Older logs can outlive the process which knew their exit status. */
+export interface ShellJobRun {
+  ownerSessionId: string;
+  parentCallId: string | null;
+  callId: string | null;
+  jobId: string;
+  command: string | null;
+  started: number | null;
+  state: 'running' | 'ended' | 'previous';
+  /** Favilla requested a stop. For previous jobs, false means no stop was recorded. */
+  killed: boolean;
+  exitCode: number | null;
+  ended: number | null;
+  lastLine: string;
+}
+
 export type AgentEvent = AgentEventBody & { sessionId: string };
 
 /** Opaque comparisons for the values a settings form opened with. */
 export type SettingBasis = Record<string, string>;
+
+/** A collapsible partial group of sessions inside a workspace folder in the sidebar. */
+export interface SessionFoldGroup {
+  id: string;
+  folder: string;
+  title?: string;
+  sessionIds: string[];
+  folded: boolean;
+  created: number;
+}
+
+/**
+ * What the app's window should come back to: the folder it had open, the recent folders, the last session
+ * and the panels. Kept by Favilla in its own folder rather than in the page's storage, which belongs to an
+ * address (a new port on each start of the desktop app meant an empty storage and an app that "forgot").
+ */
+export interface UiState {
+  folder?: string;
+  recent?: string[];
+  session?: string;
+  layout?: { sidebar: boolean; panel: boolean };
+  /** The model and effort of the user's last message, which a new session starts with. */
+  last?: { model?: string; effort?: string };
+  /** Sessions kept at the top of the sidebar, and folders folded there. */
+  pinned?: string[];
+  favoriteModels?: string[];
+  collapsed?: string[];
+  /** Partial session fold-groups inside workspace folders in the sidebar. */
+  sessionGroups?: SessionFoldGroup[];
+}

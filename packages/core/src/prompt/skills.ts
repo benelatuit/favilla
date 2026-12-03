@@ -60,34 +60,90 @@ export function skillDirs(cwd: string, extra: string[] = []): { dir: string; pro
   return out;
 }
 
+interface CachedSkillDir {
+  checkedAt: number;
+  dirMtimeMs: number;
+  files: { file: string; mtimeMs: number }[];
+  skills: Skill[];
+}
+
+const GLOBAL_SKILL_TTL_MS = 5_000;
+const globalSkillDirCache = new Map<string, CachedSkillDir>();
+
+function scanSkillDir(dir: string, project: boolean): Skill[] {
+  if (!project) {
+    const now = Date.now();
+    const hit = globalSkillDirCache.get(dir);
+    if (hit && now - hit.checkedAt < GLOBAL_SKILL_TTL_MS) return hit.skills;
+    const dirStat = fs.statSync(dir, { throwIfNoEntry: false });
+    if (!dirStat) {
+      globalSkillDirCache.set(dir, { checkedAt: now, dirMtimeMs: -1, files: [], skills: [] });
+      return [];
+    }
+    if (
+      hit &&
+      hit.dirMtimeMs === dirStat.mtimeMs &&
+      hit.files.every((f) => fs.statSync(f.file, { throwIfNoEntry: false })?.mtimeMs === f.mtimeMs)
+    ) {
+      hit.checkedAt = now;
+      return hit.skills;
+    }
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    if (!project) globalSkillDirCache.set(dir, { checkedAt: Date.now(), dirMtimeMs: -1, files: [], skills: [] });
+    return [];
+  }
+
+  const files: { file: string; mtimeMs: number }[] = [];
+  const skills: Skill[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory() && !e.isSymbolicLink()) continue;
+    const file = path.join(dir, e.name, 'SKILL.md');
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    if (!project) {
+      const fst = fs.statSync(file, { throwIfNoEntry: false });
+      if (fst) files.push({ file, mtimeMs: fst.mtimeMs });
+    }
+    const fm = frontmatter(text);
+    const name = String(fm?.name ?? e.name).trim();
+    const description = String(fm?.description ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!name || !description) continue;
+    skills.push({ name, description, path: toForward(file), root: toForward(dir), folder: e.name, project });
+  }
+
+  if (!project) {
+    const dirStat = fs.statSync(dir, { throwIfNoEntry: false });
+    globalSkillDirCache.set(dir, {
+      checkedAt: Date.now(),
+      dirMtimeMs: dirStat?.mtimeMs ?? -1,
+      files,
+      skills,
+    });
+  }
+  return skills;
+}
+
 /** Skills found in those folders: one per subfolder with a SKILL.md that has a description. The first of a name wins. */
 export function discoverSkills(cwd: string, extra?: string[]): Skill[] {
   const seen = new Set<string>();
   const out: Skill[] = [];
   for (const { dir, project } of skillDirs(cwd, extra)) {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      if (!e.isDirectory() && !e.isSymbolicLink()) continue;
-      const file = path.join(dir, e.name, 'SKILL.md');
-      let text: string;
-      try {
-        text = fs.readFileSync(file, 'utf8');
-      } catch {
-        continue;
-      }
-      const fm = frontmatter(text);
-      const name = String(fm?.name ?? e.name).trim();
-      const description = String(fm?.description ?? '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!name || !description || seen.has(name.toLowerCase())) continue;
-      seen.add(name.toLowerCase());
-      out.push({ name, description, path: toForward(file), root: toForward(dir), folder: e.name, project });
+    for (const s of scanSkillDir(dir, project)) {
+      const key = s.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
     }
   }
   return out;

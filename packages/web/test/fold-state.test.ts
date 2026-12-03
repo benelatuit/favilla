@@ -305,7 +305,9 @@ describe('stepOutcome classification and @favilla/core refusal/interruption drif
     const sessionSrc = fs.readFileSync(path.join(coreRoot, 'agent/session.ts'), 'utf8');
     const shellSrc = fs.readFileSync(path.join(coreRoot, 'tools/shell-tools.ts'), 'utf8');
     const guardI18nSrc = fs.readFileSync(path.join(coreRoot, 'guard/i18n.ts'), 'utf8');
-    const corpus = `${sessionSrc}\n${shellSrc}\n${guardI18nSrc}`;
+    // The confinement refusal is written by the session's guard, in its own file since 1.2.60.
+    const sessionGuardSrc = fs.readFileSync(path.join(coreRoot, 'agent/session-guard.ts'), 'utf8');
+    const corpus = `${sessionSrc}\n${sessionGuardSrc}\n${shellSrc}\n${guardI18nSrc}`;
 
     for (const exact of CORE_STEP_PHRASES.cancelledExact) {
       expect(corpus, `core source still contains cancelled phrase: ${exact}`).toContain(exact);
@@ -316,6 +318,13 @@ describe('stepOutcome classification and @favilla/core refusal/interruption drif
     for (const prefix of CORE_STEP_PHRASES.deniedPrefixes) {
       // Template literals in session.ts use `${...}` after `(`; check the literal prefix up to `${`.
       expect(corpus, `core source still contains denied prefix: ${prefix}`).toContain(prefix);
+    }
+    // A tool's own refusal is thrown, and the loop writes it after "Tool error: ".
+    const profilesSrc = fs.readFileSync(path.join(coreRoot, 'tools/profiles.ts'), 'utf8');
+    expect(sessionSrc).toContain('`Tool error: ${(e as Error).message}`');
+    for (const exact of CORE_STEP_PHRASES.deniedExact) {
+      const message = exact.replace(/^Tool error: /, '');
+      expect(profilesSrc, `core source still throws: ${message}`).toContain(`Error('${message}')`);
     }
   });
 });

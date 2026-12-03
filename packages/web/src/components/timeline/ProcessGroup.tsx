@@ -1,50 +1,24 @@
 import { memo, useCallback } from 'react';
 import { foldKey, hasUserOpenedStep, lookRows, stepRows, useFoldOpen, type FoldState, type ToolStep } from '../../lib/fold-state';
 import { count, fill, useT } from '../../lib/i18n';
-import { stepPaths } from '../../lib/steps';
+import { lineChanges, rhythm } from '../../lib/rhythm';
+import { activeSteps, liveShellTail, runWords, stepSummary } from '../../lib/step-summary';
 import type { Item, Step } from '../../lib/timeline';
-import { CaretRight, Lightbulb, Stack } from '../icons';
-import { ICONS, stepWhat, toolKind, VERB, type Kind } from '../tools/icons';
+import { Lightbulb, Stack } from '../icons';
+import { PixelToolIcon, stepWhat, toolKind, VERB } from '../tools/icons';
 import { useSessionScope } from '../tools/SessionScope';
-import { LiveTail } from '../tools/ShellTool';
+import { ProcessTail } from '../tools/ShellTool';
+import { LiveIcon } from '../tools/ToolMotion';
+import { ToolRow } from '../tools/ToolRow';
+import { Reveal } from '../ui/Reveal';
 import { drawStepRow, FailedNote, LookGroup } from './LookGroup';
+import { StepRhythm } from './StepRhythm';
+import { ThoughtHeadline, ThoughtStream } from './ThoughtBlock';
 
 export type ProcessItem = Extract<Item, { kind: 'process' }>;
 
-/**
- * A settled run of up to three steps of one sort reads as one step does, its verb and what each acted on ("Run
- * check the remote · fast-forward"), so it looks like the single steps around it; a longer or mixed run is counted.
- */
-function runWords(tools: readonly ToolStep[]): { kind: Kind; whats: string[] } | null {
-  if (!tools.length || tools.length > 3) return null;
-  const kinds = tools.map((s) => toolKind(s.name));
-  if (new Set(kinds.map((k) => VERB[k])).size !== 1 || ['other', 'mcp', 'task', 'ask'].includes(kinds[0])) return null;
-  const whats = [...new Set(tools.map((s) => stepWhat(s.name, s.title, s.input)).filter(Boolean))];
-  return whats.length ? { kind: kinds[0], whats } : null;
-}
-
-/** What a run of steps did, counted by kind, in the order a reader asks: what it read, changed, searched, ran. */
-export function stepSummary(tools: readonly ToolStep[], t: (key: string) => string): string[] {
-  const named = (s: ToolStep) => {
-    const paths = stepPaths(s.input ?? {});
-    return paths.length ? paths : [stepWhat(s.name, s.title, s.input)];
-  };
-  const files = (kinds: Kind[]) => new Set(tools.filter((s) => kinds.includes(toolKind(s.name))).flatMap(named)).size;
-  const many = (kinds: Kind[]) => tools.filter((s) => kinds.includes(toolKind(s.name))).length;
-  const read = files(['read']);
-  const changed = files(['write', 'edit', 'patch']);
-  const searched = many(['grep', 'glob', 'web', 'websearch']);
-  const ran = many(['shell']);
-  const other = tools.length - many(['read', 'write', 'edit', 'patch', 'grep', 'glob', 'web', 'websearch', 'shell']);
-  const said = (n: number, one: string, more: string) => (n ? [fill(t(n > 1 ? more : one), n)] : []);
-  return [
-    ...said(read, 'Read {n} file', 'Read {n} files'),
-    ...said(changed, 'Changed {n} file', 'Changed {n} files'),
-    ...said(searched, 'Searched {n} time', 'Searched {n} times'),
-    ...said(ran, 'Ran {n} command', 'Ran {n} commands'),
-    ...said(other, '{n} other step', '{n} other steps'),
-  ];
-}
+// What a run did, in words, is worked out in lib/step-summary.ts; the name stays here for those that import it.
+export { stepSummary };
 
 /**
  * A run of steps as one line. While it works the line shows the active step (or parallel active steps), changing as
@@ -64,14 +38,18 @@ export function ProcessLine({
   onToggle: () => void;
 }) {
   const t = useT();
-  const activeTools = tools.filter((s) => !!s.live || s.forming !== undefined);
+  const activeTools = activeSteps(tools);
   const working = activeTools[activeTools.length - 1];
   const parallelCount = activeTools.length;
-  const thinking = live && !working && steps[steps.length - 1]?.kind === 'reasoning';
+  const lastStep = steps[steps.length - 1];
+  const liveThought = live && !working && lastStep?.kind === 'reasoning' ? lastStep : undefined;
+  const thinking = !!liveThought;
   const now = working ?? (live && !thinking ? tools[tools.length - 1] : undefined);
   const kind = now ? toolKind(now.name) : undefined;
   const words = live ? null : runWords(tools);
-  const Icon = thinking ? Lightbulb : kind ? ICONS[kind] : words ? ICONS[words.kind] : Stack;
+  // The line's still icon: the pixel tool of the step it shows, or of what the run did once it is done.
+  const shownKind = kind ?? words?.kind;
+  const stillIcon = thinking ? <Lightbulb size={16} /> : shownKind ? <PixelToolIcon kind={shownKind} size={16} /> : <Stack size={16} />;
   const stepIdentity = (s: ToolStep) => s.draftKey ?? s.key;
   const swapKey = thinking
     ? 'thinking'
@@ -87,6 +65,8 @@ export function ProcessLine({
         ? stepWhat(now.name, now.title, now.input)
         : '';
   const sameActiveVerb = parallelCount <= 1 || new Set(activeTools.map((s) => VERB[toolKind(s.name)])).size === 1;
+  // Lines the run added and took away, once it is done: while it works the step at work is the news.
+  const changed = live ? null : lineChanges(tools);
 
   const liveCountLabel =
     parallelCount > 1
@@ -97,32 +77,62 @@ export function ProcessLine({
 
   return (
     <div className={`step ${open ? 'is-open' : ''} ${live ? 'is-running' : ''}`}>
-      <button type="button" className={`step-head process-head ${live ? 'is-live' : ''}`} onClick={onToggle} aria-expanded={open}>
-        <span className="step-icon">
-          <span key={swapKey} className="process-swap">
-            <Icon size={16} />
+      <ToolRow
+        className={`process-head ${live ? 'is-live' : ''}`}
+        icon={
+          // Folded, the line stands for its steps: the one it shows moves while it runs, and the claim stays the
+          // line's from one step to the next, so the motion stays in this place (lib/stir.ts).
+          <LiveIcon
+            kind={kind ?? 'other'}
+            live={!open && !!now?.live}
+            since={now?.live?.started}
+            end="settle"
+            swap={swapKey}
+            swapClass="process-swap"
+            still={
+              <span key={swapKey} className="process-swap">
+                {stillIcon}
+              </span>
+            }
+          />
+        }
+        target={
+          live ? (
+            <span key={swapKey} className="process-now process-swap">
+              <span className="step-verb">{thinking ? t('Thinking') : sameActiveVerb ? t(VERB[kind ?? 'other']) : t('Working')}</span>
+              {thinking && liveThought ? (
+                <span className="step-target is-thought">
+                  <ThoughtHeadline text={liveThought.text} live={!open} />
+                </span>
+              ) : (
+                activeTargets && <span className="step-target">{activeTargets}</span>
+              )}
+            </span>
+          ) : words ? (
+            <span className="process-now">
+              <span className="step-verb">{t(VERB[words.kind])}</span>
+              <span className="step-target">{words.whats.join(' · ')}</span>
+            </span>
+          ) : (
+            <span className="step-target process-summary">{stepSummary(tools, t).join(' · ')}</span>
+          )
+        }
+        end={
+          <span className="step-meta num process-meta">
+            <StepRhythm ticks={rhythm(tools)} />
+            {/* A counted line has already said how many steps did what: the total again would only repeat it. */}
+            {(live || (words && tools.length > 1)) && <span>{liveCountLabel}</span>}
+            {changed && (
+              <span className="process-lines">
+                <span className="add">+{changed.added}</span> <span className="del">−{changed.removed}</span>
+              </span>
+            )}
+            <FailedNote tools={tools} />
           </span>
-        </span>
-        {live ? (
-          <span key={swapKey} className="process-now process-swap">
-            <span className="step-verb">{thinking ? t('Thinking') : sameActiveVerb ? t(VERB[kind ?? 'other']) : t('Working')}</span>
-            {activeTargets && <span className="step-target">{activeTargets}</span>}
-          </span>
-        ) : words ? (
-          <span className="process-now">
-            <span className="step-verb">{t(VERB[words.kind])}</span>
-            <span className="step-target">{words.whats.join(' · ')}</span>
-          </span>
-        ) : (
-          <span className="step-target process-summary">{stepSummary(tools, t).join(' · ')}</span>
-        )}
-        <span className="step-meta num" data-find-skip>
-          {/* A counted line has already said how many steps did what: the total again would only repeat it. */}
-          {(live || (words && tools.length > 1)) && liveCountLabel}
-          <FailedNote tools={tools} />
-        </span>
-        <CaretRight size={11} className="step-caret" />
-      </button>
+        }
+        open={open}
+        onToggle={onToggle}
+      />
     </div>
   );
 }
@@ -169,17 +179,20 @@ export const ProcessGroup = memo(function ProcessGroup({
   const [open, toggleOpen] = useFoldOpen(sessionId, foldKey.process(item), defaultOpen, item.key);
   const tools = steps.filter((s): s is ToolStep => s.kind === 'tool');
   const single = !fold || !head || !tools.length || steps.length < 2;
-  const liveShell = !single && !open && live ? [...tools].reverse().find((s) => s.live?.output && toolKind(s.name) === 'shell') : undefined;
+  const lastStep = steps[steps.length - 1];
+  // Folded while it works, the line keeps what is happening in view: the last lines the command at work writes, or
+  // the thought the model is in, each gone as soon as it ends.
+  const folded = !single && !open && live;
+  const tail = folded ? liveShellTail(tools) : [];
+  const liveThought = folded && !activeSteps(tools).length && lastStep?.kind === 'reasoning' ? lastStep : undefined;
 
-  const drawn = (single || open)
-    ? lookRows(stepRows(steps)).map((r) => (r.kind === 'look' ? <LookGroup key={r.anchorKey} row={r} fold={fold} /> : drawStepRow(r)))
-    : null;
+  const drawn = () => <div className="process process-steps">{lookRows(stepRows(steps)).map((r) => (r.kind === 'look' ? <LookGroup key={r.anchorKey} row={r} fold={fold} /> : drawStepRow(r)))}</div>;
 
   return (
     <div className={`process ${single ? '' : 'is-folded'} ${!single && open ? 'is-open' : ''}`}>
       {!single && <ProcessLine tools={tools} steps={steps} live={live} open={open} onToggle={toggleOpen} />}
-      {liveShell?.live?.output && <LiveTail text={liveShell.live.output} />}
-      {(single || open) && <div className="process process-steps">{drawn}</div>}
+      {tail.length > 0 ? <ProcessTail lines={tail} onOpen={toggleOpen} /> : liveThought && <ThoughtStream text={liveThought.text} onOpen={toggleOpen} />}
+      {single ? drawn() : <Reveal open={open}>{drawn}</Reveal>}
     </div>
   );
 }, sameProcess);

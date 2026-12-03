@@ -1,0 +1,1 @@
+import{MathUtils as e}from"three";const t={};class a{static setHSV(n,s,l,c){s=e.euclideanModulo(s,1),l=e.clamp(l,0,1),c=e.clamp(c,0,1);const o=(2-l)*c,r=o===0||o===2?0:l*c/(o<1?o:2-o);return n.setHSL(s,r,o*.5)}static getHSV(n,s){n.getHSL(t),t.s*=t.l<.5?t.l:1-t.l;const l=t.l+t.s;return s.h=t.h,s.s=l===0?0:2*t.s/l,s.v=l,s}}export{a as ColorConverter};

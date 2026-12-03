@@ -1,64 +1,29 @@
 ---
 name: music
-description: Writing music with the music tool so it sounds composed by a person and played on real instruments: a tune people can hum over a pulse they can tap, chords and textures with jobs, scored to a film's moments to the millisecond. How composers write and arrange, how film and animation are scored to picture, a worked score, and how to read the tool's report since you cannot hear. Read it before making any music, soundtrack, jingle or score.
+description: Writing music with the music tool and listening to audio/MIDI with read: hybrid recorded ensembles, physical-modeling strings/guitars/keys, tube rock guitars, modern poly-synths & 808/drums, programmable FX/reverb/automation, film sync, and .wav/.mp3/.ogg/.flac/.mid inspection. Read before composing, arranging, or inspecting music/audio.
 ---
 
 # Music
 
-You cannot hear what you write. The music tool plays your score on recorded instruments and tells you, bar by bar,
-what a musician would hear: where the tune rubs, where a part covers it, whether the moments land, how loud it is.
-Read every line of its report and fix what it names. Never synthesise sound from sine waves or noise in code: that is
-the sound people call cheap at once.
+You cannot hear what you write. The `music` tool renders `.music.yaml` scores on a **hybrid workstation** combining recorded CC0 orchestral/chamber instruments with pure-code physical-modeling & modern synth voices, modulated FDN/plate/shimmer spaces, per-track `sound`/`fx`/`automate` controls, and bar-by-bar harmonic/mix diagnostics. Compose musical scores and songs here rather than writing raw sine/noise WAV scripts (for short frame-accurate Foley hits/whooshes in `film`, use `window.filmEvents` / `sfx`).
 
-## What a listener hears first
+## 1. Fast workflow
 
-- **A tune people can hum, over a pulse they can tap.** Not a loop of chords, not arpeggios over a pad, not a
-  texture. One tune per piece, carried by one part.
-- **Fun, not only correct:** a lilt in the rhythm, a hook a child would sing back, another part answering each phrase,
-  one chord from outside the key, a bar where the band drops out.
-- **Nothing in front of the tune.** A part louder than the tune where the ear follows it, an instrument from another
-  family, a bright steady tick: each is noticed at once.
-- **Nothing that ticks.** Never keep time with a hi-hat, ride, rimshot, cross-stick or shaker. Keep time with
-  pitched parts (bass, plucked strings, harp, marimba) and drums with skins; a cymbal only swells or crashes.
-- **One family of sounds per piece:** the palette (chamber, mallets, keys) is that family.
-- **Never copy a melody.** References give mood, form and tempo, never notes.
+1. **Choose a living sonic world & formal arc**: Discard stock 4-chord loops and default `4/4 D minor` habits. Decide genre, protagonist voice, mode, meter, and dynamic arc first (read `references/idioms.md` for form/harmony idioms; read `references/synth-and-mix.md` when shaping synths, rock guitars, hybrid film beds, drum grids, FX, or automation).
+2. **Instant symbolic check (`plan: true`)**: Pass `doc` + `plan: true` to `music` to check `SYNC`, `WRITING`, `TUNE`, and `EAR` in milliseconds; fix rubs, crowding, or stop-time gaps immediately.
+3. **Render & listen via metrics**: Call `music` without `plan` to render 24-bit WAV + `.beats.json` + piano roll. Polish at most once if `MIX` flags crowding or glare; stop as soon as balanced.
 
-## Writing
+## 2. Sonic worlds, hybrid layering & groove
 
-1. **Motif first.** Two to four notes with a rhythm of their own: write the rhythm once as a cell (`cells: {hook: 1.5
-   .5 1 1}`) and give it new pitches bar after bar. In tunes people hum, 60-70% of bars repeat an earlier bar's rhythm.
-2. **Phrases in pairs.** A 4-bar question that ends open (on the 2nd, 5th or 7th), a 4-bar answer that closes. Form
-   A A' B A. A pick-up leads into a long note.
-3. **Contour.** Mostly steps. After a leap, step back the other way. One peak, about two thirds through, on a moment
-   that deserves it. Long notes on the 3rd, 6th or 9th of the chord, not always the root.
-4. **Harmony.** About one chord a bar, coloured: add9, maj7, sus4, 6, m9. Mostly in the key, with one borrowed chord
-   (iv, bVI, bVII) every eight bars or so. A cadence at the end of each section; a held bass note (a pedal) for
-   suspense. Repeat a phrase over new chords to make it grow.
-5. **Layers with jobs.** Each part owns a register and a rhythm: the tune on top (C5-G6), an answer only in the
-   tune's long notes and rests, a pulse (harp or marimba arpeggio, pizzicato), a pad held under everything, a bass.
-   Add a layer every 4-8 bars; drop some out before a big moment so it lands.
-6. **Dynamics and an ending.** Shape the whole: `1: p | 5: mp | 9: mf< | 12: f | 14: mp> | 17: p`. End with the
-   last chord ringing on the last gesture (a button), never a fade from the middle of a phrase.
+- **Hybrid depth (how modern scores sound full)**:
+  - **Acoustic & fantasy orchestral** (`chamber`, `orchestral`, `pastoral`, or custom `palette`): recorded `violin`, `cello`, `strings`, `flute`, `oboe`, `clarinet`, `horn`, `choir`, `piano`, `harp`, `celesta`, `marimba` — optionally reinforced underneath with `sub-bass` + lowpass `analog-pad`, `acoustic-guitar` / `koto` arpeggios, `taiko` / `braam` impacts, `sound: { modelBlend: 0.25 }` on solo `violin` for silky high leaps, and `room: shimmer | hall | church`.
+  - **Heavy rock / anime OP** (`palette: rock`): `lead-guitar` (`drive: 0.8`, `/Pitch` glides, `1/8d` ping-pong delay), Drop-D palm-muted power chords `[D2+A2+D3]!:.5` on `rhythm-guitar`, `electric-bass` (`ostinato: gallop`), and `kick`/`snare`/`hihat` `pattern:` grids in `room: studio | plate` with `master: { saturation: 0.25 }`.
+  - **Electronic / synthwave / Lo-fi** (`palette: electronic | lofi`, optional `groove: true`, `swing: 0.12`): `supersaw`, `synth-pluck`, `synth-brass`, `rhodes`/`epiano`, `nylon-guitar`, `crystal-bell`, `reese-bass` / `sub-bass`, `kick`/`clap`/`hihat`/`riser`, `fx: { sidechain: 0.55, chorus: 0.35 }`, and filter sweeps via `automate: { cutoff: "1: 800 -> 5: 9000" }`.
+- **Match percussion to the genre**: Use `kick` / `snare` / `hihat` (`x` closed, `o` open, `g` ghost) / `clap` `pattern:` grids freely in rock, OP, electronic, pop, and Lo-fi cues; in acoustic classical/pastoral cues, avoid dry metronomic hi-hat/shaker ticks and drive pulse with pitched motion (`pizzicato`, `spiccato`, `acoustic-guitar`, `harp`, `marimba`) and skin drums (`timpani`, `taiko`, `frame drum`).
+- **Continuous momentum — ban the `N.C.` stop-then-continue tic**: Never cut accompaniment to `N.C.` across section boundaries (`Repeated stop-time pauses`). Bridge phrases with elision, harmonic pivots (`V7`, `bII`, `bVII`, chromatic mediants, `keys:`), `riser` sweeps, or drum fills.
+- **Singing register & clear midrange**: Keep solo `violin` in its warm chest (`B3–F#5` for 80%+ of notes; or use `modeled-violin` / `modelBlend` for glare-free high peaks) and keep `D3–G4` uncluttered (`open: true` on `arp`/`pad`).
 
-Favilla does the rest: it voices the chords under the tune (bass alone low, colour kept, nothing rubbing a held tune
-note), plays everything a little off the grid with shaped velocities, and mixes the tune in front.
-
-## Scoring to picture
-
-1. **Spot.** From the cut list keep two to five moments a minute that the music should mark: a scene change, a
-   reveal, the title, the end. Other events get a small gesture or nothing.
-2. **Pick a tempo and meter from the mood,** then **pin** each moment to a bar: `sync: [{at: 9.1, bar: 4, name: first
-   fold, hit: arrive}]`. A bar lasts 60 × beats / tempo seconds; choose bars that give whole phrases between moments.
-   Favilla bends the tempo between pins so each lands to the millisecond; a step over 2-3% between sections is heard,
-   so the report tells you when to move a pin.
-3. **Hits:** `arrive` (a downbeat with drums), `accent` (a soft timpani touch), `swell` (a cymbal swell ending on the
-   moment), `button` (the last chord). A moment without a bar is placed on the nearest 16th and reported.
-4. **Animate onto the grid.** Run the tool with `plan: true` first: the beats file gives every bar's time and frame,
-   so the picture's moves can land on beats too.
-5. Underscore by default: the music carries the feeling and marks the big moments. Mirroring every movement
-   (Mickey-mousing) is for cartoons and comedy.
-
-## A worked cue (a 52 s film, four moments)
+## 3. Score syntax & worked example
 
 ```yaml
 cue: paper-grows
@@ -79,7 +44,7 @@ sync:
 parts:
   tune: piano
   answer: glockenspiel
-  pulse: { instrument: harp, arp: "0 2 1 3 2 1 3 2", unit: 0.5, bars: 1-11 13-16 }
+  pulse: { instrument: harp, arp: "0 1 2 3 2 1", unit: 0.5, bars: 1-11 13-16 }
   pad:   { instrument: strings, pad: true }
   bass:  { instrument: pizzicato, beats: "1 3", bars: 4-16 }
 chords: |
@@ -88,10 +53,10 @@ chords: |
 cells:
   hook: 1.5 .5 1 1
 tune: |
-  4:  hook(A5 F#5 E5 F#5) | hook(F#5 D5 C#5 D5) | B5:1.5 A5:.5 G5:1 E5:.5 F#5:.5 | B5:3 r:1
-  8:  hook(B5 A5 F#5 A5) | hook(D6 B5 A5 B5) | E6:1.5 D6:.5 B5:1 G5:.5 A5:.5 | G5:1 A5:1 B5:.5 C#6:.5 D6:.5 E6:.5
-  12: F#6:3 E6:.5 D6:.5 | hook(C#6 B5 A5 B5) | hook(A5 F#5 E5 F#5) | hook(D6 C#6 B5 A5)
-  16: G5:2 Bb5:1 A5:1 | F#5:4
+  4:  hook(A4 F#4 E4 F#4) | hook(F#4 D4 C#4 D4) | B4:1.5 A4:.5 G4:1 E4:.5 F#4:.5 | B4:3 r:1
+  8:  hook(B4 A4 F#4 A4) | hook(D5 B4 A4 B4) | E5:1.5 D5:.5 B4:1 G4:.5 A4:.5 | G4:1 A4:1 B4:.5 C#5:.5 D5:.5 E5:.5
+  12: F#5:3 E5:.5 D5:.5 | hook(C#5 B4 A4 B4) | hook(A4 F#4 E4 F#4) | hook(D5 C#5 B4 A4)
+  16: G4:2 Bb4:1 A4:1 | F#4:4
 answer: |
   2:  r:1 A6:1.5 F#6:.5 E6:1
   7:  r:2 E6:.5 C#6:.5 A6:1
@@ -99,32 +64,16 @@ dynamics: "1: p | 4: mp | 8: mp< | 11: mf< | 12: f | 13: mf> | 16: p | 17: mp"
 end: { ring: true, fade: 0.8 }
 ```
 
-Each line of a tune is bars: `N:` starts at bar N, `|` ends a bar, `PITCH:BEATS` a note (C4 is middle C; F#5, Bb4),
-`r:BEATS` a rest, `hook(...)` the cell's rhythm on new pitches. Every bar before the last must add up to the meter (the
-final bar of a line pads any remaining beats with rest automatically).
+- **Notes, inline chords, articulations & glide**: `PITCH:BEATS` (`C4` middle C), dyads/chords `[D2+A2+D3]!:.5` or `[C4,E4,G4]:2`, power chords in `chords:` (`D5 | Bb5 | G5 | A5`), `r:BEATS` rest, `~` tie, `.` staccato, `-` tenuto, `>` stress, `^` marcato, `!` spiccato / guitar palm-mute, `*` pizzicato / pluck, `{E5}F#5:1` grace, `/A5:2` smooth pitch glide from previous note; part-level `articulation: legato | spiccato | pizz | marcato | tremolo | mute | open`.
+- **Step-sequencer drums (`pattern:`)**: `parts.kick: { instrument: kick, pattern: "X... ..x. X.x. .... | X... ..x. X.x. ..x.", step: 0.25 }` (`X` accented, `x` hit, `o` open/ringing hat, `g` ghost `-14 dB`, `.` rest; `swing: 0..0.35`). Set top-level `groove: true` when a riff/electronic cue has no `tune` role.
+- **Programmable `sound:`, `fx:`, `automate:` & `room:`**:
+  - `sound: { cutoff, resonance, brightness, warmth, drive, attack, release, vibrato, unison, detune, pan, width, modelBlend }`
+  - `fx: { reverbSend, chorus, sidechain, delay: { time: "1/8d", feedback: 0.28, mix: 0.18, pingPong: true } }`
+  - `automate: { cutoff: "1: 600 -> 5: 8400 -> 9: 2200", gainDb: "1: -4 -> 5: 0", send: "1: 0.2 -> 5: 0.6" }`
+  - `room: dry | studio | plate | salon | chamber | hall | church | shimmer`; `master: { saturation: 0.2, stereoWidth: 1.08, reverbMix: 1.0 }`.
+- **Motifs, sync & audio inspection**: `motifs:` / `copy(1-4, mod, fit, orn)`, `keys:`, `tempos:`, `loop: true` / `loop_from: N`, `sync:` (`arrive | accent | swell | button`); inspect `.wav`/`.mp3`/`.ogg`/`.flac`/`.mid` via `read` (`"cue.wav:4-12"`).
 
-## Recipes
+## 4. Reading the report
 
-- **Film cue (30-90 s):** an intro of 2-4 bars that sets the pulse, the tune entering on the first big moment, the
-  peak on the biggest, a button on the last image. Pin every scene change.
-- **Jingle or logo (3-8 s):** the hook once, the last chord on the logo's arrival (`button`).
-- **Bed under a voice:** no tune competing with speech: a pad and a soft pulse with `loudness: bed`; `tune` may be
-  omitted from `parts` altogether, or enter briefly only between sentences.
-- **Game music:** a tune and a pulse first; brightness and busy figuration only as rare colour. Write a turnaround in
-  the last bar that leads back to the first. (The tool renders a cue with a tail, not a seamless loop yet.)
-
-## Reading the report
-
-- **SYNC:** each moment's bar, beat and error in ms. Within 45 ms early and 125 ms late reads as together; aim for 0.
-  When pinned moments force a tempo jump past 3%, the report suggests nearby beat or bar positions that smooth it.
-- **WRITING:** rubs (a tune note a semitone above an accompanying note): change the tune note or the chord. A part
-  reaching up to the tune: lower it an octave. Notes outside an instrument's range.
-- **TUNE:** when it enters, how often its rhythm returns (aim for 60-70% of bars), leaps answered by a step back,
-  where the peak falls. A tune that comes in late or never repeats its rhythm is not yet a tune.
-- **MIX:** loudness against the target, true peak, how far each part sits under the tune where the ear follows it
-  (8 dB or more keeps the tune in front) and overall; anything in front of the tune is named with what to do (`level:
-  -3` on that part, thin it, or move it away from the tune's register). When percussive or plucked attacks hit the
-  true-peak ceiling a couple of LU below target, the report marks the file ready to deliver — stop there rather than
-  re-rendering to chase loudness.
-- The numbers catch faults, not dullness: before calling it done, check the list at the top of this skill. The
-  person's ear decides.
+- **`SYNC` / `WRITING` / `TUNE` & `EAR`**: fix sync >45ms early / >125ms late, semitone rubs, register crowding, out-of-range notes, or `Repeated stop-time pauses`.
+- **`MIX`**: ensure `>= 8 dB` `1–4 kHz` clearance for lead melodies (`groove: true` mixes evaluate pulse/crest directly) and zero clicks; once balanced, deliver without chasing fractional LUFS.

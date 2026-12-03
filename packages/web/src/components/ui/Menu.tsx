@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { byKeys } from '../../lib/focus';
 import { Check } from '../icons';
 import { Keys } from './Keys';
 import { Popover, type Anchor, type Placement } from './Popover';
@@ -26,6 +27,7 @@ const isItem = (e: MenuEntry): e is Item => e.kind === undefined;
 /** `trailingCheck`: the chosen row is marked at its end, so labels line up with the field above (selects). */
 export function MenuList({ entries, onDone, trailingCheck = false }: { entries: MenuEntry[]; onDone: () => void; trailingCheck?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const uid = useId();
   const [active, setActive] = useState(-1);
   const usable = entries.map((e, i) => (isItem(e) && !e.disabled ? i : -1)).filter((i) => i >= 0);
   const hasChecks = entries.some((e) => isItem(e) && e.checked !== undefined);
@@ -34,8 +36,10 @@ export function MenuList({ entries, onDone, trailingCheck = false }: { entries: 
     // The plate is hidden until it is placed, and a hidden list cannot take the keys: take them once it shows.
     // Taken at once, they stayed on the button that opened it and the arrows moved nothing.
     const frame = requestAnimationFrame(() => ref.current?.focus());
+    // Opened from the keys, the chosen row is where they start; opened by a click, no row is lit until the pointer
+    // or the keys move, so the check is the only mark on the chosen row and nothing looks focused twice.
     const checked = entries.findIndex((e) => isItem(e) && e.checked);
-    setActive(checked >= 0 ? checked : -1);
+    setActive(byKeys() && checked >= 0 ? checked : -1);
     return () => cancelAnimationFrame(frame);
   }, []);
 
@@ -46,7 +50,10 @@ export function MenuList({ entries, onDone, trailingCheck = false }: { entries: 
   const move = (dir: 1 | -1) => {
     if (!usable.length) return;
     const at = usable.indexOf(active);
-    setActive(at < 0 ? usable[dir > 0 ? 0 : usable.length - 1] : usable[(at + dir + usable.length) % usable.length]);
+    // Into a list with nothing lit, the keys start on the chosen row, as a menu opened from the keys does.
+    const chosen = usable.find((i) => (entries[i] as Item).checked);
+    if (at < 0) setActive(chosen ?? usable[dir > 0 ? 0 : usable.length - 1]);
+    else setActive(usable[(at + dir + usable.length) % usable.length]);
   };
 
   return (
@@ -55,6 +62,7 @@ export function MenuList({ entries, onDone, trailingCheck = false }: { entries: 
       className="menu"
       role="menu"
       tabIndex={-1}
+      aria-activedescendant={active >= 0 ? `${uid}-${active}` : undefined}
       onKeyDown={(e) => {
         if (e.key === 'ArrowDown') e.preventDefault(), move(1);
         else if (e.key === 'ArrowUp') e.preventDefault(), move(-1);
@@ -77,6 +85,7 @@ export function MenuList({ entries, onDone, trailingCheck = false }: { entries: 
         return (
           <button
             key={e.id}
+            id={`${uid}-${i}`}
             type="button"
             role={e.checked === undefined ? 'menuitem' : 'menuitemradio'}
             aria-checked={e.checked}
@@ -122,7 +131,7 @@ export function Menu({
   trailingCheck?: boolean;
 }) {
   return (
-    <Popover anchor={anchor} placement={placement} onClose={onClose} ignore={ignore} className={`${className ?? ''} ${field ? 'is-field-list' : ''}`} minWidth={field ? anchor.w : undefined} gap={field ? 4 : undefined}>
+    <Popover anchor={anchor} placement={placement} onClose={onClose} ignore={ignore} className={`${className ?? ''} ${field ? 'is-field-list' : ''}`} width={field ? anchor.w : undefined} gap={field ? 4 : undefined}>
       <MenuList entries={entries} onDone={onClose} trailingCheck={trailingCheck} />
     </Popover>
   );

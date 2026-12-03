@@ -8,8 +8,8 @@ import { errorFromStatus } from '../src/net/http';
 import { fitPictures, learnPictureBudget, PICTURE_FLOOR, pictureBudget, pictureBytes } from '../src/context/images';
 import type { Message } from '../src/types';
 
-// A body refused for its size (HTTP 413): a relay in front of a hosted model turned away a session that had taken many
-// screenshots, and Favilla tried three times and called the service down (2026-11-05).
+// A body refused for its size (HTTP 413): a relay in front of one provider turned away a session that had taken many
+// screenshots, and Favilla tried three times and called the service down.
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-too-large-'));
 process.env.FAVILLA_HOME = path.join(home, 'favilla');
@@ -73,13 +73,13 @@ const picture = (kb: number) => ({ type: 'image' as const, mediaType: 'image/png
 
 describe('a request too large for the service', () => {
   it('is told apart from a service that is down, also when a relay passes it on', () => {
-    const direct = errorFromStatus(413, new Headers(), '<html><title>413 Request Entity Too Large</title></html>', 'Gateway');
+    const direct = errorFromStatus(413, new Headers(), '<html><title>413 Request Entity Too Large</title></html>', 'Relay');
     expect(direct.kind).toBe('too_large');
     expect(direct.retryable).toBe(false);
-    const relayed = errorFromStatus(502, new Headers(), JSON.stringify({ error: { message: 'api server returned 413: <html> <head><title>413 Request Entity Too Large</title></head></html>' } }), 'Gateway');
+    const relayed = errorFromStatus(502, new Headers(), JSON.stringify({ error: { message: 'api server returned 413: <html> <head><title>413 Request Entity Too Large</title></head></html>' } }), 'Relay');
     expect(relayed.kind).toBe('too_large');
     expect(relayed.message).toMatch(/too large for this service \(HTTP 413\)/);
-    expect(errorFromStatus(502, new Headers(), 'bad gateway', 'Gateway').kind).toBe('server');
+    expect(errorFromStatus(502, new Headers(), 'bad gateway', 'Relay').kind).toBe('server');
   });
 
   it('leaves the oldest pictures out of the request until the rest fit, and the history as it was', () => {

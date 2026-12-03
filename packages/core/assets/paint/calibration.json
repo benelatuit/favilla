@@ -1,0 +1,593 @@
+{
+  "schema": "favilla.paint.calibration.v1",
+  "generator": "packages/core/scripts/calibrate-paint.ts",
+  "sampleCount": 31,
+  "notes": "Empirical <=320px Chromium 2D canvas quantiles (with progressive 2x halving) over 31 Studio Ghibli, Yoshida Seiji, and theatrical anime illustrations. Used strictly for extreme outlier defect warnings on non-atmospheric solid layers; atmospheric mist, clouds, soft skies, water, and low-contrast moods are never penalized.",
+  "quantiles": {
+    "pureBlackPct": {
+      "p5": 0,
+      "p10": 0,
+      "p50": 0,
+      "p90": 0.19,
+      "p95": 0.71
+    },
+    "neonChromaPct": {
+      "p5": 0,
+      "p10": 0,
+      "p50": 0.16,
+      "p90": 5.16,
+      "p95": 8.14
+    },
+    "solidStraightPct": {
+      "p5": 0.09,
+      "p10": 0.11,
+      "p50": 0.8,
+      "p90": 3.14,
+      "p95": 6.49
+    },
+    "microIntricacy": {
+      "p5": 37.49,
+      "p10": 41.22,
+      "p50": 50.12,
+      "p90": 63.59,
+      "p95": 65.92
+    },
+    "solidBrush": {
+      "p5": 2.09,
+      "p10": 2.17,
+      "p50": 2.64,
+      "p90": 4.23,
+      "p95": 4.33
+    },
+    "solidChroma": {
+      "p5": 1.27,
+      "p10": 1.66,
+      "p50": 3.12,
+      "p90": 4.92,
+      "p95": 5.09
+    },
+    "dynL": {
+      "p5": 39,
+      "p10": 40,
+      "p50": 60,
+      "p90": 73,
+      "p95": 73.5
+    }
+  },
+  "bounds": {
+    "maxPureBlackPct": 3.7,
+    "catastrophicBlackPct": 10.7,
+    "maxNeonChromaPct": 14,
+    "maxSolidStraightPct": 19,
+    "minSolidBrush": 1.15
+  },
+  "works": [
+    {
+      "id": "ghibli_arrietty_foliage",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 2.06,
+        "microIntricacy": 47.6,
+        "solidBrush": 2.3,
+        "solidChroma": 2.18,
+        "dynL": 57
+      }
+    },
+    {
+      "id": "ghibli_arrietty_garden",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 0.59,
+        "microIntricacy": 50.12,
+        "solidBrush": 2.4,
+        "solidChroma": 1.66,
+        "dynL": 34
+      }
+    },
+    {
+      "id": "ghibli_arrietty_sunroom",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 2.06,
+        "microIntricacy": 42.7,
+        "solidBrush": 2.25,
+        "solidChroma": 1.61,
+        "dynL": 48
+      }
+    },
+    {
+      "id": "ghibli_chihiro_bathhouse_bridge",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 0.07,
+        "microIntricacy": 66.74,
+        "solidBrush": 2.64,
+        "solidChroma": 2.3,
+        "dynL": 40
+      }
+    },
+    {
+      "id": "ghibli_chihiro_haku_dragon",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0.07,
+        "neonChromaPct": 1.63,
+        "solidStraightPct": 2.96,
+        "microIntricacy": 54.79,
+        "solidBrush": 4.37,
+        "solidChroma": 7.22,
+        "dynL": 66
+      }
+    },
+    {
+      "id": "ghibli_chihiro_sea_train",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 2.56,
+        "microIntricacy": 44.88,
+        "solidBrush": 2.13,
+        "solidChroma": 3.38,
+        "dynL": 39
+      }
+    },
+    {
+      "id": "ghibli_heron_creature",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 0.11,
+        "microIntricacy": 65.1,
+        "solidBrush": 3.71,
+        "solidChroma": 0.92,
+        "dynL": 55
+      }
+    },
+    {
+      "id": "ghibli_heron_tower",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0.01,
+        "solidStraightPct": 0.58,
+        "microIntricacy": 48.21,
+        "solidBrush": 2.7,
+        "solidChroma": 3.18,
+        "dynL": 73
+      }
+    },
+    {
+      "id": "ghibli_howl_canal_town",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 0.5,
+        "microIntricacy": 56.81,
+        "solidBrush": 4.29,
+        "solidChroma": 4.39,
+        "dynL": 50
+      }
+    },
+    {
+      "id": "ghibli_howl_char_closeup",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 4.09,
+        "solidStraightPct": 0.85,
+        "microIntricacy": 51.02,
+        "solidBrush": 2.93,
+        "solidChroma": 3.56,
+        "dynL": 74
+      }
+    },
+    {
+      "id": "ghibli_howl_flower_meadow",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 3.37,
+        "solidStraightPct": 0.98,
+        "microIntricacy": 53.54,
+        "solidBrush": 2.21,
+        "solidChroma": 3.68,
+        "dynL": 55
+      }
+    },
+    {
+      "id": "ghibli_kaguya_watercolor",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 0.07,
+        "microIntricacy": 62.65,
+        "solidBrush": 3.68,
+        "solidChroma": 2.1,
+        "dynL": 46
+      }
+    },
+    {
+      "id": "ghibli_kiki_jiji_bakery",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 1.11,
+        "neonChromaPct": 0,
+        "solidStraightPct": 2.27,
+        "microIntricacy": 41.22,
+        "solidBrush": 2.18,
+        "solidChroma": 3.12,
+        "dynL": 39
+      }
+    },
+    {
+      "id": "ghibli_kiki_seaside_town",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0.14,
+        "neonChromaPct": 0.46,
+        "solidStraightPct": 9.14,
+        "microIntricacy": 39.97,
+        "solidBrush": 2.98,
+        "solidChroma": 3.64,
+        "dynL": 62
+      }
+    },
+    {
+      "id": "ghibli_laputa_garden_robot",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 5.51,
+        "solidStraightPct": 0.6,
+        "microIntricacy": 51.97,
+        "solidBrush": 2.18,
+        "solidChroma": 3.82,
+        "dynL": 62
+      }
+    },
+    {
+      "id": "ghibli_laputa_storm_clouds",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0.65,
+        "solidStraightPct": 0.7,
+        "microIntricacy": 46.78,
+        "solidBrush": 2.58,
+        "solidChroma": 2.56,
+        "dynL": 69
+      }
+    },
+    {
+      "id": "ghibli_marnie_dusk_water",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 3.84,
+        "microIntricacy": 43.29,
+        "solidBrush": 3.31,
+        "solidChroma": 3.49,
+        "dynL": 60
+      }
+    },
+    {
+      "id": "ghibli_marnie_window_glow",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 0.8,
+        "microIntricacy": 47.67,
+        "solidBrush": 2.47,
+        "solidChroma": 3.63,
+        "dynL": 61
+      }
+    },
+    {
+      "id": "ghibli_mononoke_forest_deer",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0.01,
+        "solidStraightPct": 0.39,
+        "microIntricacy": 53.16,
+        "solidBrush": 2.51,
+        "solidChroma": 1.67,
+        "dynL": 65
+      }
+    },
+    {
+      "id": "ghibli_mononoke_wolf_san",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 32.82,
+        "solidStraightPct": 0.1,
+        "microIntricacy": 68.34,
+        "solidBrush": 3.21,
+        "solidChroma": 5.23,
+        "dynL": 51
+      }
+    },
+    {
+      "id": "ghibli_totoro_rain_lantern",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 9.28,
+        "microIntricacy": 27.74,
+        "solidBrush": 2.9,
+        "solidChroma": 1.92,
+        "dynL": 50
+      }
+    },
+    {
+      "id": "ghibli_wind_cumulus",
+      "category": "ghibli_masterwork",
+      "size": [
+        1920,
+        1038
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 5.16,
+        "solidStraightPct": 0.69,
+        "microIntricacy": 48.81,
+        "solidBrush": 2.19,
+        "solidChroma": 2.83,
+        "dynL": 56
+      }
+    },
+    {
+      "id": "yoshida_art_10",
+      "category": "yoshida_pure_illust",
+      "size": [
+        1200,
+        1800
+      ],
+      "metrics": {
+        "pureBlackPct": 6.78,
+        "neonChromaPct": 0.55,
+        "solidStraightPct": 3.14,
+        "microIntricacy": 44.99,
+        "solidBrush": 4.58,
+        "solidChroma": 4.92,
+        "dynL": 61
+      }
+    },
+    {
+      "id": "yoshida_art_11",
+      "category": "yoshida_pure_illust",
+      "size": [
+        1416,
+        2000
+      ],
+      "metrics": {
+        "pureBlackPct": 0.01,
+        "neonChromaPct": 10.78,
+        "solidStraightPct": 0.33,
+        "microIntricacy": 60.68,
+        "solidBrush": 4.23,
+        "solidChroma": 4.55,
+        "dynL": 68
+      }
+    },
+    {
+      "id": "yoshida_web_03",
+      "category": "yoshida_pure_illust",
+      "size": [
+        1200,
+        1516
+      ],
+      "metrics": {
+        "pureBlackPct": 0.04,
+        "neonChromaPct": 0.16,
+        "solidStraightPct": 0.52,
+        "microIntricacy": 56.28,
+        "solidBrush": 4.05,
+        "solidChroma": 4.35,
+        "dynL": 73
+      }
+    },
+    {
+      "id": "yoshida_web_04",
+      "category": "yoshida_pure_illust",
+      "size": [
+        1000,
+        918
+      ],
+      "metrics": {
+        "pureBlackPct": 0.31,
+        "neonChromaPct": 1.04,
+        "solidStraightPct": 1.26,
+        "microIntricacy": 52.34,
+        "solidBrush": 3.3,
+        "solidChroma": 2.18,
+        "dynL": 65
+      }
+    },
+    {
+      "id": "yoshida_web_05",
+      "category": "yoshida_pure_illust",
+      "size": [
+        1600,
+        1132
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 4.63,
+        "solidStraightPct": 0.13,
+        "microIntricacy": 63.59,
+        "solidBrush": 3.47,
+        "solidChroma": 4.95,
+        "dynL": 59
+      }
+    },
+    {
+      "id": "aot_soldiers_smoke",
+      "category": "cel_cinema_key",
+      "size": [
+        640,
+        360
+      ],
+      "metrics": {
+        "pureBlackPct": 0.02,
+        "neonChromaPct": 3.44,
+        "solidStraightPct": 0.2,
+        "microIntricacy": 60.6,
+        "solidBrush": 2.05,
+        "solidChroma": 2.25,
+        "dynL": 62
+      }
+    },
+    {
+      "id": "aot_plume_cel",
+      "category": "cel_cinema_key",
+      "size": [
+        640,
+        360
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 1.78,
+        "solidStraightPct": 2.06,
+        "microIntricacy": 47.81,
+        "solidBrush": 1.86,
+        "solidChroma": 2.76,
+        "dynL": 69
+      }
+    },
+    {
+      "id": "aot_zeppelin_birds",
+      "category": "cel_cinema_key",
+      "size": [
+        640,
+        360
+      ],
+      "metrics": {
+        "pureBlackPct": 0,
+        "neonChromaPct": 0,
+        "solidStraightPct": 2.41,
+        "microIntricacy": 35.01,
+        "solidBrush": 2.17,
+        "solidChroma": 0.5,
+        "dynL": 56
+      }
+    },
+    {
+      "id": "aot_bunker_mist",
+      "category": "cel_cinema_key",
+      "size": [
+        640,
+        360
+      ],
+      "metrics": {
+        "pureBlackPct": 0.19,
+        "neonChromaPct": 0.49,
+        "solidStraightPct": 1.26,
+        "microIntricacy": 46.89,
+        "solidBrush": 2.2,
+        "solidChroma": 2.04,
+        "dynL": 74
+      }
+    }
+  ]
+}

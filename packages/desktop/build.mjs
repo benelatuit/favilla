@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { extensionsPlugin } from '../core/scripts/extensions.mjs';
+import { syncBrandIcons } from '../core/scripts/sync-brand-icons.mjs';
 import { themeBars } from './theme-bars.mjs';
 import { requireRunAsNode } from './electron-fuses.mjs';
 import { buildDefines, buildDefinesNote } from '../core/scripts/build-defines.mjs';
@@ -44,10 +45,11 @@ fs.mkdirSync(app, { recursive: true });
 
 step(`main process, engine, the command and preload, with ${buildDefinesNote()}`);
 const externals = ['electron', 'esbuild', '@vscode/ripgrep', '@vscode/ripgrep-*'];
+const { cliBuildOptions, cliOutput } = await import('../cli/build.mjs');
 // The window's process and the engine's (engine.ts, an Electron utility process that holds @favilla/core) build alike.
 for (const [entry, out] of [['main.ts', 'main.mjs'], ['engine.ts', 'engine.mjs']]) await build({
   entryPoints: [path.join(here, 'src', entry)],
-  outfile: path.join(app, out),
+  ...(entry === 'engine.ts' ? cliOutput(app, 'engine') : { outfile: path.join(app, out) }),
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -61,8 +63,7 @@ for (const [entry, out] of [['main.ts', 'main.mjs'], ['engine.ts', 'engine.mjs']
   logLevel: 'warning',
 });
 // The favilla and fav commands come with the app: cli-bin/*.cmd run Favilla.exe as Node on this bundle.
-const { cliBuildOptions } = await import('../cli/build.mjs');
-await build({ ...cliBuildOptions(), entryPoints: [path.join(here, 'src/cli.ts')], outfile: path.join(app, 'cli.mjs') });
+await build({ ...cliBuildOptions(), ...cliOutput(app, 'cli'), entryPoints: [path.join(here, 'src/cli.ts')] });
 await build({
   entryPoints: [path.join(here, 'src/preload.ts')],
   outfile: path.join(app, 'preload.cjs'),
@@ -79,10 +80,12 @@ const { buildDpapi } = await import('../core/scripts/build-dpapi.mjs');
 buildDpapi(app);
 fs.cpSync(path.join(root, 'packages/core/assets'), path.join(app, 'assets'), { recursive: true });
 fs.cpSync(path.join(root, 'packages/web/dist'), path.join(app, 'web'), { recursive: true });
-fs.copyFileSync(path.join(here, 'icon.png'), path.join(app, 'icon.png'));
+syncBrandIcons(root);
 fs.mkdirSync(path.join(here, 'build'), { recursive: true });
-fs.copyFileSync(path.join(here, 'icon.png'), path.join(here, 'build/icon.png'));
-fs.copyFileSync(path.join(here, 'icon.ico'), path.join(here, 'build/icon.ico'));
+for (const icon of ['icon.png', 'icon.ico']) {
+  fs.copyFileSync(path.join(here, icon), path.join(app, icon));
+  fs.copyFileSync(path.join(here, icon), path.join(here, 'build', icon));
+}
 for (const f of ['installer.nsh', 'user-path.ps1']) fs.copyFileSync(path.join(here, 'installer', f), path.join(here, 'build', f));
 
 step('native helpers (esbuild for syntax checks, ripgrep for search)');

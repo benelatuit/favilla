@@ -1,6 +1,6 @@
 import type { Message, ToolResultPart } from './types';
 import { plainTitle } from './format';
-import { pictureSrc } from './markdown';
+import { pictureSrc } from './markdown-utils';
 
 /** A finished turn as its restore point shows it: what its answer says first, and a picture of what it made. */
 interface TurnFace {
@@ -33,6 +33,12 @@ export function turnFace(messages: Message[], turn: string, results: Map<string,
   return { said };
 }
 
+/**
+ * Whether a timeline item starts a turn: the user's message, or a wake, the turn the session started itself when work
+ * it left in the background came back (lib/wake.ts). The turn before either ends there, its answer and all.
+ */
+export const startsTurn = (kind: string): boolean => kind === 'user' || kind === 'wake';
+
 /** What folding a turn needs to know of a timeline item: the user's messages, the turn's answer, runs of steps. */
 interface TurnItem {
   kind: string;
@@ -57,25 +63,28 @@ export interface Work<T> {
 }
 
 /**
- * Finished turns: everything between the user's message and the turn's answer (the steps and the notes between them)
+ * Finished turns: everything between the user's message (or a wake) and the turn's answer (the steps and the notes between them)
  * folds into one item, while mid-turn user steers, compaction dividers, and refusals stay in view on the timeline. A
  * turn without an answer or without a tool step stays as it is, and so does the last turn unless `finished` says it
- * has ended (the next user message, or the session gone idle). The fold right above the answer takes the answer along,
+ * has ended (the next user message, or the session gone idle). `closer` is what starts the turn after these items when
+ * it is not among them (a slice of the history). The fold right above the answer takes the answer along,
  * and the answer is marked `lined`: its figures are on the fold's line.
  */
-export function foldTurns<T extends TurnItem>(items: T[], finished = false): (T | Work<T>)[] {
+export function foldTurns<T extends TurnItem>(items: T[], finished = false, closer?: string): (T | Work<T>)[] {
   const out: (T | Work<T>)[] = [];
   const hasTool = (seg: T[]) => seg.some((x) => x.kind === 'process' && x.steps?.some((s) => s.kind === 'tool'));
   for (let i = 0; i < items.length; ) {
     const it = items[i++];
     out.push(it);
-    if (it.kind !== 'user') continue;
+    if (!startsTurn(it.kind)) continue;
     let end = i;
-    while (end < items.length && items[end].kind !== 'user') end++;
+    while (end < items.length && !startsTurn(items[end].kind)) end++;
     if (end === items.length && !finished) continue;
-    // A turn that ended on a note before a failure or a stop has no answer: it stays open.
+    // A turn that ended on a note before a failure or a stop has no answer: it stays open. Work that a wake cut short
+    // while its steps ran has none either, and is done all the same: it folds whole, and the wake's line follows it.
     const answer = items.slice(i, end).findIndex((x) => x.kind === 'text' && x.final && x.ended !== false);
-    const work = items.slice(i, i + Math.max(0, answer));
+    const cut = answer < 0 && (end < items.length ? items[end].kind === 'wake' : closer === 'wake');
+    const work = items.slice(i, cut ? end : i + Math.max(0, answer));
     if (!hasTool(work)) continue;
     let run: T[] = [];
     const flush = () => {
@@ -95,7 +104,7 @@ export function foldTurns<T extends TurnItem>(items: T[], finished = false): (T 
     flush();
     i += work.length;
     const last = out[out.length - 1];
-    if (last?.kind === 'work') {
+    if (answer >= 0 && last?.kind === 'work') {
       // A copy: the item given may be drawn elsewhere as it was (a cached build of the same turn).
       const reply = { ...items[i++], lined: true };
       (last as Work<T>).answer = reply;

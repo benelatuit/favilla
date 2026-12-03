@@ -1,4 +1,5 @@
 import { highlightCode } from './highlight';
+import { escapeHtml } from './html';
 
 /**
  * A unified diff as rows to read: each side of a hunk highlighted as one block, so a comment or a string that spans
@@ -6,7 +7,7 @@ import { highlightCode } from './highlight';
  * hunks counted.
  */
 export type CodeRow =
-  | { k: 'ctx' | 'ins' | 'rem'; o?: number; n?: number; html: string; text: string; mark?: boolean }
+  | { k: 'ctx' | 'ins' | 'rem'; o?: number; n?: number; html: string; text: string; mark?: boolean; edit?: boolean }
   /**
    * Unchanged lines left out: `count` of them, from old line `o` and new line `n`. A run folded from a patch with all
    * of the file as context keeps its rows, to open in place; a gap between a patch's hunks has none.
@@ -25,8 +26,6 @@ export interface DiffRows {
   /** Digits of the largest line number, for the gutter's width. */
   digits: number;
 }
-
-const escapeHtml = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** Highlighted HTML split at its line breaks, each line closing the spans still open and the next opening them again. */
 export function splitHighlighted(html: string): string[] {

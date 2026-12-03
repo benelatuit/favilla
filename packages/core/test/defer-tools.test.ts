@@ -91,13 +91,13 @@ describe.skipIf(!findBrowser())('tools held back until needed', () => {
       for (const n of ['symbols', 'remember', 'review']) expect(tool(first, n)!.description, n).not.toMatch(/load_tools/);
       // In short: a whole line on what it is for, a pointer to load_tools, and parameters without their descriptions.
       const brief = tool(first, 'brief')!;
-      expect(brief.description).toBe('Researches examples, picks a direction and sets quality criteria before making a new page, film, deck or game from a short prompt. Listed in short: load_tools gives its full instructions.');
+      expect(brief.description).toBe('Researches real examples, weighs 3 directions, and sets reviewable bar criteria before building an open-ended visual/creative request. Listed in short; call load_tools for full schema.');
       expect(brief.description.length).toBeLessThan(260);
       expect(JSON.stringify(brief.parameters)).not.toContain('"description"');
       // Not recall: after a compaction it is how details come back, so it is listed in full.
       expect(tool(first, 'recall')!.description).not.toMatch(/load_tools/);
       expect(tool(first, 'criteria')!.description).toMatch(/load_tools/);
-      expect(system(first)).toMatch(/Some tools in your list are in short: .* In short now: [^.]*browser, paint, criteria, brief/);
+      expect(system(first)).toMatch(/Deferred tools .*: [^.]*browser, paint, criteria, brief/);
       // Loading brief or paint never changes tools[] byte-for-byte (preserving the provider prompt cache).
       const initialTools = JSON.stringify(first.tools);
       expect(JSON.stringify(second.tools)).toBe(initialTools);
@@ -133,9 +133,10 @@ describe.skipIf(!findBrowser())('tools held back until needed', () => {
       const posterBody = bodies[beforePoster];
       const posterNote = lastUser(posterBody);
       expect(names(posterBody)).toContain('paint');
-      expect(posterNote).toMatch(/Loaded for this request, no load_tools call needed: the full instructions of browser, paint\./);
+      expect(posterNote).toMatch(/Loaded browser, paint \(already active, do not call load_tools\)/);
       expect(posterNote).toContain('## browser');
       expect(posterNote).toContain('## paint');
+      expect(posterNote).toContain('# Visual Art & Cinema');
       expect(posterNote).not.toContain('## review');
       rt.close(sPoster.id);
 
@@ -152,6 +153,8 @@ describe.skipIf(!findBrowser())('tools held back until needed', () => {
       expect(JSON.stringify(landingSecond.tools)).toBe(JSON.stringify(landingFirst.tools));
       expect(landingNote).toContain('## browser');
       expect(landingNote).not.toContain('## paint');
+      expect(landingNote).toContain('# Interfaces');
+      expect(landingNote).not.toContain('# Visual Art & Cinema');
       expect(results(landingSecond).at(-1)).toContain('## paint');
       rtEmpty.close(sLanding.id);
       rtEmpty.dispose();
@@ -205,6 +208,7 @@ describe.skipIf(!findBrowser())('tools held back until needed', () => {
       expect(codeSys0).not.toContain('# Interfaces');
       expect(JSON.stringify(codeReqs[1].messages)).toContain('# Interfaces');
       expect(results(codeReqs[2]).at(-1)).toContain('The full instructions of paint, for your next calls:');
+      expect(JSON.stringify(codeReqs[2].messages)).toContain('# Visual Art & Cinema');
       for (const [i, req] of codeReqs.entries()) {
         expect(JSON.stringify(req.tools), `code req ${i} tools[]`).toBe(codeTools0);
         expect(system(req), `code req ${i} system`).toBe(codeSys0);

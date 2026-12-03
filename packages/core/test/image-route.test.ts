@@ -147,6 +147,30 @@ describe('files an answer names', () => {
     expect(both.body!.others).toBe(1);
   });
 
+  it('prefers the last matching tool file from this session, even in another checkout', async () => {
+    const s = await rt.start({ cwd: project, model: 'fake/m1' });
+    for (const name of ['older', 'newer']) {
+      const dir = path.join(home, name, 'guide');
+      fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, 'notes.txt');
+      fs.writeFileSync(target, name);
+      rt.store.saveMessage(s.meta, { id: `ask-${name}`, time: Date.now(), role: 'assistant', parts: [{ type: 'tool_call', id: name, name: 'read', input: { paths: [target + ':1-2'] } }] });
+      rt.store.saveMessage(s.meta, { id: `got-${name}`, time: Date.now(), role: 'user', origin: 'tool', parts: [{ type: 'tool_result', callId: name, name: 'read', content: 'done' }] });
+    }
+    rt.close(s.id);
+    for (const label of ['notes.txt', 'guide/notes.txt']) {
+      const res = await fetch(new URL(`/api/file?${new URLSearchParams({ session: s.id, path: label })}`, server.url), { headers: { Authorization: 'Bearer t' } });
+      expect(await res.json()).toMatchObject({ content: 'newer', path: path.join(home, 'newer', 'guide', 'notes.txt') });
+    }
+    expect((await file('path=notes.txt')).body?.content).toBe('not a picture');
+  });
+
+  it('reports the lookup stages when neither the session nor the project has a file', async () => {
+    const res = await fetch(new URL(`/api/file?session=${session}&path=unknown.md`, server.url), { headers: { Authorization: 'Bearer t' } });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'No such file', code: 'file_not_found', path: 'unknown.md', cwd: project, searched: ['session_tools', 'project_path', 'project_filename'] });
+  });
+
   it('says where a file is without reading it, and refuses what is missing, not text, or not asked by the app', async () => {
     const where = await file('stat&path=sessions.ts');
     expect(where.body!.path).toBe(path.join(project, 'src', 'store', 'sessions.ts'));

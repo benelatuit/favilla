@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { messageView, type MessageCursor } from './message-view';
 import os from 'node:os';
 import path from 'node:path';
 import type { Runtime } from '../runtime';
@@ -88,14 +89,19 @@ export function followedSessions(rt: Runtime) {
   }
 
   const blobUrl = (home?: OtherHome) => (id: string) => (home ? `/api/blob/${id}?home=${home.n}` : `/api/blob/${id}`);
+  const readers = new WeakMap<SessionStore, { blobs: BlobStore; url: ReturnType<typeof blobUrl> }>();
 
   /**
    * A message as the page gets it, with nothing written: an image kept inline is left out rather than stored. `lighten`
    * builds new parts; the one field it sets on the message's own image parts is the blob they already name.
    */
   function shown(m: Message, store: SessionStore, home?: OtherHome): Message {
-    const blobs = Object.create(store.blobs, { put: { value: () => undefined } }) as BlobStore;
-    return lighten(m, blobs, blobUrl(home));
+    let reader = readers.get(store);
+    if (!reader) {
+      reader = { blobs: Object.create(store.blobs, { put: { value: () => undefined } }) as BlobStore, url: blobUrl(home) };
+      readers.set(store, reader);
+    }
+    return lighten(m, reader.blobs, reader.url);
   }
 
   function model(meta: SessionMeta): ModelInfo {
@@ -116,9 +122,10 @@ export function followedSessions(rt: Runtime) {
   }
 
   /** The view of a session this process only reads, in the shape of a live one's; null when it cannot be read. */
-  function view(id: string, home?: OtherHome) {
+  function view(id: string, home?: OtherHome, cursor?: MessageCursor) {
     const store = home?.store ?? rt.store;
     let peek = watched.get(id)?.follow.record;
+    if (!peek && viewed?.id === id && viewed.store === store && viewed.peek.more()) peek = viewed.peek.record;
     if (!peek) {
       const read = store.peek(id);
       if (!read) return null;
@@ -131,7 +138,7 @@ export function followedSessions(rt: Runtime) {
     }
     return {
       meta: peek.meta,
-      messages: peek.messages.map((m) => shown(m, store, home)),
+      ...messageView(peek.messages, m => shown(m, store, home), cursor),
       activeStart: peek.activeStart,
       todos: peek.todos,
       usage: usage(peek),

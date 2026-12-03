@@ -78,15 +78,25 @@ export function speedOf(e: Pick<TokenEntry, 'output' | 'reasoning' | 'ms' | 'wai
 /** A folder for grouping: one kind of separator, no trailing one, case aside (as the server compares folders). */
 const folderKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
-/** The calendar day of a moment where the user is; the computer's own zone when the one asked for is not known. */
-function dayFormat(tz: string | undefined): (at: number) => string {
+// The log already keeps parsed entries until the file changes. Don't keep them alive for this lookup.
+const days = new WeakMap<TokenEntry, { zone: string; at: number; day: string }>();
+
+/** The calendar day of a request; the computer's own zone when the one asked for is not known. */
+function dayFormat(tz: string | undefined): (entry: TokenEntry) => string {
   let f: Intl.DateTimeFormat;
   try {
     f = new Intl.DateTimeFormat('en-CA', { timeZone: tz || undefined, year: 'numeric', month: '2-digit', day: '2-digit' });
   } catch {
     f = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
   }
-  return (at) => f.format(at);
+  const zone = f.resolvedOptions().timeZone;
+  return (entry) => {
+    const known = days.get(entry);
+    if (known && known.zone === zone && known.at === entry.at) return known.day;
+    const day = f.format(entry.at);
+    days.set(entry, { zone, at: entry.at, day });
+    return day;
+  };
 }
 
 /** The replies read from each session file before, while it has not changed. */
@@ -159,10 +169,11 @@ export async function tokenStats(
     if (first === null || e.at < first) first = e.at;
     const folder = folderKey(e.cwd);
     if (!shown.has(folder)) shown.set(folder, e.cwd);
-    const k = [day(e.at), e.provider, e.model, folder].join('\u0000');
+    const date = day(e);
+    const k = [date, e.provider, e.model, folder].join('\u0000');
     let r = rows.get(k);
     if (!r) {
-      r = { day: day(e.at), provider: e.provider, model: e.model, cwd: shown.get(folder)!, requests: 0, side: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, unreported: 0, timed: 0, streamTokens: 0, streamMs: 0, waited: 0, waitMs: 0 };
+      r = { day: date, provider: e.provider, model: e.model, cwd: shown.get(folder)!, requests: 0, side: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, unreported: 0, timed: 0, streamTokens: 0, streamMs: 0, waited: 0, waitMs: 0 };
       rows.set(k, r);
     }
     r.requests++;

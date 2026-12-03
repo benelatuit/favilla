@@ -138,3 +138,16 @@ export function clock(ms: number): string {
   const sec = String(s % 60).padStart(2, '0');
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
+
+/** The names an error turned to text starts with: "Error: ", "TypeError: ", "AbortError: ". */
+const ERROR_NAMES = /^(?:(?:[A-Z][A-Za-z]*)?Error: )+/;
+
+/**
+ * An error as the page shows it, in a toast or where it happened: its message alone. String(e) of an Error starts
+ * with its name ("Error: The session was not found"), which says nothing to the person reading it; text that was made
+ * that way loses the name too.
+ */
+export function errorText(e: unknown): string {
+  const message = e instanceof Error ? e.message || e.name : typeof (e as { message?: unknown } | null)?.message === 'string' ? (e as { message: string }).message : String(e);
+  return message.replace(ERROR_NAMES, '');
+}

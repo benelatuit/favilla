@@ -1,12 +1,126 @@
 import { Readable } from 'node:stream';
-import { Agent, ProxyAgent, fetch as undiciFetch, request as undiciRequest, type Dispatcher } from 'undici';
+import { Agent, DecoratorHandler, ProxyAgent, fetch as undiciFetch, request as undiciRequest, type Dispatcher } from 'undici';
 import { ProviderError } from '../providers/errors';
 
 const DEFAULT_DEEP_STALL_MS = 25 * 60_000;
 export const STALL_DEEP_MS = Number(process.env.FAVILLA_STALL_MS) || DEFAULT_DEEP_STALL_MS;
+
+let rateLimitSleptMs = 0;
+let activeRateLimitSleeps = 0;
+let rateLimitSleepStartedAt = 0;
+
+export function beginRateLimitSleep(): () => void {
+  if (activeRateLimitSleeps++ === 0) rateLimitSleepStartedAt = Date.now();
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    if (--activeRateLimitSleeps === 0 && rateLimitSleepStartedAt > 0) {
+      rateLimitSleptMs += Math.max(0, Date.now() - rateLimitSleepStartedAt);
+      rateLimitSleepStartedAt = 0;
+    }
+  };
+}
+
+export function recordProviderOutageMs(ms: number): void {
+  if (Number.isFinite(ms) && ms > 0) rateLimitSleptMs += ms;
+}
+
+export function totalRateLimitSleepMs(): number {
+  return rateLimitSleptMs + (activeRateLimitSleeps > 0 && rateLimitSleepStartedAt > 0 ? Math.max(0, Date.now() - rateLimitSleepStartedAt) : 0);
+}
+
+export const activeNow = (): number => Date.now() - totalRateLimitSleepMs();
+
+export function maxWallOutageGraceMs(budgetMs: number): number {
+  if (!Number.isFinite(budgetMs)) return Infinity;
+  if (budgetMs <= 0) return 0;
+  return Math.min(9 * 60_000, Math.max(2_000, Math.round(budgetMs * 1.5)));
+}
+
+export function activeTimeoutSignal(
+  ms: number,
+  registry?: Set<NodeJS.Timeout>,
+  parent?: AbortSignal,
+  maxOutageGraceMs?: number,
+): AbortSignal {
+  const ctrl = new AbortController();
+  if (ms <= 0 || parent?.aborted) {
+    ctrl.abort();
+    return ctrl.signal;
+  }
+  const deadline = activeNow() + ms;
+  const startedAt = Date.now();
+  const sleepBaseline = totalRateLimitSleepMs();
+  const remainingMs = () => {
+    if (maxOutageGraceMs === undefined) return deadline - activeNow();
+    const grace = Math.min(maxOutageGraceMs, Math.max(0, totalRateLimitSleepMs() - sleepBaseline));
+    return ms + grace - (Date.now() - startedAt);
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const clear = () => {
+    if (timer) {
+      clearTimeout(timer);
+      registry?.delete(timer);
+      timer = undefined;
+    }
+  };
+  const tick = () => {
+    clear();
+    if (parent?.aborted) {
+      ctrl.abort();
+      return;
+    }
+    const rem = remainingMs();
+    if (rem <= 5) {
+      ctrl.abort();
+      return;
+    }
+    timer = setTimeout(tick, rem);
+    timer.unref?.();
+    registry?.add(timer);
+  };
+  parent?.addEventListener('abort', () => { clear(); ctrl.abort(); }, { once: true });
+  tick();
+  return ctrl.signal;
+}
 // The stream's watch should give up first, even when its silence limit is raised.
 const TRANSPORT_TIMEOUT_MS = Math.max(DEFAULT_DEEP_STALL_MS, Number.isFinite(STALL_DEEP_MS) ? Math.ceil(STALL_DEEP_MS) : 0) + 60_000;
 const dispatchers = new Map<string, Dispatcher>();
+const warmOrigins = new Map<string, number>();
+
+export function resetWarmOriginsForTest(): void { warmOrigins.clear(); }
+
+export async function warmOrigin(targetUrl: string, proxy?: string | false, cooldownMs = 25_000): Promise<boolean> {
+  try {
+    const origin = new URL(targetUrl).origin;
+    const key = `${origin}|${proxy || ''}`;
+    const now = Date.now();
+    if (now - (warmOrigins.get(key) ?? -Infinity) < cooldownMs) return false;
+    warmOrigins.set(key, now);
+    const res = await undiciFetch(origin, { method: 'HEAD', redirect: 'manual', dispatcher: getDispatcher(proxy), signal: AbortSignal.timeout(2500) });
+    await res.body?.cancel();
+    return true;
+  } catch { return false; }
+}
+
+/**
+ * Rotate pooled HTTP dispatcher(s) after a gateway timeout (502/504/524), mid-stream stall, or transport reset so
+ * retries open a fresh TCP/TLS connection instead of reusing a poisoned keep-alive socket, while letting any active
+ * sibling stream on the old dispatcher finish cleanly via `.close()`.
+ */
+export function rotateDispatcher(proxy?: string | false): number {
+  const keys = proxy === undefined ? [...dispatchers.keys()] : [proxy || 'direct'];
+  let rotated = 0;
+  for (const key of keys) {
+    const old = dispatchers.get(key);
+    if (!old) continue;
+    dispatchers.delete(key);
+    rotated++;
+    void old.close().catch(() => {});
+  }
+  return rotated;
+}
 
 /** One dispatcher per proxy URL; generous timeouts because reasoning models can think for minutes. */
 export function getDispatcher(proxy?: string | false): Dispatcher {
@@ -37,21 +151,34 @@ export interface HttpInit {
   body?: string;
   signal?: AbortSignal;
   proxy?: string | false;
+  redirect?: 'error' | 'manual';
   /**
    * Send only these headers (plus host, length and connection): none of the ones fetch adds on its own
    * (sec-fetch-mode, accept-language, accept-encoding), which a native client never sends.
    */
   exact?: boolean;
+  onRequestSent?: () => void;
+}
+
+function requestDispatcher(proxy?: string | false, sent?: () => void): Dispatcher {
+  const dispatcher = getDispatcher(proxy);
+  if (!sent) return dispatcher;
+  return dispatcher.compose(dispatch => (options, handler) => {
+    const wrapped: Dispatcher.DispatchHandler = new DecoratorHandler(handler);
+    wrapped.onRequestSent = () => { handler.onRequestSent?.(); sent(); };
+    return dispatch(options, wrapped);
+  });
 }
 
 export async function http(url: string, init: HttpInit = {}): Promise<Response> {
+  const dispatcher = requestDispatcher(init.proxy, init.onRequestSent);
   if (init.exact) {
     const r = await undiciRequest(url, {
       method: (init.method ?? (init.body ? 'POST' : 'GET')) as Dispatcher.HttpMethod,
       headers: init.headers,
       body: init.body,
       signal: init.signal,
-      dispatcher: getDispatcher(init.proxy),
+      dispatcher,
     });
     const headers = new Headers();
     for (const [k, v] of Object.entries(r.headers)) if (v !== undefined) for (const x of [v].flat()) headers.append(k, String(x));
@@ -64,14 +191,15 @@ export async function http(url: string, init: HttpInit = {}): Promise<Response> 
     headers: init.headers,
     body: init.body,
     signal: init.signal,
-    dispatcher: getDispatcher(init.proxy),
+    redirect: init.redirect,
+    dispatcher,
   });
   return res as unknown as Response;
 }
 
 /** A fetch function bound to a proxy, for SDKs that accept a custom fetch. */
-export function proxiedFetch(proxy?: string | false): typeof fetch {
-  const dispatcher = getDispatcher(proxy);
+export function proxiedFetch(proxy?: string | false, sent?: () => void): typeof fetch {
+  const dispatcher = requestDispatcher(proxy, sent);
   return ((input: string | URL, init?: RequestInit) =>
     undiciFetch(input as never, { ...(init as object), dispatcher } as never)) as unknown as typeof fetch;
 }
@@ -158,9 +286,16 @@ export function isContextOverflow(text: string): boolean {
   return OVERFLOW_PATTERNS.some((re) => re.test(text));
 }
 
-function parseRetryBodyMs(body: string): number | undefined {
+function parseRetryBodyMs(body: string, coarseWindowPadding = 0): number | undefined {
   const gemini = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(body);
   if (gemini) return Number(gemini[1]) * 1000;
+  const compound = /(?:try again|resets?|retry)\s+in\s+(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?|r)?\s*(?:and\s*)?)?(?:(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?\s*(?:and\s*)?)?(?:(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec(?:ond)?s?))?(?=\s|[.,;)]|$)/i.exec(body);
+  if (compound && (compound[1] || compound[2] || compound[3])) {
+    const h = compound[1] ? Number(compound[1]) * 3_600_000 : 0;
+    const m = compound[2] ? Number(compound[2]) * 60_000 : 0;
+    const s = compound[3] ? Number(compound[3]) * (compound[4]?.toLowerCase().startsWith('m') ? 1 : 1000) : 0;
+    return Math.ceil(h + m + s + (h || m ? coarseWindowPadding : 0));
+  }
   const rel = /(?:try again|resets?|retry) in (\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec(?:ond)?s?|m|min(?:ute)?s?)\b/i.exec(body);
   if (rel) {
     const val = Number(rel[1]);
@@ -195,7 +330,7 @@ function retryAfterMs(headers: Headers, body: string): number | undefined {
   }
   const raMs = headers.get('retry-after-ms');
   if (raMs && Number.isFinite(Number(raMs))) return Number(raMs);
-  return parseRetryBodyMs(body);
+  return parseRetryBodyMs(body, 5000);
 }
 
 /** Classify an in-stream SSE error payload (arriving after HTTP 200) and extract any reset window. */
@@ -232,8 +367,9 @@ export function errorFromStatus(status: number, headers: Headers, body: string, 
   const after = retryAfterMs(headers, body);
   if (status === 401 || status === 403) return new ProviderError('auth', `${provider}: ${message}`, { status });
   if (status === 429) {
-    const quota = /quota|insufficient|billing|credits|usage limit/i.test(message) && !/per minute|rate/i.test(message);
-    return new ProviderError(quota ? 'quota' : 'rate_limit', `${provider}: ${message}`, { status, retryAfterMs: after, retryable: !quota || !!after });
+    const longWindow = after !== undefined && after > 30 * 60_000;
+    const quota = longWindow || (/quota|insufficient|billing|credits|usage limit/i.test(message) && !/per minute|rate/i.test(message));
+    return new ProviderError(quota ? 'quota' : 'rate_limit', `${provider}: ${message}`, { status, retryAfterMs: after, retryable: !longWindow && (!quota || !!after) });
   }
   // A body too large for the server, or for one in front of it (a relay passing on nginx's page): not a service that
   // is down, and no use sending the same again.
@@ -244,6 +380,14 @@ export function errorFromStatus(status: number, headers: Headers, body: string, 
   // "the service may be down"); a relay's channels can come back, so with nobody waiting a 5xx is still tried again.
   if (NO_MODEL.test(message) || (status === 404 && /\bmodel\b/i.test(`${message}\n${body}`)))
     return new ProviderError('model_not_found', `${provider}: ${message}`, { status, body, retryAfterMs: after, retryable: status >= 500 });
+  if (status >= 500 && /resource_exhausted|reached\s+free\s+model\s+rate\s+limit|rate_limit_error/i.test(`${message}\n${body}`)) {
+    const longWindow = after !== undefined && after > 30 * 60_000;
+    return new ProviderError(longWindow ? 'quota' : 'rate_limit', `${provider}: ${message}`, {
+      status,
+      retryAfterMs: after ?? 180_000,
+      retryable: !longWindow,
+    });
+  }
   if (status === 529 || status === 503 || /overloaded/i.test(message)) return new ProviderError('overloaded', `${provider}: ${message}`, { status, retryAfterMs: after });
   if (status >= 500) return new ProviderError('server', `${provider}: ${message}`, { status, retryAfterMs: after });
   if (status === 408 || status === 409) return new ProviderError('server', `${provider}: ${message}`, { status, retryAfterMs: after });

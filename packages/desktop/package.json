@@ -1,10 +1,11 @@
 {
   "name": "@favilla/desktop",
-  "version": "1.2.28",
+  "version": "1.2.81",
   "private": true,
   "description": "Favilla desktop app",
   "author": "Bene Latuit",
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "build": "node build.mjs",
     "dist": "node build.mjs --dist",
     "start": "node build.mjs --run"

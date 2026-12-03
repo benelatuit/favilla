@@ -1,6 +1,10 @@
 // Deutsch, by the English text. Filled from the Chinese by scripts/translate-ui.mts, which keeps
 // what is here: a line corrected by hand stays.
 const words: Record<string, string> = {
+  "No such shell job in this session.": "Dieser Shell-Job wurde in dieser Sitzung nicht gefunden.",
+  "This shell job has already ended.": "Dieser Shell-Job ist bereits beendet.",
+  "Use 1 to 200 lines and 1 to 65536 bytes.": "Zulässig sind 1 bis 200 Zeilen und 1 bis 65536 Byte.",
+  "This request method is not supported for this shell job action.": "Diese Anfragemethode wird für diesen Shell-Job-Vorgang nicht unterstützt.",
   "Binary file: {before} → {after} bytes": "Binärdatei: {before} → {after} Byte",
   "This would erase the folder {target}.": "Dies würde den Ordner {target} löschen.",
   "This would destroy repository history at {target}.": "Dies würde die Repository-Historie unter {target} zerstören.",

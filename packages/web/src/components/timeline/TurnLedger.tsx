@@ -1,9 +1,11 @@
 import { memo, useCallback, useContext, useState } from 'react';
 import { copyText } from '../../lib/clipboard';
 import { fmtDuration } from '../../lib/format';
+import { jobTip } from '../../lib/jobs';
 import { count, fill, useT } from '../../lib/i18n';
 import { OwnerSession } from '../../lib/owner';
-import { isCheckCommand, viewCommand } from '../../lib/steps';
+import { isCheckCommand, namePaths, viewCommand } from '../../lib/steps';
+import { faultLabel, runLine, termFault, termRows } from '../../lib/term-steps';
 import { actions, toast, useStore } from '../../lib/store';
 import { openChanges } from '../ChangesView';
 import { TOUCH } from '../../lib/layout';
@@ -12,16 +14,31 @@ import { keepRawText } from '../contextMenu';
 import { CaretRight, Check, Copy, GitBranch, Question, X } from '../icons';
 import { Markdown } from './MarkdownView';
 
-/** A command in one line as a step shows it: without the cd in front of it, which says where and not what. */
-const oneLineCommand = (c: string) => {
-  const flat = viewCommand(c).rest.replace(/\s+/g, ' ').trim();
+type Run = Ledger['runs'][number];
+
+/** A run as one line: each of its commands and what joins them when the shell said where each lies, else as written. */
+const flatCommand = (r: Run) => {
+  const rows = termRows(r);
+  return rows ? runLine(rows) : r.command.replace(/\s+/g, ' ').trim();
+};
+/**
+ * A command in one line as a step names it: without the cd in front of it, which says where and not what, and each
+ * long path by its name. A run of several keeps every command, so the number of the one that failed counts from its
+ * first.
+ */
+const oneLineCommand = (r: Run) => {
+  const rows = termRows(r);
+  const flat = namePaths(rows ? runLine(rows) : viewCommand(r.command).rest.replace(/\s+/g, ' ').trim());
   return flat.length > 56 ? `${flat.slice(0, 55)}…` : flat;
 };
-
-type Run = Ledger['runs'][number];
 /** Green only for a pass on the code as it stands: a run on the old code or one with no verdict is neither. */
 const runTone = (r: Run) => (r.before || r.state === 'unknown' ? '' : r.state === 'passed' ? 'is-ok' : 'is-bad');
 const runSymbol = (r: Run) => (r.before || r.state === 'unknown' ? '?' : r.state === 'passed' ? '✓' : '✗');
+/** A check that ended with a code: the command of a run of several that it went wrong at, as its step line says. */
+const runFault = (r: Run, t: (key: string) => string) => {
+  const fault = termFault(termRows(r));
+  return fault ? `${faultLabel(fault, t)} · ` : `exit ${r.exit} · `;
+};
 const RunMark = ({ r, size }: { r: Run; size: number }) =>
   r.before || r.state === 'unknown' ? <Question size={size} weight="bold" /> : r.state === 'passed' ? <Check size={size} weight="bold" /> : <X size={size} weight="bold" />;
 
@@ -34,7 +51,7 @@ function asDescription(answer: string, l: Ledger): string {
   if (last.size) {
     out.push(
       `**Checks**\n${[...last.values()]
-        .map((r) => `- ${runSymbol(r)} \`${r.command.replace(/\s+/g, ' ').trim()}\`${r.before ? ' (on the code before this change)' : r.state === 'unknown' ? ' (no verdict)' : ''}`)
+        .map((r) => `- ${runSymbol(r)} \`${flatCommand(r)}\`${r.before ? ' (on the code before this change)' : r.state === 'unknown' ? ' (no verdict)' : ''}`)
         .join('\n')}`,
     );
   }
@@ -44,7 +61,7 @@ function asDescription(answer: string, l: Ledger): string {
 /** A turn's checks, the last run of each command, and what they come to in one word. */
 function checksOf(l: Ledger) {
   const byCommand = new Map<string, Run>();
-  for (const r of l.runs) if (isCheckCommand(r.command)) byCommand.set(oneLineCommand(r.command), r);
+  for (const r of l.runs) if (isCheckCommand(r.command)) byCommand.set(oneLineCommand(r), r);
   const checks = [...byCommand.values()];
   const open = checks.filter((r) => r.before || r.state === 'unknown').length;
   const bad = checks.filter((r) => !r.before && r.state === 'failed').length;
@@ -131,11 +148,11 @@ export function TurnFacts({ l, answer }: { l: Ledger; answer: string }) {
       {checks.length > 0 && (
         <ul className="turn-checks">
           {checks.map((r, i) => (
-            <li key={i} className={runTone(r)} data-tip={r.command}>
+            <li key={i} className={runTone(r)} data-tip={jobTip(r.command)}>
               <span className="turn-mark">
                 <RunMark r={r} size={12} />
               </span>
-              <span className="mono turn-command">{oneLineCommand(r.command)}</span>
+              <span className="mono turn-command">{oneLineCommand(r)}</span>
               <span className="num turn-quiet">
                 {r.before
                   ? `${t('on the old code')} · `
@@ -147,7 +164,7 @@ export function TurnFacts({ l, answer }: { l: Ledger; answer: string }) {
                         ? `${t('did not finish')} · `
                         : r.exit === 0
                           ? `${t('printed failures')} · `
-                          : `exit ${r.exit} · `}
+                          : runFault(r, t)}
                 {fmtDuration(r.ms)}
               </span>
             </li>
@@ -188,6 +205,8 @@ export const Answer = memo(
   function Answer({ b }: { b: Extract<Block, { kind: 'text' }> }) {
     const t = useT();
     const [copied, setCopied] = useState(false);
+    // A branch on its way: a second press would make a second branch.
+    const [branching, setBranching] = useState(false);
     const raw = useCallback((card: HTMLDivElement | null) => keepRawText(card, b.text), [b.text]);
     // A session this window only reads cannot be branched here: the branch would be made from its file by this process.
     const readOnly = useStore((s) => !!s.session?.following);
@@ -221,12 +240,17 @@ export const Answer = memo(
               className="icon-btn is-small"
               aria-label={t('Branch from here')}
               data-tip={t('Branch from here')}
-              onClick={() =>
+              disabled={branching}
+              aria-busy={branching || undefined}
+              onClick={() => {
+                if (branching) return;
+                setBranching(true);
                 actions
                   .fork(b.key.split(':')[0], 'after')
                   .then(() => toast(t('A new branch starts here; the original conversation is unchanged.'), 'info'))
                   .catch((e) => toast((e as Error).message, 'error'))
-              }
+                  .finally(() => setBranching(false));
+              }}
             >
               <GitBranch size={14} />
             </button>

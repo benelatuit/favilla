@@ -1,11 +1,11 @@
 import type { SettingBasis } from '@favilla/core/types';
 import { useRef, useState, type ReactNode } from 'react';
 import { api } from '../../lib/api';
-import { confirmDialog, settingSaveError, toast, useStore } from '../../lib/store';
+import { confirmDialog, settingSaveError, useStore } from '../../lib/store';
 import { fill, useT } from '../../lib/i18n';
-import { ArrowUp, FilePlus, Trash } from '../icons';
+import { ArrowUp, CaretRight, FilePlus, Trash } from '../icons';
 import { Select } from '../ui/Select';
-import { DetailFoot, Group, Item, LoadError, Loading, Page, PathNote, Row, sep, useView, useSettingDraft } from './Rows';
+import { DetailFoot, Group, Item, LoadError, Loading, Page, PathNote, Row, SessionNote, useView, useSettingDraft } from './Rows';
 
 type Scope = 'global' | 'workspace';
 
@@ -55,6 +55,7 @@ function EntryRow({ e, onToggle }: { e: Entry; onToggle: (on: boolean) => void }
       <input type="checkbox" checked={e.enabled} aria-label={e.name} onChange={(ev) => onToggle(ev.target.checked)} />
       <details>
         <summary>
+          <CaretRight size={11} className="preset-entry-caret" aria-hidden />
           <span className="preset-entry-name">{e.name}</span>
           <span className="mono muted preset-entry-at">
             {e.role} · {where}
@@ -176,15 +177,6 @@ export function PresetSettings() {
     if (picker.current) picker.current.value = '';
     if (file) await call('import', { name: file.name, text: await file.text() });
   };
-  const apply = async () => {
-    if (!session) return;
-    try {
-      await api(`/sessions/${session.meta.id}/reload-rules`, { body: {} });
-      toast(t('The open session now follows the saved rules.'), 'info');
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    }
-  };
   const names = view.global.items.map((p) => ({ value: `lib:${p.name}`, label: p.name }));
   const own = view.workspace.items;
   const here = view.workspace.use;
@@ -200,19 +192,7 @@ export function PresetSettings() {
   const kept = t('A session keeps the preset it started with; sub-agents have none.');
   return (
     <Page title={t('Presets')} lede={lede}>
-      <Group
-        foot={
-          <p className="set-note">
-            {kept}
-            {session && sep(kept)}
-            {session && (
-              <button type="button" className="link" onClick={apply}>
-                {t('Apply to the open session now')}
-              </button>
-            )}
-          </p>
-        }
-      >
+      <Group foot={<SessionNote text={kept} id={session?.meta.id} />}>
         <Row id="preset-here" label={t('This folder uses')} control={<Select value={hereValue} options={hereOptions} onChange={chooseHere} className="is-field" />} />
         <Row id="preset-default" label={t('Default for other folders')} control={<Select value={view.global.use ? `lib:${view.global.use}` : 'none'} options={[{ value: 'none', label: t('No preset') }, ...names]} onChange={(v) => call('use', { name: v.startsWith('lib:') ? v.slice(4) : '' })} className="is-field" />} />
       </Group>

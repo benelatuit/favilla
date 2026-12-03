@@ -1,19 +1,74 @@
 import { createServer } from 'node:http';
+import { channel } from 'node:diagnostics_channel';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../src/types';
 import type { ModelInfo, ResolvedProvider } from '../src/catalog/catalog';
 import type { ProviderCall } from '../src/providers/types';
+import { adapterFor } from '../src/providers';
+import { listenForBrowser } from '../src/net/browser-port';
 import { AnthropicAdapter, toAnthropicMessages } from '../src/providers/anthropic';
 import { OpenAIResponsesAdapter, toResponsesInput, buildBody } from '../src/providers/openai-responses';
 import { fromDisk, forDisk, lighten, release } from '../src/store/pack';
-import { buildChatBody, toChatMessages, ThinkSplitter } from '../src/providers/openai-chat';
+import { OpenAIChatAdapter, buildChatBody, toChatMessages, ThinkSplitter } from '../src/providers/openai-chat';
 import { toGeminiContents, thinkingConfig } from '../src/providers/gemini';
 import { geminiEfforts } from '../src/catalog/catalog';
 import { sendable } from '../src/context/prune';
 
 const t = 0;
 const user = (text: string, extra: Partial<Message> = {}): Message => ({ id: 'u', role: 'user', origin: 'user', parts: [{ type: 'text', text }], time: t, ...extra });
+
+it.each(['anthropic', 'gemini', 'openai-chat', 'openai-responses'] as const)('%s notifies only after the request body is written', async api => {
+  const events: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume().on('end', () => res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"fixture"}}'));
+  });
+  const baseUrl = `http://127.0.0.1:${await listenForBrowser(server)}`;
+  const wire = channel('undici:request:bodySent');
+  const written = (event: unknown) => {
+    const { request } = event as { request: { origin: string; method: string } };
+    if (String(request.origin) === baseUrl && request.method === 'POST') events.push('body');
+  };
+  wire.subscribe(written);
+  try {
+    const call = { provider: { id: api, keys: ['fixture'], proxy: false, baseUrl },
+      model: { id: 'fixture', efforts: ['off'], quirks: {} }, effort: 'off', system: 'S', tools: [], maxOutputTokens: 32,
+      sessionId: 's', turnId: 't', turnStart: 0, messages: [user('go')], signal: AbortSignal.timeout(5000),
+      onRequestSent: () => events.push('notify') } as unknown as ProviderCall;
+    await expect(adapterFor(api).stream(call, () => {})).rejects.toThrow();
+    expect(events).toEqual(['body', 'notify']);
+  } finally { wire.unsubscribe(written); server.close(); }
+});
+
+it.each(['anthropic', 'gemini', 'openai-chat', 'openai-responses'] as const)('%s sends the model limit only where needed and honors a smaller cap', async api => {
+  const bodies: Record<string, any>[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    bodies.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"fixture"}}');
+  });
+  const baseUrl = `http://127.0.0.1:${await listenForBrowser(server)}`;
+  try {
+    const call = { provider: { id: api, keys: ['fixture'], proxy: false, baseUrl },
+      model: { id: 'fixture', efforts: ['high'], maxOutput: 65_536, quirks: { anthropicThinking: 'budget' } },
+      effort: 'high', system: 'S', tools: [], sessionId: 's', turnId: 't', turnStart: 0, messages: [user('go')],
+      signal: AbortSignal.timeout(5000) } as unknown as ProviderCall;
+    for (const maxOutputTokens of [undefined, 4096, 1024]) {
+      await expect(adapterFor(api).stream({ ...call, maxOutputTokens }, () => {})).rejects.toThrow();
+    }
+    const key = api === 'gemini' ? 'maxOutputTokens' : api === 'openai-responses' ? 'max_output_tokens' : 'max_tokens';
+    const fields = bodies.map(body => api === 'gemini' ? body.generationConfig : body);
+    expect(fields).toHaveLength(3);
+    if (api === 'gemini' || api === 'openai-responses') expect(fields[0]).not.toHaveProperty(key);
+    else expect(fields[0][key]).toBe(65_536);
+    expect(fields.slice(1).map(b => b[key])).toEqual([4096, 1024]);
+    if (api === 'anthropic') {
+      expect(fields[1].thinking.budget_tokens).toBe(1024);
+      expect(fields[2]).not.toHaveProperty('thinking');
+    }
+  } finally { server.close(); }
+});
 
 it('replays signed thinking on the first Anthropic request and recognizes errors from the loaded SDK', async () => {
   let messages: unknown;
@@ -380,11 +435,15 @@ describe('OpenAI Responses replay', () => {
       turnStart: 0,
       signal: new AbortController().signal,
     } as ProviderCall;
+    const saved = JSON.stringify(history);
     const body = buildBody(call) as any;
     expect(body.store).toBe(false);
     expect(body.include).toContain('reasoning.encrypted_content');
-    // Without a cache key of its own the session's id keeps the prompt cache across its requests.
+    // One cache key per session: every request of a conversation lands on the same cache.
     expect(body.prompt_cache_key).toBe('sess');
+    expect(buildBody({ ...call, cacheKey: 'group' }).prompt_cache_key).toBe('group');
+    expect(body.instructions).toBe('S');
+    expect(JSON.stringify(body.input)).toBe(JSON.stringify(toResponsesInput(history, 'openai')));
     expect(body.max_output_tokens).toBe(1000);
     expect(body.tools[0]).toMatchObject({ type: 'custom', name: 'apply_patch', format: { type: 'grammar', syntax: 'lark' } });
     expect(body.reasoning).toEqual({ effort: 'medium', summary: 'auto' });
@@ -394,6 +453,7 @@ describe('OpenAI Responses replay', () => {
     // Copy sites are left out of the hosted search while the provider takes the filter.
     const filtered = buildBody({ ...call, hostedSearch: true, hostedSearchBlocked: ['qastack.com', 'it-swarm.com'] }) as any;
     expect(filtered.tools.at(-1)).toEqual({ type: 'web_search', filters: { blocked_domains: ['qastack.com', 'it-swarm.com'] } });
+    expect(JSON.stringify(history)).toBe(saved);
   });
 
   it('replays the provider\'s own web search calls as they came', () => {
@@ -649,4 +709,154 @@ describe('gemini thinking levels', () => {
     expect(thinkingConfig(call(['low', 'medium', 'high'], 'xhigh'))).toEqual({ thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } });
     expect(thinkingConfig(call(['minimal', 'low', 'medium', 'high'], 'minimal'))).toEqual({ thinkingConfig: { thinkingLevel: 'minimal', includeThoughts: true } });
   });
+});
+
+it('stitches relay tool-call deltas that increment index per chunk and replays reasoning_details verbatim', async () => {
+  const sseChunks = [
+    { choices: [{ index: 0, delta: { role: 'assistant', reasoning_details: [{ index: 0, type: 'reasoning.encrypted', data: 'ENC_EXACT_1', signature: 'SIG_CHAT_1' }], reasoning_content: 'Plan two shell calls.' }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'shell:0#a1', type: 'function', function: { name: 'shell', arguments: '{"command":"echo' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: 'call_frag1', type: 'function', function: { arguments: ' hello","description":"say' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 2, id: 'call_frag2', type: 'function', function: { arguments: ' hi"}' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 3, id: 'shell:1#b2', type: 'function', function: { name: 'shell', arguments: '{"command":"pwd' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 4, id: 'call_frag3', type: 'function', function: { arguments: '"}' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+  ];
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const c of sseChunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const adapter = new OpenAIChatAdapter();
+    const call = {
+      provider: { id: 'proxy', name: 'proxy', auth: 'none', keys: [], proxy: false, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
+      model: { id: 'model-max', vision: false, efforts: [], quirks: { reasoningField: 'reasoning_details', reasoningEcho: 'all' } },
+      effort: 'off',
+      system: 'S',
+      tools: [],
+      maxOutputTokens: 256,
+      turnStart: 0,
+      messages: [user('Run both.')],
+      signal: new AbortController().signal,
+    } as unknown as ProviderCall;
+    const res = await adapter.stream(call, () => {});
+    const calls = res.parts.filter((p) => p.type === 'tool_call');
+    expect(calls).toEqual([
+      { type: 'tool_call', id: 'shell:0#a1', name: 'shell', input: { command: 'echo hello', description: 'say hi' }, raw: '{"command":"echo hello","description":"say hi"}' },
+      { type: 'tool_call', id: 'shell:1#b2', name: 'shell', input: { command: 'pwd' }, raw: '{"command":"pwd"}' },
+    ]);
+    const replayed = toChatMessages({
+      ...call,
+      messages: [
+        user('Run both.'),
+        { id: 'a1', role: 'assistant', time: t, parts: res.parts },
+        { id: 'r1', role: 'user', origin: 'tool', time: t, parts: [{ type: 'tool_result', callId: 'shell:0#a1', name: 'shell', content: 'hello' }, { type: 'tool_result', callId: 'shell:1#b2', name: 'shell', content: '/tmp' }] },
+        user('Next'),
+      ],
+    }) as any[];
+    expect(replayed[2].reasoning_details).toEqual([{ index: 0, type: 'reasoning.encrypted', data: 'ENC_EXACT_1', signature: 'SIG_CHAT_1' }]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('gemini forwards extension extraBody fields like safetySettings without overwriting core keys', async () => {
+  const bodies: Record<string, any>[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    bodies.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"fixture"}}');
+  });
+  const baseUrl = `http://127.0.0.1:${await listenForBrowser(server)}`;
+  try {
+    const safetySettings = [{ category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' }];
+    const call = {
+      provider: { id: 'gemini', name: 'gemini', keys: ['fixture'], proxy: false, baseUrl },
+      model: { id: 'gemini-3-flash', efforts: ['low'], maxOutput: 8192, quirks: {} },
+      effort: 'low',
+      system: 'Keep me intact',
+      tools: [],
+      maxOutputTokens: 1024,
+      sessionId: 's',
+      turnId: 't',
+      turnStart: 0,
+      messages: [user('hi')],
+      options: { extraBody: { safetySettings, systemInstruction: { parts: [{ text: 'hijack' }] } } },
+      signal: AbortSignal.timeout(5000),
+    } as unknown as ProviderCall;
+    await expect(adapterFor('gemini').stream(call, () => {})).rejects.toThrow();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].safetySettings).toEqual(safetySettings);
+    expect(bodies[0].systemInstruction).toEqual({ parts: [{ text: 'Keep me intact' }] });
+  } finally {
+    server.close();
+  }
+});
+
+it('llamacpp sends graded reasoning_effort when supported, omits it when off or ungraded, and replays reasoning verbatim', () => {
+  const gradedModel = {
+    id: 'inkling-2-mini',
+    efforts: ['off', 'minimal', 'low', 'medium', 'high', 'max'],
+    maxOutput: 8192,
+    quirks: { thinkingParam: 'llamacpp' as const },
+  };
+  const ungradedModel = {
+    id: 'qwen3-local',
+    efforts: ['off', 'high'],
+    maxOutput: 8192,
+    quirks: { thinkingParam: 'llamacpp' as const },
+  };
+  const priorAssistant = {
+    id: 'a1',
+    role: 'assistant' as const,
+    parts: [
+      {
+        type: 'reasoning' as const,
+        text: 'Step 1 exact thought trace.',
+        details: [{ index: 0, type: 'reasoning.encrypted', data: 'LLAMA_ENC_9', signature: 'LLAMA_SIG_9' }],
+      },
+      { type: 'tool_call' as const, id: 'call_1', name: 'read', raw: '{"paths":["ring.go"]}', input: { paths: ['ring.go'] } },
+    ],
+  };
+  const toolReply = {
+    id: 'u2',
+    role: 'user' as const,
+    parts: [{ type: 'tool_result' as const, callId: 'call_1', content: '1\tpackage ring' }],
+  };
+  const makeCall = (model: typeof gradedModel, effort: ProviderCall['effort'], quirksExtra: Record<string, unknown> = {}) =>
+    ({
+      provider: { id: 'local', name: 'Local', keys: [], proxy: false, local: true, baseUrl: 'http://127.0.0.1:1234/v1' },
+      model: { ...model, quirks: { ...model.quirks, ...quirksExtra } },
+      effort,
+      system: 'sys',
+      tools: [],
+      sessionId: 's',
+      turnId: 't',
+      turnStart: 0,
+      messages: [user('fix ring.go'), priorAssistant, toolReply],
+      signal: AbortSignal.timeout(5000),
+    }) as unknown as ProviderCall;
+
+  const lowBody = buildChatBody(makeCall(gradedModel, 'low'));
+  expect(lowBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+  expect(lowBody.reasoning_effort).toBe('low');
+  expect((lowBody.messages as Record<string, unknown>[])[2].reasoning_content).toBe('Step 1 exact thought trace.');
+
+  const ultraBody = buildChatBody(makeCall(gradedModel, 'ultra'));
+  expect(ultraBody.reasoning_effort).toBe('max');
+
+  const offBody = buildChatBody(makeCall(gradedModel, 'off'));
+  expect(offBody.chat_template_kwargs).toEqual({ enable_thinking: false });
+  expect(offBody).not.toHaveProperty('reasoning_effort');
+
+  const ungradedBody = buildChatBody(makeCall(ungradedModel, 'high'));
+  expect(ungradedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+  expect(ungradedBody).not.toHaveProperty('reasoning_effort');
+
+  const detailsMessages = toChatMessages(makeCall(gradedModel, 'low', { reasoningField: 'reasoning_details', reasoningEcho: 'all' })) as Record<string, unknown>[];
+  expect(detailsMessages[2].reasoning_details).toEqual([
+    { index: 0, type: 'reasoning.encrypted', data: 'LLAMA_ENC_9', signature: 'LLAMA_SIG_9' },
+  ]);
 });

@@ -1,211 +1,59 @@
 ---
 name: paint
-description: Painting pictures, illustrations, textures and page or game art by hand-drawn means with Favilla's paint tool (pencil, ink, watercolour, gouache, pastel, charcoal; hatching, washes, splatter; hair, fur, grass, leaves and form shading made in numbers; seamless tiles), and retouching existing pictures. Read it before the first paint call.
+description: Painting pictures, illustrations, landscapes, character art, seamless textures, printmaking plates, and clean background cutouts on a layered canvas. Read before calling paint; open refs/*.md inside this skill folder only for characters/drapery, 2D/3D architecture, or UI printmaking.
 ---
 
-# Painting with the paint tool
+# Painting with `paint`
 
-The paint tool turns a description into a picture painted with real media on paper. Use it for pictures that should
-look made by hand: illustrations, characters and creatures, scenes and backgrounds, paper and textures that repeat; to
-retouch a picture (crop, levels, colour, grain, painting over it); and to cut a picture out of its ground.
+`paint` runs a layered Studio canvas (`s.*` scripts and/or declarative `items`) and returns both the saved PNG and a compact visual inspection sheet (full frame, 3-value squint, horizontal mirror, and auto-loupe crops). Work like a visual director and painter: lock silhouette, value hierarchy, and light direction first, keep peripheral planes calm (`画三省七`), and never stamp stock templates or unrequested text onto the canvas.
 
-Pick the means by what the picture is for:
+## Modular reference cards (open with `read` only when your scene needs them)
 
-| The picture | Made with |
-|---|---|
-| Interface icons: buttons, menus, states | the icon set the project uses, else one SVG icon library; never painted, never emoji |
-| Charts, diagrams, data, interface chrome, anything that moves or must stay editable | code: CSS, SVG, canvas |
-| A logo | the project's own file; a new one as SVG with real type |
-| A photo of a real thing | a real photo; a painting never stands in for one |
-| Illustrations, characters, scenes, spot art | paint |
-| Painted art that also carries titles, captions or labels | paint the art without words (save to scratch), set real HTML/CSS type over it in a scratch HTML file, and export with `browser(url, width, height, out)` |
-| A surface that repeats: paper, cloth, stone, grain | a small tile painted with `tile: true`; never noise made by CSS or SVG |
-| A picture whose ground has to go | `paint(cut: ...)`, one call |
+- **`refs/anatomy-drape.md`**: Living 3D character proportions, anatomical musculature & cranial landmarks (`s.mannequin`, `m.volumes`, `m.headFrame`), limb/hair/prop sweeps (`s.sweep`), gravity/wind cloth & joint compression folds (`s.drape` with `joints`/`pinch`), continuous wet/dry calligraphy (`s.ink`), hands (`s.hand`), creatures (`s.creature`, `s.flock`), and `2.5D` volumetric relighting (`s.light3d`, `s.relight`).
+- **`refs/world-3d.md`**: 2D perspective planes & joinery (`s.persp`), projective 4-corner micro-materials (`s.material`: `masonry`, `shingle`, `bark`, `foliage`, `waterRipple`, `woven`), perspective blue-noise prop instancing (`s.scatter`), and z-buffered 3D camera primitives (`s.cam3d`).
+- **`refs/print-ui.md`**: Seamless paper/linen/mineral stocks (`s.stock`), copperplate/woodcut engraving (`s.engrave`), Risograph halftone (`s.halftone`), letterpress ink bite (`s.inkpress`), photo/diffusion UI harmonization (`s.gradeForUi`), and CSS crop salience (`s.focalPoint`).
+- **Pixel art (`pixel` skill)**: For integer-grid sprites, pixel scenes, tilesets, or pixel wallpapers, read `<skills>/pixel/SKILL.md` and pass `pixel: true`.
 
-Hand-made marks on a page (washes behind headings, brush underlines, splatter) belong only where the page's own world is
-made by hand, never on a tool or a dashboard.
+## 1. Visual conception before brushwork
 
-## The loop
+1. **Choose the right visual tradition (and medium)**: Reject generic centered postcards. Commit to one clear 2D visual language suited to the subject — sun-washed plein-air gouache, bold graphic poster / woodblock silhouette, moody chiaroscuro / theatrical anime `美術ボード`, calligraphic ink-wash with generous negative space, or tactile editorial print. (When an ask calls for real 3D worlds/shaders or crisp vector motion graphics rather than 2D raster painting, build directly in Three.js/GLSL or SVG/Anime.js instead of forcing `paint`.)
+2. **3-value readability & focal contrast**: Squint at the `3-value` thumbnail. Place your highest value contrast, sharpest edge, and richest color accent (`~10%` of canvas) at the single story focal point; let `~70%` of the canvas breathe in cohesive muted/dominant tones and `~20%` in supporting hues.
+3. **Zero unrequested lettering**: Paint pure imagery. Never bake titles, subtitles, watermarks, or poetic captions onto a canvas unless explicitly asked; when a poster genuinely requires crisp typography over painted art, reserve clean tonal space in `paint` and set HTML/CSS type via `browser(..., out: "poster.png")` from scratch.
 
-A canvas lives with Favilla between calls, by name, outside the project: no document file, and nothing is sent twice.
+## 2. Fast, cache-friendly layer workflow (`2–4` calls total)
 
-1. Start it: `paint(canvas: "fox", doc: <size, paper, layers>)`, with the big shapes only.
-2. Look at the picture and the check sheet; the grid every 50 px gives coordinates.
-3. Send related marks together on one named layer. Put details that you may need to move on their own layer.
-   To paint behind an existing subject, use `layer: "shadow", below: "fox", items: [...]`. The subject stays intact.
-4. Fix what is wrong: `mode: replace` on a layer, `remove: ["#12", "old layer"]`, `undo: 1`. Each item has a number,
-   reported when it is added.
-5. Check the silhouette in the full view. Use `look: [x, y, w, h]` on a contact edge or an overlap before adding detail.
-   Place edits in the original canvas coordinates, not the enlarged picture's pixels.
-6. When it is good, `out: "public/fox.png"` writes the picture into the project (and keeps writing there). Before
-   that nothing lands in the project.
+Every named layer (`layers: [{ name, script, blend?, opacity?, lightWrap?, clip? }]`) caches in RAM on `canvas: "id"`. Always pass `out: "path/to/art.png"` on your first call so disk stays updated:
 
-`doc` starts the canvas over, so use it once. A project that keeps its art as documents can still paint a file with
-`path`.
+1. **Call 1 — Ground, atmosphere, micro-materials & primary masses**: Set `size: [W, H]`, `seed`, optional `paper: { type: "cold-press"|"hot-press"|"rough"|"linen"|"none", color }`, and batch sky, terrain, architecture, scattered props (`s.scatter`), and primary subject block-in together (`inspect: true` when you want the 4-up diagnostic sheet).
+2. **Call 2 — Volumetric `2.5D` lighting, focal craft & atmosphere**: Run `s.light3d(...)` on solid/character layers for unified key/sky-bounce/rim/crevice-AO, add cast light (`s.projectLight`, `s.dapple`, `s.rays`), water reflections (`s.water`), `lightWrap`, and medium-matched `adjust`.
+3. **Surgical edits (`0` re-render of lower layers)**: Replace or insert one layer via `paint(canvas: "id", layer: "hero", mode: "replace", script: "...", out: "...")`. Zoom into hands, faces, or joinery with `look: [x, y, w, h]`, or roll back cleanly with `paint(canvas: "id", restore: "best", out: "...")`.
 
-## How a picture gets detail
+## 3. Core Studio API (`s.*` inside `script`)
 
-Detail comes from layers of work, from large to small, never from one big document:
+Inside any layer `script` (`s` is the Studio facade; `s.W`, `s.H`, `s.ctx`, `s.rand(min, max)`, `s.pins` are live):
 
-1. **Big shapes**, flat: a `fill: flat` for each mass. Name each outline once under `shapes` and refer to it as
-   `path: "@name"`, so the mass, its texture, its shading and its shadow all follow one silhouette. Get the silhouette
-   and the composition right before anything else; look at it small. Things stand on the ground: a figure's feet or base
-   overlap what it stands on, and a `cast` shadow joins them.
-2. **Light and form**: pick one light for the whole picture and give each mass a `shade` with its form (a head and a
-   stone are spheres, a trunk and a limb are cylinders, a dress is folds). Use `texture` for wood, stone, bark, cloth,
-   water and sky.
-3. **Surface in numbers**: `strands` for fur, hair, grass and feathers, following the form; `scatter` for leaves,
-   petals, pebbles, stars and drops. Layer them: dark underneath, mid tones, a few light ones on top. Thousands of marks
-   cost a line. Give a surface layer `clip: LAYER` to keep it on the mass below it.
-4. **Small things, drawn properly**: eyes, noses, hands, flowers, buckles. Draw each in a `group` in its own frame
-   (say 100 px across around 0,0), then place it with `at`, `rotate` and `scale`. A thing that repeats goes in `symbols`
-   and is placed with `use`.
-5. **Accents**: a few strong dark lines (`brushpen`, `ink`), the brightest lights last, and a whole-picture `adjust`.
-   Look at the small things with `look` and fix them.
+- **Color & pigment**:
+  - `s.pigment(hexA, hexB, t)` — subtractive Kubelka-Munk pigment mix (yellow + ultramarine -> olive green, never dead grey).
+  - `s.mix(hexA, hexB, t)` / `s.color(hex, alpha)` — clean value, temperature, and alpha control.
+- **Sky washes, clouds, terrain & water**:
+  - `s.wash({ from: [0, 0], to: [0, s.H], stops: [[0, "#3b6598"], [0.65, "#9ec2dc"], [1, "#efe5d4"]] })` (or `s.wash(polyPts, { from, to, stops })`) — atmospheric or planar wash.
+  - `s.cloud({ at: [x, y], w, h, light: [lx, ly], lit, shadow, belly, glow, wisps, puffs })` — cumulus/stratus volume with shaded base, translucent rim, and wind-frayed wisps.
+  - `s.ridge({ profile: [[x, y], ...], baseY, lit, shadow, ridgeBias, snow, mist })` — faceted mountain/cliff planes (auto-registers rock normals in `s.relief`).
+  - `s.meadow({ y0, y1, farColor, nearColor, mounds, clumps, flowers, light, path })` & `s.water({ y, horizon, deep, shallow, ripple, sun: [sx, sy], sparkle, shore })`.
+- **Brushwork, wet/dry calligraphy, micro-materials & blue-noise scatter**:
+  - `s.fill(ptsOrPath, { color, rough, opacity, blend, inflate, bevel, z })` — organic mass silhouette; pass `inflate: 0.35` (or `bevel: 14`, `z`) when lighting with `s.light3d`.
+  - `s.ink(pts, { color, width, taper: 0.18, broken: 0.35, dry: 0.25, light: "upper-left" })` — continuous variable-pressure calligraphy ribbon that swells in tight turns/shadows and tapers to dry-brush filaments on sunlit grazing edges (never dashed lines); `s.stroke(pts, { autoTrace: 0.65, broken: 0.25 })` also supports `色トレス` local pigment tracing.
+  - `s.brush(pts, { media: "gouache"|"watercolor"|"oil"|"ink"|"charcoal"|"pastel", color, width, pressure, bristle, dry, broken })`, `s.knife(pts, opts)`, `s.dabs(regionOrSpec, opts)`, `s.foliage(opts)`, `s.ribbon(pts, opts)`, `s.locks(spine, opts)`.
+  - `s.paintField(boxOrPoly, (x, y, u, v) => [r, g, b, a])` & `s.overpaint(boxOrPoly, { length: 16, width: 4, filaments: 4, jitter: 0.08, preserveEdges: true })` — two-pass painterly craft: lay a continuous analytical light/material field (or base shapes), then resample its exact colors with curved multi-filament bristles tangent to local contours so cliffs, clouds, water, and architecture share one hand-brushed surface without muddying silhouettes.
+  - `s.impasto({ strength: 0.45, light: [-0.7, -0.7], weave: 0.35 })` (or `adjust: { impasto: 0.45 }`) — directional pigment-ridge catchlights and subtle linen weave over finished brushwork.
+  - `s.material(target, kind, opts)` — procedural micro-relief (`"foliage"` | `"bark"` | `"masonry"` | `"shingle"` | `"woven"` | `"waterRipple"`) clipped to a rect `[x, y, w, h]`, polygon, 4-corner perspective quad (true 3D projective homography), or `s.material("woven", opts)` over current layer alpha.
+  - `s.scatter(region, { count: 40, horizonY, farScale: 0.22, nearScale: 1, avoid: [[cx, cy, r]], wind: [wx, wy], seed }, (item, i) => { ... })` — deterministic blue-noise perspective instancing sorted back-to-front by `y` (`item = { x, y, scale, depth, fog, lean, angle, rand }`), saving huge manual loop boilerplate.
+  - Cross-layer anchors: `s.pin("lantern", [x, y])` saves a landmark across cached layers (`s.mannequin(id, ...)` auto-pins `id.joint`); read via `s.at("id.joint")` or `s.pins`.
+- **`2.5D` volumetric relief lighting, atmosphere & finish**:
+  - `s.light3d({ azimuth: "upper-left", altitude: 38, key: { color: "#fff2d6", intensity: 0.42 }, bounce: { color: "#6e8bb8", intensity: 0.18 }, rim: { color: "#fff7e8", intensity: 0.3 }, ao: 0.34, shadow: 0.22, sss: 0.12, specular: 0.16 })` — lights the layer's accumulated `2.5D` normals & depth (`s.mannequin`, `s.sweep`, `s.drape`, `s.ridge`, `s.foliage`, `s.material`, `s.fill({ inflate })`, `s.relief.dome/poly`) while preserving dark ink lines.
+  - `s.projectLight(...)`, `s.dapple(...)`, `s.rays(...)`, `s.mist(...)`, `s.glaze(...)`, `s.motes(...)`, layer `lightWrap: 0.3`, and medium-matched document `adjust`.
 
-Curves: write `path: "M 120 300 C 200 180, 340 180, 420 300"`. It is shorter than points and comes out smooth. Give
-pressure as a list along the stroke: `pressure: [0.2, 1, 0.3]`.
+## 4. Declarative items & 1-call cutouts
 
-## A canvas, step by step
-
-```yaml
-# paint(canvas: "stone", doc:)
-size: [800, 600]
-seed: 4                 # another seed, another hand
-paper: { type: cold-press, color: "#efe7d6" }
-shapes:                 # one outline, named once, used by everything that follows it
-  rock: "M 240 440 C 230 330, 330 250, 420 255 C 520 260, 590 340, 570 445 Z"
-layers:
-  - name: ground
-    items:
-      - { fill: flat, rect: [0, 420, 800, 180], color: "#5d6b3a" }
-      - { strands: grass, rect: [0, 430, 800, 170], count: 1800, length: [14, 34], colors: ["#3c5226", "#5f7a34", "#8aa04a"], size: [1, 2.2] }
-  - name: shadow
-    items:
-      - { cast: true, path: "@rock", light: upper-left, strength: 0.5, blur: 8 }
-  - name: stone
-    items:
-      - { fill: flat, path: "@rock", color: "#7d7a70" }
-      - { texture: stone, path: "@rock", color: "#5a5850", color2: "#a5a297", scale: 24, strength: 0.7 }
-      - { shade: true, path: "@rock", form: sphere, light: upper-left, color: "#262234", strength: 0.7 }
-```
-
-```yaml
-# paint(canvas: "stone", layer: "moss", clip: "stone", items:)   clip keeps it on the stone
-- { scatter: dot, ellipse: [380, 290, 130, 40], count: 500, size: [3, 7], colors: ["#4f6a2a", "#6f8a35", "#90a848"], light: upper-left }
-- { strands: fur, ellipse: [380, 285, 125, 34], count: 600, length: [4, 9], direction: up, colors: ["#3f5a22", "#7f9a3a"], size: [0.8, 1.5] }
-```
-
-## Media
-
-- pencil, graphite: sketch lines and soft shading; they catch the paper's tooth. Sizes 2-8.
-- Ink, pen and brushpen draw crisp lines. Brushpen widens with pressure and leaves gaps in fast, light strokes.
-- marker, highlighter: flat strokes that darken where they overlap.
-- Watercolor draws wet strokes with pigment concentrated along a distinct edge. Use `fill: wash` for larger areas.
-- Gouache and oil cover the layer below and leave bristle streaks. Pastel, chalk, charcoal and crayon leave dry, grainy marks.
-- airbrush, soft: soft glows and shadows; eraser takes paint away.
-
-`taper` thins the ends of a stroke. `tremor` controls drift along the stroke. Set it to `0` for no drift.
-
-## Fills
-
-hatch and crosshatch (angle, spacing, brush, pressure), scribble, stipple (even dots), splatter (drops of all sizes),
-wash (one wet area in one colour or from `color` to `to`, with `direction` in degrees such as `90` for down or a word
-such as `down`, `up`, `left`, `right`, `upper-left`), flat (opaque paint with an uneven edge, for masses that cover
-what is below). Each takes `region` (a polygon or a path) or a shape (`ellipse`, `circle`, `rect`); without one it covers
-the whole picture.
-
-## Type on a painted picture
-
-`paint` draws marks, washes and textures. Set letters and numbers in HTML after painting. Keep lettering off the canvas and use the browser tool for export without shell scripts for font parsing or headless rendering. When a finished PNG needs titles, captions, dates or callout labels over
-hand-painted illustration:
-
-1. Paint the illustration **without words** on a canvas, reserving clean tonal space where the type will sit, and write
-   the painted art to the session's scratch folder (`out: "<scratch>/art.png"`).
-2. Write a small HTML file in the scratch folder sized to exact `[W, H]` (`html, body { margin: 0; width: Wpx; height: Hpx; overflow: hidden; position: relative; }`),
-   place `<img src="art.png" style="position:absolute;inset:0;width:100%;height:100%">`, and set the words in real
-   HTML/CSS fonts (`serif` / Songti / Mingti for literary print, crisp sans for notes) with generous margins and clear
-   figure-ground contrast.
-3. Export the exact `1×` `W×H` PNG into the project in one call:
-   `browser(url: "<scratch>/compose.html", width: W, height: H, out: "poster.png")`. Keep intermediate files in scratch so
-   only the requested deliverables land in the project.
-
-## Marks in numbers
-
-- **strands**: `hair` follows a guide curve `along` (`spread` is how wide the lock is); `fur` and `grass` grow out from
-  `along` (`side: left` or `right`) or rise from a region in a `direction`. `count`, `length [min, max]`, `size`,
-  `colors`, `curl`, `jitter` (degrees). Up to 6000.
-- **scatter** places `leaf`, `petal`, `stone`, `dot`, `star`, `dash`, `blade` or `drop` in a region or `along` a path.
-  Set `count` or `density`, `size [min, max]`, `colors` and `outline {color, size}`. `rotate` accepts a number, `[min, max]`, `flow` or `along`. `light` names the lighter side. To scatter your own shape, place a symbol with `use` several times.
-- **shade**: `form: sphere | cylinder | cone | plane | fold` on a region or shape, lit from `light` (a word such as
-  `upper-left`, an angle, or `[x, y]`). `axis` (degrees) for a cylinder or folds, `folds` (how many), `color` (of the
-  shadow: a dark, cool one), `strength`, `core` (the band where the form turns), `reflect` (light bounced into the
-  shadow), `highlight` (a colour, or false), `shine`, `method: soft` (a wash) or `hatch` (lines that follow the shadow).
-- **cast**: a shadow on the ground from a shape, on a layer below the thing that casts it. `light`, `ground` (the y of
-  its base), `squash`, `blur`, `strength`.
-- **texture**: `wood`, `stone`, `marble`, `bark`, `cloth`, `clouds`, `water`, `grain`, between `color` and `color2`, at a
-  `scale` and rotated by `angle`. `byValue: true` lets the paper show through lighter areas, as in clouds over a sky.
-
-## Textures that repeat
-
-`tile: true` paints so the picture repeats without seams. The check sheet shows it 2×2. Keep tiles small (256 to
-512 px) and their marks even; a single big feature repeats visibly.
-
-```yaml
-size: [384, 384]
-tile: true
-paper: { type: kraft }
-layers:
-  - items:
-      - { fill: crosshatch, brush: pencil, color: "#4a3a28", angle: 25, spacing: 14, size: 2, pressure: 0.4 }
-      - { fill: splatter, brush: ink, color: "#2b241d", size: 4, density: 0.4 }
-```
-
-## Retouching a picture
-
-Place the image item on a separate layer and adjust that layer. Add paint on the layers above it.
-
-```yaml
-size: [1600, 1000]
-layers:
-  - name: photo
-    items: [{ image: photo.jpg, fit: cover }]
-    adjust: { levels: { black: 12, white: 245, gamma: 1.05 }, warmth: 0.15, saturation: -0.1 }
-  - name: shadow
-    blend: multiply
-    items: [{ stroke: airbrush, color: "#3b2f4a", size: 220, opacity: 0.5, points: [[200, 900, 0.8], [1400, 920, 0.8]] }]
-adjust: { grain: 0.04, vignette: 0.25 }
-```
-
-## Cutting a picture out of its ground
-
-One call does it, with no canvas or document:
-
-```
-paint(cut: "art/fox-on-magenta.png", out: "public/fox.png", trim: true)
-```
-
-It shows the cutout on white, on near-black and on a checkerboard, where a fringe of the old ground or a hole in the
-subject shows. Cut again with another `tolerance`, `soft` or `key` until it is clean. Never write a script of your own
-for this. Inside a painting, `key` on an image item does the same: `key: auto` for the colour its border shares, or a colour (`"#ff00ff"`).
-What is near the key by hue (darkened under a shadow too) and reaches the border goes; the edge fades and has the key
-un-mixed from it, so no fringe of the old ground stays. `flood: false` also takes the key out of holes inside the
-subject; `tolerance` (0.12) and `soft` (0.08) widen what counts as ground and the fading band; `edge` (2 px) is how
-deep the un-mixing reaches. With `paper: { type: none }` and no background the output is the cutout itself, a PNG
-with a clear ground, ready for a page or a game.
-
-```yaml
-size: [800, 800]
-paper: { type: none }
-layers:
-  - items: [{ image: sprite-on-magenta.png, fit: contain, key: auto }]
-```
-
-A subject in the key's own colour cannot be cut this way: give it a ground of another colour first.
-
-## Making it look made by hand
-
-- One light for the whole picture; shadows in a cooler, darker colour, never grey.
-- Marks of different weights: a few strong lines, more light ones.
-- Paper shows through: leave light areas unpainted rather than painting them white.
-- Look at the picture at full size before calling it done, and again small, as it will be seen.
+- **Declarative `items`** remain available alongside `script` (`fill`, `shade`, `texture`, `strands`, `scatter`, `cast`, `image`).
+- **Clean background cutout (`1` call)**: `paint(cut: "raw/subject.png", out: "assets/subject.png", trim: true, tolerance: 0.12, soft: 0.08)`.

@@ -15,7 +15,7 @@ const { dataKey, fakeKeyStores, importRecoveryKey, isSealed, keyPlace, openLines
 const { SessionStore } = await import('../src/store/sessions');
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-const meta = (id: string, cwd: string): SessionMeta => ({ id, title: id, cwd, created: 1, updated: 1, provider: 'openai', model: 'gpt-6-luna', effort: 'medium', mode: 'build', profile: 'codex' });
+const meta = (id: string, cwd: string): SessionMeta => ({ id, title: id, cwd, created: 1, updated: 1, provider: 'chatgpt', model: 'gpt-6-luna', effort: 'medium', mode: 'build', profile: 'codex' });
 const user = (id: string, text: string): Message => ({ id, role: 'user', origin: 'user', time: 1, parts: [{ type: 'text', text }] }) as Message;
 
 describe('sealing data at rest', () => {

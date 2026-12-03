@@ -1,7 +1,8 @@
 import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
 import { attachFiles, compose, Composer } from '../src/components/Composer';
-import { ChangesView } from '../src/components/ChangesView';
+import { openChanges } from '../src/components/ChangesView';
+import { openFile } from '../src/components/FileView';
 import { ChildSheet } from '../src/components/ChildSheet';
 import { POINTED } from '../src/components/Preview';
 import { QuestionPrompt } from '../src/components/Prompts';
@@ -14,6 +15,7 @@ import '../src/themes/nightshift.css';
 import '../src/styles/timeline.css';
 import '../src/styles/controls.css';
 import '../src/styles/changes.css';
+import shellStyles from '../src/styles/shell.css?raw';
 import { Timeline } from '../src/components/Timeline';
 import { WorkPanel } from '../src/components/WorkPanel';
 import { openFind, search, showBlock } from '../src/lib/find';
@@ -33,16 +35,24 @@ const message = (id: string, text: string): Message => ({ id, role: 'assistant',
 
 function view(id: string, history: Message[], replaces?: string[]): SessionView {
   return {
-    meta: { id, replaces, cwd: '/project', title: id, provider: 'fake', model: 'm', mode: 'build' },
-    messages: history, status: 'idle', activeStart: 0, turns: [], model: { id: 'm', efforts: [] },
+    meta: { id, replaces, created: 1, updated: 2, cwd: '/project', title: id, provider: 'fake', model: 'm', mode: 'build' },
+    messages: history, status: 'idle', activeStart: 0, todos: [], turns: [], model: { id: 'm', efforts: [] },
     pending: { permissions: [], questions: [], plans: [] },
     usage: { contextTokens: 400, contextWindow: 128000, compactAt: 96000, totalInput: 0, cacheRead: 0, totalOutput: 0, requests: 0 },
     live: { draft: null, turnStarted: null, running: [], children: [] },
   } as unknown as SessionView;
 }
 
+/** Turns as a person reads them on a phone: a question, and an answer of a few paragraphs. */
+const reading = (name: string, count: number) => Array.from({ length: count }, (_, i): Message[] => [
+  { id: `${name}-user-${i}`, role: 'user', origin: 'user', time: i, turn: `${name}-${i}`, parts: [{ type: 'text', text: `Question ${i}: how does the part of the build that ${i % 2 ? 'packs the styles' : 'checks the types'} work?` }] },
+  { id: `${name}-reply-${i}`, role: 'assistant', time: i, turn: `${name}-${i}`, parts: [{ type: 'text', text: Array.from({ length: 2 + (i % 3) }, (_, p) => `Paragraph ${p + 1} of answer ${i}. ` + 'It reads the sources once, keeps what it found, and writes the output only when something changed. '.repeat(2 + ((i + p) % 3))).join('\n\n') }] },
+]).flat();
+
 const views = {
-  a: view('a', [...messages, message('end-a', 'End of A')]),
+  a: { ...view('a', [...messages, message('end-a', 'End of A')]), turns: ['t1'] },
+  short: view('short', reading('short', 4)),
+  long90: view('long90', reading('long90', 90)),
   b: view('b', [...messages, message('end-b', 'End of B')]),
   replacement: view('replacement', [...messages, message('end-replacement', 'End of replacement')], ['b']),
   child: view('child', [message('child-first', 'Child started')]),
@@ -136,24 +146,65 @@ window.fetch = async (route, init) => {
     if (retryCount === 1) return Response.json({ error: 'temporary failure' }, { status: 503 });
     return Response.json({ content: await retryHold });
   }
+  // A stored picture's bytes, named after its blob; one the server no longer keeps is gone.
+  if (path.startsWith('/blob/')) return path === '/blob/gone' ? Response.json({ error: 'No such blob' }, { status: 404 }) : new Response(`picture ${path.slice(6)}`, { headers: { 'Content-Type': 'image/png' } });
   if (path.endsWith('/send')) {
     sent.push(JSON.parse(String(init?.body)));
     if (rejectSend === 'replaced') return Response.json({ error: 'This session was replaced.', replacementId: 'replacement' }, { status: 410 });
     return rejectSend ? fail() : Response.json({ ok: true });
   }
+  // A file named in an answer: 400 numbered lines, whatever its name, or 2,000 for a long one, coloured off the page.
+  if (path.startsWith('/file?')) {
+    const asked = new URL(path, location.origin).searchParams.get('path')!;
+    const length = asked.includes('long') ? 2000 : 400;
+    return Response.json({ path: `/project/${asked}`, relative: asked, content: Array.from({ length }, (_, i) => `${asked} ${i + 1}`).join('\n'), others: 0 });
+  }
   if (path.startsWith('/sessions/')) return Response.json(views[path.split('/')[2] as keyof typeof views]);
   return Response.json([]);
 };
 
+// The files sent to the colouring worker, by path.
+const coloured: string[] = [];
+const post = Worker.prototype.postMessage;
+Worker.prototype.postMessage = function (this: Worker, message: { path?: string; text?: string }, ...rest: [Transferable[]?]) {
+  if (typeof message?.text === 'string') coloured.push(message.path ?? '');
+  return post.call(this, message, ...(rest as [Transferable[]]));
+} as Worker['postMessage'];
+
+let streaming = 0;
 const fixture = {
-  asks, sent, answered, emit, child, views, getState, getFoldState, compose, showBlock,
+  asks, sent, answered, emit, child, views, getState, getFoldState, compose, showBlock, coloured,
   open: (id: string) => actions.open(id),
   tab: (panelTab: 'changes' | 'context' | 'outline' | 'preview', panel: boolean) => setUi({ panel, panelTab }),
   sheet: () => setUi({ sheet: { sessionId: 'child', title: 'Child' } }),
-  turnChanges: () => setUi({ changesView: { session: 'a', turn: 't1' } }),
+  // As a click on a turn's files does, the keys leave the composer first.
+  turnChanges: (turn = 't1') => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    openChanges('a', turn);
+  },
+  file: (path: string, line?: number) => openFile(path, { line, session: 'a' }),
   status: (status: SessionView['status'], tokens: number) => {
     const session = getState().session!;
     setState({ session: { ...session, status, usage: { ...session.usage, contextTokens: tokens } } });
+  },
+  // Whether the open session's model sees pictures, as the server says of it.
+  vision: (sees: boolean) => {
+    const session = getState().session!;
+    setState({ session: { ...session, model: { ...session.model, vision: sees } } });
+  },
+  // Two commands that ended with exit 1: the user's stop ended one (its view says so), the other failed.
+  commands: () => {
+    const session = getState().session!;
+    const run = (callId: string, command: string, stopped: boolean): ToolResultPart => ({
+      type: 'tool_result', callId, name: 'shell', content: '', isError: true,
+      display: { kind: 'terminal', command, output: ' RUN  tests/dates.test.ts\n', exitCode: 1, durationMs: 1400, cwd: '.', ...(stopped && { stopped: true }) } as ToolResultPart['display'],
+    });
+    const results = [run('run-stopped', 'node scripts/test.mjs dates', true), run('run-failed', 'node scripts/test.mjs years', false)];
+    const calls: Message = { id: 'm-runs', role: 'assistant', time: 2100, turn: 't-runs', stop: 'tool_use', parts: results.map((r) => ({ type: 'tool_call', id: r.callId, name: 'shell', input: { command: r.display?.kind === 'terminal' ? r.display.command : '' } })) };
+    const reply: Message = { id: 'm-runs-res', role: 'user', origin: 'tool', time: 2101, turn: 't-runs', parts: results };
+    const next = new Map(getState().results);
+    for (const r of results) next.set(r.callId, r);
+    setState({ session: { ...session, messages: [...session.messages, calls, reply] }, results: next });
   },
   send: (fails: boolean | 'replaced') => {
     rejectSend = fails;
@@ -174,6 +225,27 @@ const fixture = {
   gap: () => {
     const box = document.querySelector<HTMLElement>('.main .scroll')!;
     return box.scrollHeight - box.clientHeight - box.scrollTop;
+  },
+  /** A reply streams into the open session at a model's pace, a word every `every` ms and a new paragraph now and then, until `stopStream`. */
+  stream: (every = 50) => {
+    fixture.stopStream();
+    const sessionId = getState().activeId!;
+    const session = getState().session!;
+    setState({ session: { ...session, status: 'running' } });
+    const messageId = `streamed-${Date.now()}`;
+    emit({ type: 'stream.start', sessionId, messageId, model: 'm' });
+    let at = 0;
+    let n = 0;
+    streaming = window.setInterval(() => {
+      const delta = n % 24 === 23 ? '\n\n' : `word${n} `;
+      emit({ type: 'stream.text', sessionId, messageId, index: 0, delta, at });
+      at += delta.length;
+      n++;
+    }, every);
+  },
+  stopStream: () => {
+    if (streaming) clearInterval(streaming);
+    streaming = 0;
   },
   changes: (turn: string) => { changes = [{ turn, files: [{ path: turn + '.txt', op: 'modify', added: 1, removed: 0, patch: '' }] }]; },
   holdChanges: () => {
@@ -358,6 +430,62 @@ const fixture = {
     openFind();
     search('deeply nested beacon', () => null);
   },
+  /** A read of four files outside the project, a deep write with a Chinese name, a search in a folder, a patch of two. */
+  seedPathSteps: () => {
+    const music = '/elsewhere/next/packages/core/src/music';
+    const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-a\n+b\n*** Add File: docs/b.md\n+hi\n*** End Patch';
+    const results: ToolResultPart[] = [
+      {
+        type: 'tool_result',
+        callId: 'path-batch',
+        name: 'read',
+        content: '==> arrange.ts <==',
+        display: { kind: 'list', title: '4 files', items: [`${music}/arrange.ts  1-450 / 600`, `${music}/voice.ts  1-200 / 210`, `${music}/mix.ts  80 lines`, `${music}/keys.ts  12 lines`], total: 4 },
+      },
+      {
+        type: 'tool_result',
+        callId: 'path-write',
+        name: 'write',
+        content: 'Wrote it',
+        display: { kind: 'diff', files: [{ path: 'packages/web/src/lib/deep/er/说明.md', op: 'add', added: 1, removed: 0, patch: '@@ -0,0 +1,1 @@\n+说明' }] },
+      },
+      { type: 'tool_result', callId: 'path-grep', name: 'search', content: 'packages/core/src/x.ts:1:readSelector', display: { kind: 'search', pattern: 'readSelector', path: 'packages/core/src', matches: 1, files: 1, preview: 'packages/core/src/x.ts:1:readSelector' } },
+      {
+        type: 'tool_result',
+        callId: 'path-patch',
+        name: 'apply_patch',
+        content: 'Patched',
+        display: {
+          kind: 'diff',
+          files: [
+            { path: 'src/a.ts', op: 'update', added: 1, removed: 1, patch: '@@ -1,1 +1,1 @@\n-a\n+b' },
+            { path: 'docs/b.md', op: 'add', added: 1, removed: 0, patch: '@@ -0,0 +1,1 @@\n+hi' },
+          ],
+        },
+      },
+    ];
+    const messages: Message[] = [
+      { id: 'pp-u', turn: 'pp-1', time: 100, role: 'user', origin: 'user', parts: [{ type: 'text', text: 'Look at the music files' }] },
+      {
+        id: 'pp-m',
+        turn: 'pp-1',
+        time: 101,
+        role: 'assistant',
+        stop: 'tool_use',
+        parts: [
+          { type: 'tool_call', id: 'path-batch', name: 'read', input: { paths: [`${music}/arrange.ts:1-450`, `${music}/voice.ts:1-200`, `${music}/mix.ts`, `${music}/keys.ts`] } },
+          { type: 'tool_call', id: 'path-write', name: 'write', input: { path: 'packages/web/src/lib/deep/er/说明.md', content: '说明' } },
+          { type: 'tool_call', id: 'path-grep', name: 'search', input: { pattern: 'readSelector', path: 'packages/core/src' } },
+          { type: 'tool_call', id: 'path-patch', name: 'apply_patch', input: { input: patch } },
+        ],
+      },
+      { id: 'pp-r', turn: 'pp-1', time: 102, role: 'user', origin: 'tool', parts: results },
+      { id: 'pp-a', turn: 'pp-1', time: 103, role: 'assistant', stop: 'end', parts: [{ type: 'text', text: 'Paths seen.' }] },
+    ];
+    views.a.messages = messages;
+    const session = getState().session!;
+    setState({ session: { ...session, status: 'idle', messages }, results: new Map(results.map((r) => [r.callId, r])), running: new Map(), drafts: new Map() });
+  },
   seedSingleStepThenSecond: () => {
     const session = getState().session!;
     const u3: Message = { id: 'tb-u3', turn: 'tb-3', time: 300, role: 'user', origin: 'user', parts: [{ type: 'text', text: 'Live step test' }] };
@@ -531,11 +659,30 @@ function Stage() {
       h(Composer)),
     h(WorkPanel),
     h(ChildSheet),
-    h(ChangesView),
   );
 }
 
-watchDiagrams();
-await actions.boot();
-await actions.open('a');
-createRoot(document.getElementById('root')!).render(h(Stage));
+// The page loads no shell styles: the panel gets a height, and its documents the room it leaves, as the shell gives
+// them, so their own boxes scroll. The panel's strip of tabs is drawn by the shell's own rules for it, so the way its
+// tabs narrow and scroll is the shell's.
+const shellRules = new CSSStyleSheet();
+shellRules.replaceSync(shellStyles);
+const strip = [...shellRules.cssRules].filter((r) => r instanceof CSSStyleRule && /\.(tabs|tab-list|tabs-rule|panel-tab|tab-close)\b/.test(r.selectorText));
+const shell = document.createElement('style');
+shell.textContent = `.workpanel { display: flex; flex-direction: column; width: 900px; height: 700px }
+  .panel-doc, .panel-doc .file-view { display: flex; flex: 1; flex-direction: column; min-height: 0 }
+  .file-view-code { flex: 1; min-height: 0; overflow: auto }
+  ${strip.map((r) => r.cssText).join('\n  ')}`;
+const root = createRoot(document.getElementById('root')!);
+if (new URLSearchParams(location.search).has('window')) {
+  await import('../src/styles/base.css');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, shellRules];
+  const { App } = await import('../src/App');
+  root.render(h(App));
+} else {
+  document.head.append(shell);
+  watchDiagrams();
+  await actions.boot();
+  await actions.open('a');
+  root.render(h(Stage));
+}

@@ -1,0 +1,277 @@
+/* The picture viewer (components/ui/Viewer.tsx), loaded with it: a dark light table for what the agent looked at. */
+
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-popover) + 10);
+  display: grid;
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto;
+  color: var(--viewer-ink);
+  outline: none;
+}
+
+/* The table itself, under everything: it fades on its own, so the picture can move while it does. */
+.viewer-shade {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--viewer-bg);
+  animation: fade var(--slow) var(--ease) backwards;
+}
+
+.viewer-shade {
+  opacity: calc(1 - var(--pull, 0) * 0.6);
+}
+
+.viewer-bar,
+.viewer-foot,
+.viewer .viewer-nav {
+  opacity: calc(1 - var(--pull, 0));
+}
+
+.viewer.is-closing .viewer-shade,
+.viewer.is-closing .viewer-bar,
+.viewer.is-closing .viewer-foot,
+.viewer.is-closing .viewer-nav,
+.viewer.is-closing .viewer-status {
+  opacity: 0;
+  transition: opacity var(--slow) var(--ease);
+}
+
+/* Where the title bar was, and moving the window as it did; the window buttons keep their corner. */
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: max(6px, env(titlebar-area-x, 0px));
+  padding-right: max(16px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 16px));
+  border-bottom: 1px solid color-mix(in srgb, var(--viewer-ink) 10%, transparent);
+  user-select: none;
+  -webkit-app-region: drag;
+  app-region: drag;
+  animation: fade var(--slow) var(--ease) backwards;
+}
+
+.viewer.is-mac.is-desktop .viewer-bar {
+  padding-left: 80px;
+}
+
+.viewer-bar button,
+.viewer-foot button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.viewer-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.viewer-name {
+  min-width: 0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-caption {
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: var(--fs-sm);
+  color: color-mix(in srgb, var(--viewer-ink) 60%, var(--viewer-bg));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-count {
+  flex: none;
+  font-size: var(--fs-sm);
+  color: color-mix(in srgb, var(--viewer-ink) 66%, var(--viewer-bg));
+}
+
+.viewer .icon-btn {
+  color: var(--viewer-ink);
+}
+
+.viewer .icon-btn:hover:not(:disabled),
+.viewer-mode:hover:not(:disabled) {
+  color: var(--viewer-ink);
+  background: color-mix(in srgb, var(--viewer-ink) 12%, transparent);
+}
+
+.viewer .icon-btn:disabled,
+.viewer-mode:disabled {
+  color: color-mix(in srgb, var(--viewer-ink) 34%, var(--viewer-bg));
+}
+
+.viewer-stage {
+  position: relative;
+  overflow: hidden;
+  cursor: default;
+  touch-action: none;
+  user-select: none;
+}
+
+/* The picture at the size it is seen, so it is drawn from the file at that size and stays sharp. The squares show
+   through where the picture is transparent; its shadow falls right and down, from the room's one light. */
+.viewer-picture {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  visibility: hidden;
+  cursor: zoom-in;
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--viewer-ink) 8%, var(--viewer-bg)) 0 25%,
+      color-mix(in srgb, var(--viewer-ink) 14%, var(--viewer-bg)) 0 50%
+    )
+    0 0 / 16px 16px;
+  outline: 1px solid color-mix(in srgb, var(--viewer-ink) 10%, transparent);
+  box-shadow: 3px 8px 28px var(--viewer-frame);
+}
+
+.viewer-picture.is-shown {
+  visibility: visible;
+}
+
+.viewer-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+/* Two or more screen pixels to a picture pixel: each one a sharp square, for reading a screenshot closely. */
+.viewer-picture.is-pixels img {
+  image-rendering: pixelated;
+}
+
+.viewer-stage.is-pannable .viewer-picture {
+  cursor: grab;
+}
+
+.viewer-stage:not(.is-fit):not(.is-pannable) .viewer-picture {
+  cursor: zoom-out;
+}
+
+.viewer.is-panning,
+.viewer.is-panning * {
+  cursor: grabbing !important;
+}
+
+.viewer-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 24px;
+  font-size: var(--fs-sm);
+  color: color-mix(in srgb, var(--viewer-ink) 66%, var(--viewer-bg));
+  text-align: center;
+  pointer-events: none;
+  animation: fade var(--slow) var(--ease) backwards;
+}
+
+.viewer .viewer-nav {
+  position: absolute;
+  top: 50%;
+  width: 40px;
+  height: 40px;
+  margin-top: -20px;
+  border: 1px solid color-mix(in srgb, var(--viewer-ink) 12%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--viewer-bg) 76%, transparent);
+  animation: fade var(--slow) var(--ease) backwards;
+}
+
+.viewer .viewer-nav:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--viewer-ink) 14%, var(--viewer-bg));
+}
+
+.viewer-nav.is-prev {
+  left: 12px;
+}
+
+.viewer-nav.is-next {
+  right: 12px;
+}
+
+/* A finger swipes between the pictures: the arrows would only cover their edges. */
+@media (hover: none) and (pointer: coarse) {
+  .viewer .viewer-nav {
+    display: none;
+  }
+}
+
+/* The table's near edge: zoom, the two standard views, and the picture's own size. */
+.viewer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 12px env(safe-area-inset-bottom, 0px);
+  border-top: 1px solid color-mix(in srgb, var(--viewer-ink) 10%, transparent);
+  user-select: none;
+  animation: fade var(--slow) var(--ease) backwards;
+}
+
+.viewer-scale {
+  min-width: 52px;
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.viewer-rule {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 10px;
+  background: color-mix(in srgb, var(--viewer-ink) 14%, transparent);
+}
+
+.viewer-mode {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  color: color-mix(in srgb, var(--viewer-ink) 66%, var(--viewer-bg));
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.viewer-mode[aria-pressed='true'] {
+  color: var(--viewer-ink);
+  background: color-mix(in srgb, var(--viewer-ink) 12%, transparent);
+}
+
+.viewer-size {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: color-mix(in srgb, var(--viewer-ink) 60%, var(--viewer-bg));
+}
+
+/* Over the dark table a dark tip would vanish: it takes the table's colours the other way round. */
+:root:has(.viewer) .tooltip {
+  background: var(--viewer-ink);
+  color: var(--viewer-bg);
+}
+
+@media (max-width: 640px) {
+  .viewer-caption,
+  .viewer-size,
+  .viewer-rule.is-size {
+    display: none;
+  }
+}

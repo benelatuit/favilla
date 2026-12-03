@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FileTracker } from '../src/tools/filestate';
 import { JobManager } from '../src/tools/jobs';
@@ -34,6 +35,22 @@ describe('a file another session changed', () => {
 });
 
 describe('a dev server another session runs', () => {
+  it('resumes numbering and reads an ended job log once per manager', async () => {
+    const dir = path.join(top, 'reopened');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'job_9.log'), 'old\nmatch 中文\n');
+    const jobs = new JobManager(detectShell(), dir);
+    managers.push(jobs);
+    const j = jobs.start('echo new', top);
+    await once(j.child, 'close');
+    expect(j.id).toBe('job_10');
+    expect(jobs.read('job_9', 'match')).toMatchObject({ output: 'match 中文', status: 'ended in an earlier run' });
+    expect(jobs.read('job_9').output).toBe('');
+    expect(jobs.kill('job_9')).toContain('earlier run');
+    expect(jobs.write('job_9', 'input')).toContain('earlier run');
+    expect(jobs.read('../job_9').status).toContain('No background job');
+    expect(fs.readFileSync(path.join(dir, 'job_9.log'), 'utf8')).toBe('old\nmatch 中文\n');
+  });
   it('is found by the same command in the same folder, and only while it runs', async () => {
     const shell = detectShell();
     const [a, b] = [new JobManager(shell, path.join(top, 'logs-a')), new JobManager(shell, path.join(top, 'logs-b'))];

@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { FromEngine, ToEngine } from './engine';
 import { LAG_MS, log, resolveHome } from './log';
+import { syncWindowsCliPath } from './cli-shim';
+import { openable, openFailed, pictureToSave, savable, showable } from './open-path';
 import { readSettingDocument } from '@favilla/core/config/document';
 import { DEFAULT_THEME, SYSTEM_THEMES } from '@favilla/core/config/theme';
 import { browserRefuses } from '@favilla/core/net/browser-port';
@@ -16,7 +18,7 @@ import { sha256File } from '@favilla/core/update/feed';
 /**
  * The desktop app runs the agent engine in a process of its own (engine.ts) and shows the UI it serves from a
  * loopback port that needs a random token. This process keeps the window, so a step that holds the engine up never
- * freezes it: in one process the window stopped answering for up to 55 s. Links (including sign-in pages,
+ * freezes it: in one process the window stopped answering for up to 55 s. Links (including the ChatGPT sign-in,
  * where a security key is used) open in the system browser.
  */
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -182,6 +184,8 @@ async function main(): Promise<void> {
   app.setAppUserModelId('io.github.benelatuit.favilla');
   await app.whenReady();
   log(`starting ${VERSION} from ${here}`);
+  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_FILE)
+    void syncWindowsCliPath(process.resourcesPath, log).catch(error => log(`CLI Path sync failed: ${error}`));
   Menu.setApplicationMenu(null);
   const pickFolder = async (): Promise<string | null> => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'] });
@@ -222,7 +226,66 @@ async function main(): Promise<void> {
     }
   };
 
-  let engine = await startEngine(preferred, token, onEngine);
+  const enginePromise = startEngine(preferred, token, onEngine);
+
+  // Spin up the hidden Chromium window and clear stale update cache concurrently with the background engine process.
+  const b = loadBounds();
+  const bar = firstBar();
+  win = new BrowserWindow({
+    ...b,
+    minWidth: 420,
+    minHeight: 560,
+    title: 'Favilla',
+    icon: path.join(here, 'icon.png'),
+    backgroundColor: bar.background,
+    titleBarStyle: 'hidden',
+    ...(isMac ? { trafficLightPosition: { x: 14, y: 13 } } : { titleBarOverlay: { color: bar.color, symbolColor: bar.symbolColor, height: TITLE_BAR_HEIGHT } }),
+    show: false,
+    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, spellcheck: false },
+  });
+  if (b.zoom && b.zoom !== 1) win.webContents.once('did-finish-load', () => win?.webContents.setZoomFactor(b.zoom!));
+  if (!app.isPackaged) {
+    win.webContents.on('before-input-event', (_e, input) => {
+      if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') win?.webContents.toggleDevTools();
+    });
+  }
+  if (b.maximized) win.maximize();
+  win.once('ready-to-show', () => win?.show());
+  win.on('close', () => win && saveBounds(win));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  const versionFile = path.join(app.getPath('userData'), 'last-version.txt');
+  let lastVersion = '';
+  try {
+    lastVersion = fs.readFileSync(versionFile, 'utf8').trim();
+  } catch {
+    /* the first start of a version that keeps this file */
+  }
+  const cacheClearPromise =
+    lastVersion !== VERSION
+      ? win.webContents.session
+          .clearCache()
+          .then(() => {
+            try {
+              fs.writeFileSync(versionFile, VERSION);
+            } catch {
+              /* cleared again next time */
+            }
+            log(`cache cleared after an update from ${lastVersion || 'an earlier version'}`);
+          })
+          .catch((e) => log(`cache not cleared: ${e}`))
+      : Promise.resolve();
+
+  let engine: Engine;
+  try {
+    [engine] = await Promise.all([enginePromise, cacheClearPromise]);
+  } catch (e) {
+    win.destroy?.();
+    throw e;
+  }
   try {
     fs.writeFileSync(portFile, JSON.stringify({ port: engine.port }));
   } catch {
@@ -233,6 +296,25 @@ async function main(): Promise<void> {
   let quitting = false;
   const stops: number[] = [];
   const gone: number[] = [];
+  const loadEngineUrl = async (target: Engine) => {
+    if (!win || win.isDestroyed?.()) return;
+    const cookieApi = win.webContents.session?.cookies;
+    const seeded = cookieApi
+      ? await cookieApi
+          .set({
+            url: target.url,
+            name: `favilla_token_${target.port}`,
+            value: target.token,
+            httpOnly: true,
+            sameSite: 'strict',
+            path: '/',
+            expirationDate: Math.floor(Date.now() / 1000) + 2592000,
+          })
+          .then(() => true)
+          .catch(() => false)
+      : false;
+    await win.loadURL(seeded ? target.url : `${target.url}?token=${target.token}`);
+  };
   const watch = (e: Engine) => {
     // Read now: a process that has exited no longer has one.
     const pid = e.proc.pid;
@@ -251,7 +333,7 @@ async function main(): Promise<void> {
         .then((next) => {
           engine = next;
           watch(next);
-          if (next.url !== e.url) win?.loadURL(`${next.url}?token=${next.token}`).catch((err) => log(`reload failed: ${err}`));
+          if (next.url !== e.url) loadEngineUrl(next).catch((err) => log(`reload failed: ${err}`));
         })
         .catch((err) => {
           log(`engine did not start again: ${err}`);
@@ -269,9 +351,31 @@ async function main(): Promise<void> {
   ipcMain.on('favilla:open-external', (_e, url: string) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });
-  ipcMain.handle('favilla:open-path', (_e, file: string) => (typeof file === 'string' && path.isAbsolute(file) ? shell.openPath(file) : 'Not an absolute path'));
-  ipcMain.on('favilla:show-item', (_e, file: string) => {
-    if (typeof file === 'string' && path.isAbsolute(file)) shell.showItemInFolder(file);
+  // All three only ever on a click in the page, and checked here whatever the page asks (open-path.ts). Each answers
+  // with the few words the page translates, never the system's own message.
+  ipcMain.handle('favilla:open-path', async (_e, file: unknown) => {
+    const ok = await openable(file);
+    return 'path' in ok ? openFailed(await shell.openPath(ok.path)) : ok.refused;
+  });
+  ipcMain.handle('favilla:show-item', async (_e, file: unknown) => {
+    const ok = await showable(file);
+    if (!('path' in ok)) return ok.refused;
+    shell.showItemInFolder(ok.path);
+    return '';
+  });
+  // A picture of a session saved where the person picks: the page has its bytes from the blob store, and nothing is
+  // written anywhere until the dialog says where.
+  ipcMain.handle('favilla:save-picture', async (_e, name: unknown, bytes: unknown): Promise<{ saved: boolean; error?: string }> => {
+    const picture = pictureToSave(name, bytes);
+    if ('refused' in picture) return { saved: false, error: picture.refused };
+    const r = await dialog.showSaveDialog(win!, { defaultPath: path.join(app.getPath('downloads'), picture.name), filters: [{ name: picture.kind, extensions: [picture.ext] }] });
+    if (r.canceled || !r.filePath) return { saved: false };
+    const to = savable(r.filePath);
+    if ('refused' in to) return { saved: false, error: to.refused };
+    return fs.promises.writeFile(to.path, picture.bytes).then(
+      () => ({ saved: true }),
+      () => ({ saved: false, error: 'Could not save' }),
+    );
   });
   ipcMain.on('favilla:titlebar', (_e, c: { color?: string; symbol?: string; background?: string }) => {
     const hex = (v: unknown) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined);
@@ -284,13 +388,8 @@ async function main(): Promise<void> {
   });
   // The page lost its sign-in cookie (for instance after the browser's network process restarted): load it again with the token.
   ipcMain.on('favilla:reconnect', () => {
-    if (win) win.loadURL(`${engine.url}?token=${engine.token}`).catch((e) => log(`reconnect failed: ${e}`));
+    loadEngineUrl(engine).catch((e) => log(`reconnect failed: ${e}`));
   });
-  // An update the engine downloaded and checked is run from here, where the app can close for it. What to run comes
-  // from the engine's own view (its file and the feed's SHA-256), not from the page: only an installer of ours in the
-  // download folder, hashed again just before. The engine stops first so its sessions close cleanly; the installer
-  // then replaces this copy silently and starts the new version (--force-run). --updated tells it the app is closing
-  // by itself rather than to be ended.
   let installing = false;
   ipcMain.handle('favilla:install-update', async (): Promise<string> => {
     if (installing) return '';
@@ -329,33 +428,6 @@ async function main(): Promise<void> {
     return next;
   });
 
-  const b = loadBounds();
-  const bar = firstBar();
-  win = new BrowserWindow({
-    ...b,
-    minWidth: 420,
-    minHeight: 560,
-    title: 'Favilla',
-    icon: path.join(here, 'icon.png'),
-    backgroundColor: bar.background,
-    titleBarStyle: 'hidden',
-    ...(isMac ? { trafficLightPosition: { x: 14, y: 13 } } : { titleBarOverlay: { color: bar.color, symbolColor: bar.symbolColor, height: TITLE_BAR_HEIGHT } }),
-    show: false,
-    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, spellcheck: false },
-  });
-  if (b.zoom && b.zoom !== 1) win.webContents.once('did-finish-load', () => win?.webContents.setZoomFactor(b.zoom!));
-  if (!app.isPackaged) {
-    win.webContents.on('before-input-event', (_e, input) => {
-      if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') win?.webContents.toggleDevTools();
-    });
-  }
-  if (b.maximized) win.maximize();
-  win.once('ready-to-show', () => win?.show());
-  win.on('close', () => win && saveBounds(win));
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(engine.url)) {
       e.preventDefault();
@@ -373,25 +445,7 @@ async function main(): Promise<void> {
   });
 
   log(`server ${engine.url}`);
-  // Up to 0.9.8 the page's files with lasting names (the icon) were sent as never changing, and the window's cache
-  // kept an old version's: after an update the cache goes, once. Sign-ins and the page's own storage stay.
-  const versionFile = path.join(app.getPath('userData'), 'last-version.txt');
-  let lastVersion = '';
-  try {
-    lastVersion = fs.readFileSync(versionFile, 'utf8').trim();
-  } catch {
-    /* the first start of a version that keeps this file */
-  }
-  if (lastVersion !== VERSION) {
-    await win.webContents.session.clearCache().catch((e) => log(`cache not cleared: ${e}`));
-    try {
-      fs.writeFileSync(versionFile, VERSION);
-    } catch {
-      /* cleared again next time */
-    }
-    log(`cache cleared after an update from ${lastVersion || 'an earlier version'}`);
-  }
-  await win.loadURL(`${engine.url}?token=${engine.token}`);
+  await loadEngineUrl(engine);
   log('window loaded');
 
   // This thread now only keeps the window; a hold-up of it is logged, as the engine logs its own.

@@ -1,3 +1,5 @@
+import { startsTurn } from './turns';
+
 /** Items drawn at first, and added each time the reader reaches the top: a long session drew every message. */
 export const WINDOW = 60;
 
@@ -6,7 +8,7 @@ const TURN_REACH = 20;
 
 /** The start of the turn `i` is in, when it starts near; `i` itself otherwise. */
 function turnStart(items: { kind: string }[], i: number): number {
-  for (let k = i; k >= Math.max(0, i - TURN_REACH); k--) if (items[k].kind === 'user') return k;
+  for (let k = i; k >= Math.max(0, i - TURN_REACH); k--) if (startsTurn(items[k].kind)) return k;
   return i;
 }
 
@@ -31,6 +33,14 @@ export interface Win {
 }
 
 export const TAIL: Win = { from: null, to: null, limit: WINDOW };
+
+/**
+ * The end of a conversation just switched to, drawn in its first frame: more than a tall window shows at the end, so
+ * the switch paints at once, and the rest of the TAIL comes in the next frame (Timeline). Only past SWITCH_MIN items.
+ */
+export const INITIAL_SWITCH_TAIL = 18;
+export const SWITCH_MIN_ITEMS = 24;
+export const SWITCH_TAIL: Win = { from: null, to: null, limit: INITIAL_SWITCH_TAIL };
 
 type Item = { key: string; kind: string };
 

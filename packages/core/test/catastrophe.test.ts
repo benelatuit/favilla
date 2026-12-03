@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { checkCommand } from '../src/guard/guard';
 import { checkCatastrophe, checkFileCatastrophe, explicitlyRequested, type CatastropheContext } from '../src/guard/catastrophe';
 
 const unix: CatastropheContext = { cwd: '/work/project', workspace: '/work/project', home: '/home/me', data: '/home/me/.favilla' };
@@ -6,6 +7,97 @@ const win: CatastropheContext = { cwd: 'C:\\work\\project', workspace: 'C:\\work
 const check = (command: string, ctx = unix) => checkCatastrophe(command, ctx).risks;
 
 describe('catastrophe backstop', () => {
+  const posix = { ...unix, shell: 'posix' } as const;
+  it.each([
+    'MB=$(git merge-base HEAD $(git rev-parse HEAD))\necho "$MB"',
+    'echo $(basename $(pwd))',
+    'MB=$(git merge-base HEAD main)\necho "$MB"',
+    'for x in a b\ndo\n echo "$x"\ndone',
+    'X=$(git log --format=%h -1 # note)\n)\necho "$X"',
+    'echo "$(basename "$(printf \'%s\' \')#\')")"\necho done',
+    'echo "$(echo "$(echo "$(pwd)")")"',
+    'echo "$(printf word#suffix `basename \\`pwd\\``)"',
+    "echo '$(rm -rf /)' # `rm -rf /`",
+    'echo $(rm -rf cache # /\n)',
+    'echo $((1 + (2 * 3)))\necho done',
+  ])('accepts parsed POSIX input: %s', command => {
+    expect(check(command, posix)).toEqual([]);
+    expect(checkCommand(command, posix).action).toBe('allow');
+  });
+  it.each([
+    'X=$(git log --format=%h -1 # note)\necho $X',
+    'echo "$(basename $(pwd)"',
+    'echo `pwd',
+    'printf "%s" "$((slot % 4))"',
+    "cat <<'LABEL'\n`literal` and a single '\nLABEL\nprintf '%s' \"$(pwd)\"",
+    "for shade in red blue; do\ncat <<LABEL\n${shade%%:*}\nLABEL\ndone\nprintf '%s' \"$(pwd)\"",
+    "cat <<'A' <<'B'\n'\"`\nA\n`\"'\nB\nprintf '%s' \\\n \"$(pwd)\"",
+    "node - <<'DATA'\nconst sample = \"`sample's value`\"\nDATA\nprintf '%s' \"$(pwd)\"",
+    "printf '%s' 'example: $(rm -rf /)'\necho $((index + 1))",
+    "cat <<DATA\nliteral \\$(rm -rf /) and \\`example\\`\nDATA\ntrue",
+  ])('does not require consent without a destructive effect: %s', command => {
+    expect(check(command, posix)).toEqual([]);
+    expect(checkCommand(command, posix).action).toBe('allow');
+  });
+  it.each([
+    'echo $(echo $(rm -rf /))',
+    'echo "$(echo "$(printf ok; rm -rf /)")"',
+    'echo "`echo \\`rm -rf /\\``"',
+    'echo $(echo ok # )\nrm -rf /)',
+    'echo "$(printf \'%s\' "$(rm -rf cache \\\n /)")"',
+    'echo $(echo escaped\\ #$(rm -rf /))',
+    'echo $(echo escaped\\ #x; rm -rf /)',
+    'echo $(true)#$(rm -rf /)',
+    'echo "$(echo $(pwd); rm -rf /)" "$(pwd)"',
+  ])('checks the executable body inside %s', command => {
+    expect(check(command, posix)).toEqual(check('rm -rf /', posix));
+    expect(checkCommand(command, posix).action).toBe('confirm');
+  });
+  it('recovers at the nesting limit and a dangling escape, without waiving a configured rule', () => {
+    for (const command of ['echo word\\', 'echo $(' + 'echo $('.repeat(100) + 'pwd' + ')'.repeat(101)]) {
+      expect(check(command, posix)).toEqual([]);
+      expect(checkCommand(command, posix).action).toBe('allow');
+      expect(checkCommand(command, { ...posix, deny: ['^echo'] }).rule).toBe('user-rule');
+    }
+  });
+  it.each([
+    "cat <<DATA\nliteral '$(rm -rf /)' text\nDATA",
+    "cat <<DATA\ntext # `rm -rf /`\nDATA",
+    "echo \"$(case blue in blue) rm -rf /;; esac)\"",
+    "echo \"$(case blue in blue) rm -rf \\\n /;; esac)\"",
+    'echo $(' + 'echo $('.repeat(100) + 'rm -rf /' + ')'.repeat(101),
+    'echo $(unfinished "text and ; rm -rf /',
+    "printf '%s' \"$(pwd)\"\nsh <<'DATA'\nrm -rf /\nDATA",
+  ])('reports the destructive operand even after recovery: %s', command => {
+    expect(check(command, posix)).toEqual(check('rm -rf /', posix));
+    expect(checkCommand(command, posix).action).toBe('confirm');
+  });
+  it('checks every continued rm operand without manufacturing a drive root', () => {
+    const args = ['"$S/a"', '"$S/b"', '"$S/c"', '"$S/d"'];
+    const command = (paths: string[], nl: string) => `S="C:/tmp/x"${nl}rm -rf ${paths.slice(0, 2).join(' ')} \\${nl}       ${paths.slice(2).join(' ')}`;
+    for (const nl of ['\n', '\r\n']) {
+      expect(check(command(args, nl), win)).toEqual([]);
+      for (const [i, root] of ['~/', '/', 'C:/', '$HOME'].entries()) {
+        const paths = [...args];
+        paths[i] = root;
+        expect(check(command(paths, nl), win)).toEqual(check(`rm -rf ${root}`, win));
+        expect(check(command([...args, root], nl), win)).toHaveLength(1);
+      }
+    }
+    const dangling = check('rm -rf \\', win);
+    expect(dangling).toEqual([]);
+  });
+
+  it('uses the active interpreter, including inside another shell and command substitutions', () => {
+    expect(check('Remove-Item -Recurse cache `\r\n C:/', { ...win, shell: 'powershell' })).toEqual(check('Remove-Item -Recurse C:/', win));
+    expect(check('rd /s /q cache ^\r\n C:/', { ...win, shell: 'cmd' })).toEqual(check('rd /s /q C:/', win));
+    expect(check('rd /s /q \\', { ...win, shell: 'cmd' })[0].kind).toBe('folder');
+    expect(check('printf "%s" "$(rm -rf cache \\\n ~/)"; true', win)).toEqual(check('rm -rf ~/', win));
+    expect(check("sh -c 'rm -rf cache \\\n ~/'", win)).toEqual(check('rm -rf ~/', win));
+    expect(check("cat <<'TXT'\nrm -rf cache \\\n /\nTXT\ntrue", win)).toEqual([]);
+    expect(check("bash <<'SH'\nrm -rf cache \\\n ~/\nSH", win)).toEqual(check('rm -rf ~/', win));
+    expect(check('echo "#1" # a comment ends here \\\nrm -rf ~/', win)).toEqual(check('rm -rf ~/', win));
+  });
   it.each([
     'rm -rf /', 'rm -rf /*', 'rm -rf ~', 'rm -rf ~/*', 'rm -rf "$HOME"', 'rm -rf "${HOME}/"',
     'rm -rf /home', 'rm -rf /home/me', 'rm -rf /home/me/.favilla', 'rm -rf .', 'rm -rf ./*', 'rm -rf *', 'rm -rf ..',

@@ -92,7 +92,7 @@ describe.skipIf(!hasGo)('shadow tests', () => {
       expect(narrow.placed).toHaveLength(1);
       expect(fs.existsSync(path.join(work, 'num', 'shadow_test.go'))).toBe(true);
       const note = shadowNote(narrow, (abs) => path.relative(work, abs).replace(/\\/g, '/'));
-      expect(note).toContain('One of them fails');
+      expect(note).toContain('1 fails');
       expect(note).toContain('num/shadow_test.go');
       expect(note).toContain('a minus after spaces reads as positive');
       fs.rmSync(path.join(work, 'num', 'shadow_test.go'));
@@ -125,7 +125,7 @@ describe.skipIf(!hasGo)('shadow tests', () => {
       module(path.join(root, 'work'), SOURCE.replace('func Sign(', 'func SignOf('));
       const r = await checkShadow(path.join(root, 'work'), set!, signal);
       expect(r.unbuilt).toBe(true);
-      expect(shadowNote(r, (abs) => abs)).toContain('do not build against your change');
+      expect(shadowNote(r, (abs) => abs)).toContain('do not build');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

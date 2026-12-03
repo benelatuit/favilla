@@ -296,3 +296,36 @@ it('marks a session that waits for an answer in the list, and working again once
   assert.equal(live('d'), null);
   assert.notStrictEqual(store.getState().sessions, before);
 });
+
+it('sends pictures handed back after a stop with their bytes, fetched again from where the server keeps them', async () => {
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 8, 9]);
+  const fetched: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => (fetched.push(url), new Response(bytes, { headers: { 'Content-Type': 'image/png' } }))));
+  try {
+    const back = { mediaType: 'image/png', data: '', name: 'before.png', url: '/api/blob/b1' };
+    await store.actions.send('Look again.', [back, attachment]);
+    const call = mock.api.mock.calls.find(([path]) => path === '/sessions/a/send');
+    assert.deepEqual(call?.[1].body, { text: 'Look again.', images: [{ mediaType: 'image/png', name: 'before.png', data: Buffer.from(bytes).toString('base64') }, attachment] });
+    assert.deepEqual(fetched, ['/api/blob/b1']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('sends nothing when a handed-back picture is gone, so the message stays in the box', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":"No such blob"}', { status: 404 })));
+  try {
+    const { resolveLang, translate } = await import('../src/lib/i18n');
+    const said = translate(resolveLang(undefined), 'Could not load an attached image. Attach it again.');
+    await assert.rejects(store.actions.send('Look again.', [{ mediaType: 'image/png', data: '', name: 'gone.png', url: '/api/blob/gone' }]), (e: Error) => e.message === said);
+    assert.equal(mock.api.mock.calls.some(([path]) => path === '/sessions/a/send'), false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the address of a picture the stop handed back, for the box to show it and to fetch its bytes', async () => {
+  const picture = { type: 'image', id: 'img-03', queueId: 'q-back', mediaType: 'image/png', data: '', blob: 'b3', url: '/api/blob/b3', name: 'three.png', width: 64, height: 48 };
+  mock.event({ type: 'queue', sessionId: 'a', items: [], returned: [{ id: 'q-back', text: 'One more look', images: [picture] }] } as unknown as ServerEvent);
+  assert.deepEqual(store.getState().returned?.items, [{ text: 'One more look', images: [picture] }]);
+});

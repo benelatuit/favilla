@@ -1,3 +1,4 @@
+import type { PruneItem } from './prune';
 import type { Message } from '../types';
 import { estimateMessageTokens } from '../util/tokens';
 
@@ -123,4 +124,36 @@ export function selectOptimalPrefixCut(
   }
 
   return best;
+}
+
+export function cliffRescuePays(o: { context: number; saving: number; compactAt: number; stepGrowth?: number; tightWindow?: boolean }): boolean {
+  if (o.stepGrowth === undefined) {
+    return o.context >= o.compactAt * 0.9 && o.context - o.saving < o.compactAt * 0.75;
+  }
+  const rescueBand = Math.min(o.compactAt * 0.2, Math.max(o.compactAt * 0.1, o.stepGrowth * 1.6));
+  if (o.context < o.compactAt - rescueBand) return false;
+  if (o.context - o.saving < o.compactAt * 0.78) return true;
+  if (o.compactAt >= 180_000 && o.context >= o.compactAt * 0.94 && o.saving >= Math.max(6_000, o.stepGrowth * 1.5)) return true;
+  if (!o.tightWindow && o.context < o.compactAt) return false;
+  const meaningfulSaving = Math.max(1_100, o.stepGrowth * 1.1, o.compactAt * 0.1);
+  return o.context >= o.compactAt * 0.88 && o.saving >= meaningfulSaving && o.context - o.saving <= o.compactAt * 0.85;
+}
+
+/** Accumulate complete result messages from the tail; the first viable suffix costs the least prefix. */
+export function selectCliffRescueCut(messages: Message[], activeStart: number, items: PruneItem[],
+  options: { context: number; compactAt: number; stepGrowth: number; tokenScale?: number; tightWindow?: boolean }) {
+  const byId = new Map(items.map(it => [it.callId, it]));
+  const suffix: PruneItem[] = [];
+  let saving = 0;
+  for (let i = messages.length - 1; i >= Math.max(0, activeStart); i--) {
+    const before = suffix.length;
+    for (const p of messages[i].parts) {
+      const it = p.type === 'tool_result' && byId.get(p.callId);
+      if (!it || (it.msgIndex !== undefined && it.msgIndex !== i)) continue;
+      suffix.push(it);
+      saving += (it.chars - it.stub.length) / 3.5 * (options.tokenScale ?? 1);
+    }
+    if (suffix.length > before && cliffRescuePays({ ...options, saving })) return { cutIndex: i, items: suffix.reverse() };
+  }
+  return null;
 }

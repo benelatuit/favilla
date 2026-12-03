@@ -2,14 +2,15 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectChecks } from '../tools/check';
+import { fill, promptAsset } from '../prompt/system';
+import { detectChecks, findHoistedNodeBin } from '../tools/check';
 import { killChild } from '../util/proc';
 
 /**
  * Shadow tests: tests of a request written by another model from the request alone, before any change, in a copy of
  * the project. When the turn would end they run on the change, and one that fails sends the work back once with what
  * it found. A model's own tests share its blind spots: on twelve fresh Go tasks, tests DeepSeek wrote caught none of
- * DeepSeek's failing fixes and a third of gpt-6-luna's.
+ * DeepSeek's failing fixes and a third of gpt-6-luna's (docs/research.md, "Tests from someone who never saw the fix").
  * Measured on Go projects; since 2026-11-06 they are written the same way where the project's tests run with node
  * --test, vitest, jest or pytest, which the per-test results of those runners allow (not yet measured there).
  */
@@ -66,6 +67,18 @@ export function shadowRunner(kind: ShadowKind): { runner: string; run: string } 
     case 'pytest':
       return { runner: 'pytest', run: `${process.platform === 'win32' ? 'python' : 'python3'} -m pytest <the shadow test file> -q` };
   }
+}
+
+export function shadowPrompt(kind: ShadowKind, request: string): string {
+  const { runner, run } = shadowRunner(kind);
+  const go = kind === 'go', py = kind === 'pytest';
+  return fill(promptAsset('shadow-tests'), {
+    request, runner, run, file: go ? 'shadow_test.go' : py ? 'test_shadow.py' : "shadow.test with the extension the project's own test files use (shadow.test.ts, shadow.test.js or shadow.test.mjs)",
+    locationNote: go ? 'one in each package you test, in the package of the code they test (internal tests, so unexported names can be used)'
+      : py ? 'each in a folder where the project keeps its tests, importing the code the way those tests do'
+      : 'each in a folder where the project keeps its tests, importing the code the way those tests do, with the same test functions they use',
+    fixPrefix: go ? 'TestShadowFix' : py ? 'test_shadow_fix_' : 'ShadowFix', keepPrefix: go ? 'TestShadowKeep' : py ? 'test_shadow_keep_' : 'ShadowKeep',
+  });
 }
 
 function isShadowFile(kind: ShadowKind, rel: string): boolean {
@@ -200,12 +213,27 @@ async function runShadow(kind: ShadowKind, cwd: string, files: { rel: string }[]
     const r = readPytest(stdout);
     return { results: r.results, text: r.text || stderr.trim().slice(0, 6000) };
   }
-  // vitest and jest write their report to a file; npx is a script on Windows, so these go through a shell.
   const report = path.join(os.tmpdir(), `favilla-shadow-${process.pid}-${Date.now()}.json`);
-  const quoted = rels.map((r) => `"${r}"`).join(' ');
-  const command = kind === 'vitest' ? `npx --no-install vitest run ${quoted} --reporter=json --outputFile="${report}"` : `npx --no-install jest ${quoted} --json --outputFile="${report}"`;
+  const hoisted = findHoistedNodeBin(cwd, kind === 'vitest' ? 'vitest/vitest.mjs' : 'jest/bin/jest.js');
   try {
-    const { stdout, stderr } = await output(command, [], cwd, signal, true);
+    const { stdout, stderr } = hoisted
+      ? await output(
+          process.execPath,
+          kind === 'vitest'
+            ? [hoisted, 'run', ...rels, '--reporter=json', `--outputFile=${report}`]
+            : [hoisted, ...rels, '--json', `--outputFile=${report}`],
+          cwd,
+          signal,
+        )
+      : await output(
+          kind === 'vitest'
+            ? `npx --no-install vitest run ${rels.map((r) => `"${r}"`).join(' ')} --reporter=json --outputFile="${report}"`
+            : `npx --no-install jest ${rels.map((r) => `"${r}"`).join(' ')} --json --outputFile="${report}"`,
+          [],
+          cwd,
+          signal,
+          true,
+        );
     let json = '';
     try {
       json = fs.readFileSync(report, 'utf8');
@@ -259,6 +287,9 @@ export function removeShadow(placed: string[]): void {
 /** What the agent is told when shadow tests fail on its change. */
 export function shadowNote(r: { failing: string[]; text: string; unbuilt: boolean; placed: string[] }, shown: (abs: string) => string): string {
   const where = r.placed.map(shown).join(', ');
-  const what = r.unbuilt ? `They do not build against your change:\n\n\`\`\`\n${r.text}\n\`\`\`` : `${r.failing.length === 1 ? 'One of them fails' : `${r.failing.length} of them fail`} on it:\n\n\`\`\`\n${r.text}\n\`\`\``;
-  return `Before you started, another model wrote tests of this request from the request alone, without seeing your change. ${what}\n\nThey are in ${where} until this turn ends; do not edit them. Where a failing test checks what was asked, your change is not complete yet: finish it. Where one asks for something the request does not, leave it and say which and why.`;
+  return [
+    `Pre-turn request-only shadow tests (${r.unbuilt ? 'do not build' : r.failing.length === 1 ? '1 fails' : `${r.failing.length} fail`}) in ${where} (auto-removed after turn; do not edit):`,
+    `\`\`\`\n${r.text}\n\`\`\``,
+    `Finish work for failures matching the request; leave unrequested ones untouched and state which and why.`,
+  ].join('\n');
 }

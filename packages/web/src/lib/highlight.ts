@@ -1,6 +1,5 @@
 import hljs from 'highlight.js/lib/common';
-
-const escapeHtml = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+import { escapeHtml } from './html';
 
 /** Code coloured for its file's language, as markup; plain escaped text when the language is not known. */
 export function highlightCode(code: string, path?: string): string {

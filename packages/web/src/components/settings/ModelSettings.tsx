@@ -5,7 +5,7 @@ import type { Effort } from '../../lib/types';
 import { EFFORTS } from '../../lib/modes';
 import { ModelPicker } from '../ModelPicker';
 import { Select } from '../ui/Select';
-import { Group, Page, Row, sep, useSetConfig, useSettingDraft, useSettingsNav } from './Rows';
+import { Group, Page, Row, Segmented, sep, useSetConfig, useSettingDraft, useSettingsNav } from './Rows';
 
 const COMPACT_MARKS = [0.6, 0.7, 0.82, 0.9];
 
@@ -104,7 +104,7 @@ export function ModelSettings() {
   const c = info.config;
   const mark = c.compactAt;
   const marks = COMPACT_MARKS.includes(mark) ? COMPACT_MARKS : [...COMPACT_MARKS, mark].sort();
-  const shadow = t('In a Go project, a model of another family writes tests from the request alone.');
+  const shadow = t('A model of another family writes tests from the request alone, and a change that fails them is sent back once. Works in Go, node --test, vitest, jest and pytest projects; tested on Go only. While on, each turn takes about twice the requests.');
   return (
     <Page
       title={t('Models')}
@@ -122,12 +122,30 @@ export function ModelSettings() {
         <Row id="model" label={t('Model')} control={<ModelPicker value={c.model ?? ''} onPick={(ref) => set({ model: ref })} placement="bottom-end" className="is-field" />} />
         <Row id="effort" label={t('Reasoning effort')} control={<Select<Effort> value={c.effort ?? 'high'} options={EFFORTS.map((e) => ({ value: e, label: e }))} onChange={(e) => set({ effort: e })} className="is-field" />} />
         <Row
+          id="subagents"
+          label={t('Sub-agent delegation')}
+          note={t('When explicit, the sub-agent tool stays hidden unless your message asks to delegate.')}
+          control={
+            <Select<'explicit' | 'auto' | 'off'>
+              value={c.subagents ?? 'explicit'}
+              options={[
+                { value: 'explicit', label: t('Only when asked'), hint: t('Default') },
+                { value: 'auto', label: t('Automatic when large'), hint: t('After inspecting files first') },
+                { value: 'off', label: t('Never'), hint: t('Always handle work directly') },
+              ]}
+              onChange={(v) => set({ subagents: v })}
+              className="is-field"
+            />
+          }
+        />
+        <Row
           id="subagent-model"
           label={t('Sub-agent model')}
+          // That it follows the session's model is said only while no model is chosen; once one is, the way back.
           note={
             c.subagentModel ? (
               <button type="button" className="link" onClick={() => set({ subagentModel: '' })}>
-                {t("Use the session's model")}
+                {t('Reset to default')}
               </button>
             ) : (
               t("The session's own model, unless you ask for another in a message.")
@@ -135,6 +153,25 @@ export function ModelSettings() {
           }
           control={<ModelPicker value={c.subagentModel || c.model || ''} onPick={(ref) => set({ subagentModel: ref })} placement="bottom-end" className="is-field" />}
         />
+      </Group>
+      <Group title={t('Context')} note={t('Changes apply to open sessions at once.')}>
+        <Row
+          id="compact-at"
+          label={t('Compact when the context reaches')}
+          note={t('From half the window on, old tool output is cut to stubs the model can recall.')}
+          control={
+            <Select
+              value={String(mark)}
+              options={marks.map((v) => ({ value: String(v), label: `${Math.round(v * 100)}%`, hint: v === 0.82 ? t('Default') : undefined }))}
+              onChange={(v) => set({ 'context.compactAt': Number(v) })}
+              className="is-field"
+            />
+          }
+        />
+      </Group>
+      <PerModel />
+      {/* Still being measured, at the end of the page: off until a model is chosen for it. */}
+      <Group title={t('Experimental')}>
         <Row
           id="shadow-tests"
           label={t('Shadow tests')}
@@ -154,22 +191,6 @@ export function ModelSettings() {
           control={<ModelPicker value={c.shadowModel ?? ''} onPick={(ref) => set({ 'shadowTests.model': ref })} placement="bottom-end" className="is-field" />}
         />
       </Group>
-      <Group title={t('Context')} note={t('Changes apply to open sessions at once.')}>
-        <Row
-          id="compact-at"
-          label={t('Compact when the context reaches')}
-          note={t('From half the window on, old tool output is cut to stubs the model can recall.')}
-          control={
-            <Select
-              value={String(mark)}
-              options={marks.map((v) => ({ value: String(v), label: `${Math.round(v * 100)}%`, hint: v === 0.82 ? t('Default') : undefined }))}
-              onChange={(v) => set({ 'context.compactAt': Number(v) })}
-              className="is-field"
-            />
-          }
-        />
-      </Group>
-      <PerModel />
     </Page>
   );
 }

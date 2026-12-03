@@ -32,6 +32,8 @@ describe('CLI tool outcomes and @favilla/core phrase drift guard', () => {
     const coreRoot = path.resolve(import.meta.dirname, '../../core/src');
     const corpus = [
       fs.readFileSync(path.join(coreRoot, 'agent/session.ts'), 'utf8'),
+      fs.readFileSync(path.join(coreRoot, 'agent/session-guard.ts'), 'utf8'),
+      fs.readFileSync(path.join(coreRoot, 'agent/session-stream.ts'), 'utf8'),
       fs.readFileSync(path.join(coreRoot, 'tools/shell-tools.ts'), 'utf8'),
       fs.readFileSync(path.join(coreRoot, 'guard/i18n.ts'), 'utf8'),
     ].join('\n');

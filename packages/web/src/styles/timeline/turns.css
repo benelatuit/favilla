@@ -1,0 +1,1265 @@
+/* The conversation itself: the column, the user's work orders, answers and their Markdown, a turn's facts. */
+
+.timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 28px 24px 36px;
+}
+
+.follow-runway {
+  display: none;
+  flex: none;
+  margin-top: -10px;
+  pointer-events: none;
+}
+
+/* A long session lays out and paints only what is near the screen; each entry keeps its last measured height. */
+.timeline > .turn-user,
+.timeline > .answer,
+.timeline > .process,
+.timeline > .work-fold,
+.timeline > .compaction {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+/* The newest entries are always drawn. One that came in under content-visibility stood at the 96 px placeholder for
+   its first frame, so every new note and step pushed the working line 66 to 70 px down and back up (seen frame by
+   frame in the motion recording, 2026-11-17). Each entry is named by its class: `.timeline > :nth-last-child()` with
+   nothing else in its last part was tried on every element restyled anywhere in the window, 1,131 times for one fold
+   toggle, and a child added or removed at the end restyled the whole subtree of every entry. Nine, because the anchor
+   of the Latest button is always the last child. */
+.timeline > .turn-user:nth-last-child(-n + 9),
+.timeline > .answer:nth-last-child(-n + 9),
+.timeline > .process:nth-last-child(-n + 9),
+.timeline > .work-fold:nth-last-child(-n + 9),
+.timeline > .compaction:nth-last-child(-n + 9) {
+  content-visibility: visible;
+}
+
+/* A match can be far outside the laid-out part of the conversation. */
+.timeline > .has-find-matches {
+  content-visibility: visible;
+}
+
+/* The top of a long conversation that is only partly drawn: what came before, one click (or a scroll) away. */
+.timeline > .earlier {
+  align-self: center;
+  margin-bottom: 6px;
+  font-size: var(--fs-sm);
+}
+
+/* ── the user's work orders ───────────────────────────────────────────── */
+
+.turn-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 24px 0 6px;
+}
+
+/* A message shows at once where the turn starts: only the one that stands in while the turn gets it ready comes in
+   softly. Every card entering as a session opened, or again as its stand-in was replaced, moved what was read. */
+.turn-user.is-preparing {
+  animation: enter var(--slow) var(--ease);
+}
+
+.turn-user:first-child {
+  margin-top: 0;
+}
+
+.user-card {
+  max-width: min(86%, 640px);
+  padding: 10px 14px;
+  border-radius: var(--r-lg) var(--r-lg) var(--r-xs) var(--r-lg);
+  /* The sent message is a ground of its own with no frame. A theme may give it its own colour and a line (Clear sky's
+     blue wash); the transparent line keeps every theme's card the same size. */
+  border: 1px solid var(--user-card-line, transparent);
+  background: var(--user-card, var(--sheet-3));
+}
+
+.user-text {
+  --user-lh: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-body);
+  line-height: var(--user-lh);
+}
+
+/* A long paste shows its first lines, fading out at the fold, and opens in place. */
+.user-text-wrap.is-folded .user-text {
+  max-height: calc(var(--user-lh) * 1em * 14);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+
+.user-code {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.user-fold,
+.thought-run-fold {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--fs-sm);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.user-fold:hover,
+.thought-run-fold:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.thought-run-fold {
+  margin: 2px 0 4px 30px;
+}
+
+.thought .step-meta {
+  flex: none;
+  margin-left: 8px;
+  color: var(--ink-3);
+}
+
+.user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.user-images img {
+  max-height: 132px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--rule);
+}
+
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  background: var(--sheet-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What the message pasted: a chip that opens the text in place, in the card's own well. */
+button.file-chip {
+  cursor: pointer;
+}
+
+button.file-chip:hover,
+button.file-chip.is-open {
+  background: var(--sheet-3);
+  color: var(--ink);
+}
+
+.file-chip .paste-lines {
+  color: var(--ink-3);
+}
+
+/* A picture of the message whose bytes are gone: its name in a dashed frame, as the editor shows it. */
+.file-chip.is-gone {
+  padding: 1px 6px;
+  border: 1px dashed var(--rule-strong);
+  background: transparent;
+}
+
+.file-chip.is-gone > svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.user-pasted {
+  max-height: calc(1.5em * 14 + 16px);
+  animation: enter var(--fast) var(--ease);
+  margin: 8px 0 0;
+  overflow: auto;
+}
+
+/* Words sent while a step ran, read by the agent mid-turn: the user's own plate on the right, as every message the user
+   sends, with a note in the margin over it, ruled off in the line that outlines controls. The accent wash it had
+   coloured a message that is nothing chosen or active. */
+.turn-user.is-steer {
+  margin-top: 12px;
+}
+
+.turn-user.is-steer .user-card {
+  box-shadow: none;
+}
+
+.steer-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.steer-label::before {
+  content: '';
+  width: 24px;
+  border-top: 1px solid var(--rule-strong);
+}
+
+/* ── answers ───────────────────────────────────────────────────────────── */
+
+/* Figures stand on the line in every face: a book serif's old-style digits made 800 read as 8oo. */
+.answer {
+  position: relative;
+  font-family: var(--font-prose);
+  font-size: var(--fs-body);
+  line-height: 1.75;
+  font-variant-numeric: lining-nums;
+}
+
+/* Notes between tool calls read as captions of the work, a shade quieter; the turn's answer is the text that stands
+   out. The size stays, so a note does not jump when the next step shows it was not the answer. */
+.answer:not(.is-final):not(.is-streaming) {
+  color: var(--ink-2);
+}
+
+/* What a turn took, opened: the time bar and its key, each check, the commit description. It closes the opened steps,
+   on their rail. */
+.turn-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 0 4px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  animation: enter var(--fast) var(--ease);
+}
+
+.turn-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+/* A thin bar on a faint track, the model's share first: a reading, not a decoration. */
+.turn-bar {
+  display: flex;
+  flex: none;
+  width: 160px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--sheet-3);
+}
+
+.turn-bar .is-model,
+.turn-key.is-model {
+  background: var(--accent);
+}
+
+.turn-bar .is-tools,
+.turn-key.is-tools {
+  background: var(--ink-4);
+}
+
+.turn-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+.turn-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.turn-key {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+}
+
+.turn-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.turn-checks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.turn-command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.turn-mark {
+  display: inline-flex;
+}
+
+.turn-quiet {
+  color: var(--ink-3);
+}
+
+.turn-checks li.is-ok .turn-mark {
+  color: var(--add);
+}
+
+.turn-checks li.is-bad .turn-mark,
+.turn-checks li.is-bad .turn-command {
+  color: var(--fault);
+}
+
+.turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+
+.turn-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.turn-action:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.answer-actions {
+  display: flex;
+  gap: 2px;
+  margin: 2px 0 0 -4px;
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.answer:hover .answer-actions,
+.answer-actions:focus-within {
+  opacity: 1;
+}
+
+.md {
+  overflow-wrap: break-word;
+}
+
+.md p {
+  margin: 0 0 0.88em;
+}
+
+/* Han characters fill the whole em box, so lines set at the Latin leading run together into a block. Read in Chinese,
+   prose takes 1.65 wherever it is read: a plan, a report, a preview, the sent message. The answer keeps its own taller
+   1.75 (.answer); tables, code and the interface's single lines keep theirs. */
+:root:is(:lang(zh-CN), :lang(zh-TW)) .md:not(.answer .md) :is(p, li, blockquote, dd) {
+  line-height: 1.65;
+}
+
+:root:is(:lang(zh-CN), :lang(zh-TW)) .user-text {
+  --user-lh: 1.65;
+}
+
+/* Flush-left editorial rhythm: let paragraph spacing carry structure without jarring first-line indents,
+   prevent single-character widow tails, and allow long inline tokens to break cleanly at semantic `<wbr>` points. */
+.answer .md p,
+.answer .md li,
+.user-text {
+  text-wrap: pretty;
+  line-break: auto;
+}
+
+.answer .md :is(p, li) code {
+  overflow-wrap: anywhere;
+}
+
+.answer .md :is(p, li) code.md-long-token {
+  word-break: break-all;
+}
+
+/* A standalone bold label (**Changed**, **改了什么**) heads the block under it rather than floating midway
+   between paragraphs, set at the interface step on the type scale (STYLE.md). */
+.md p.md-label {
+  margin: 1.25em 0 0.32em;
+  font-family: var(--font-sans);
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  margin: 1.3em 0 0.5em;
+  font-family: var(--font-display);
+  line-height: 1.3;
+}
+
+.md h1 {
+  font-size: var(--fs-display);
+}
+
+.md h2 {
+  font-size: var(--fs-title);
+}
+
+.md h3,
+.md h4 {
+  font-size: var(--fs-body);
+}
+
+.md ul,
+.md ol {
+  margin: 0 0 0.92em;
+  padding-left: 1.38em;
+}
+
+/* Room enough between items that an item running to two or three lines stays apart from the next, without
+   loose-list <p> tags doubling the gap or pushing the first item away from its section label. */
+.md li + li {
+  margin-top: 0.42em;
+}
+
+.md li > p {
+  margin: 0 0 0.36em;
+}
+
+.md li > :last-child {
+  margin-bottom: 0;
+}
+
+.md li > :is(ul, ol) {
+  margin: 0.32em 0 0;
+}
+
+.md li::marker {
+  color: var(--ink-3);
+}
+
+.md strong {
+  font-weight: 600;
+}
+
+/* Inline code is told by its face and a tint: a frame round each name as well boxed every second word of an answer
+   about code. */
+.md code {
+  padding: 0.08em 0.34em;
+  border-radius: var(--r-xs);
+  background: var(--sheet-2);
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  /* When inline code wraps, each piece keeps its own edges. */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A code block lies on the code ground with no frame; its language and the copy button share the first line. */
+.md pre.code {
+  margin: 0.5em 0 1em;
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  overflow: hidden;
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 4px 0 14px;
+  font: 500 var(--fs-xs) var(--font-mono);
+  color: var(--ink-3);
+}
+
+.code-copy {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+}
+
+.code-copy:hover {
+  background: var(--sheet-2);
+  color: var(--ink);
+}
+
+.code-copy .i-check,
+.code-copy.is-done .i-copy {
+  display: none;
+}
+
+.code-copy.is-done .i-check {
+  display: block;
+  color: var(--add);
+}
+
+.md pre.code code {
+  display: block;
+  padding: 2px 14px 12px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  overflow-x: auto;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.md blockquote {
+  margin: 0.4em 0 0.9em;
+  padding: 3px 0 3px 14px;
+  border-left: 2px solid var(--rule-strong);
+  color: var(--ink-2);
+}
+
+.md blockquote > :first-child {
+  margin-top: 0;
+}
+
+.md blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* A table is ruled like a schedule: a firm rule under the head, hairlines between rows, no grid and no shaded head.
+   Heads keep to one line (a two-character head broke in the middle on a phone); figures line up in their columns. */
+.md table {
+  display: block;
+  max-width: 100%;
+  margin: 0.2em 0 1em;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--fs-ui);
+  /* Set closer than the prose around it, as a schedule is: at the prose's leading a row of three short words stood
+     38 px tall and the table read as loose. */
+  line-height: 1.5;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.md th,
+.md td {
+  padding: 6px 20px 6px 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md th:last-child,
+.md td:last-child {
+  padding-right: 0;
+}
+
+.md th {
+  border-bottom-color: var(--rule-strong);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Code in a cell stays whole: a value broken across two lines reads as two values. */
+.md td code {
+  white-space: nowrap;
+}
+
+/* On a phone a short three- or four-column comparison fits without scrolling, while wider tables scroll instead of
+   squeezing cells down to single characters. */
+@media (max-width: 640px) {
+  .md table {
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .md th,
+  .md td {
+    padding: 6px 8px 6px 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+  }
+
+  .md th code,
+  .md td code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 0.88em;
+  }
+
+  .md th:last-child,
+  .md td:last-child {
+    padding-right: 0;
+  }
+
+  .md td {
+    min-width: 3.4em;
+  }
+}
+
+.md hr {
+  margin: 1.4em 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.md a {
+  overflow-wrap: anywhere;
+}
+
+.md.md > :first-child {
+  margin-top: 0;
+}
+
+.md.md > :last-child {
+  margin-bottom: 0;
+}
+
+/* ── diagrams in answers ───────────────────────────────────────────────── */
+
+.mermaid-block.is-drawn {
+  display: flex;
+  justify-content: center;
+  margin: 12px 0;
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
+  background: var(--sheet);
+  overflow-x: auto;
+}
+
+.mermaid-block.is-drawn svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* A sent message: copy, send again and edit wait under the card's right edge and show on hover, where people look for
+   them after using other chat apps (a pencil to the card's left sat apart from it, and there was no copy). The row keeps its
+   place while hidden, as an answer's does, so nothing moves when it appears; the turn's own bottom margin gives way
+   to it. Editing turns the card into a field in place. */
+.turn-user:has(> .user-actions) {
+  margin-bottom: 0;
+}
+
+.user-actions {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  margin: -2px -4px 0 0;
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.turn-user:hover .user-actions,
+.user-actions:focus-within {
+  opacity: 1;
+}
+
+/* A touch screen has no hover: the step carets stay in view, and the actions show under the latest message and the
+   latest answer, and under an earlier one once it is touched. Under every message they had made a column of icons
+   down a phone's conversation. Hidden, they take no touch. */
+@media (hover: none) {
+  .step-head:not(:disabled) .step-caret,
+  .timeline > .turn-user:nth-last-child(1 of .turn-user) .user-actions,
+  .timeline > .answer:nth-last-child(1 of .answer.is-final) .answer-actions,
+  .turn-user:focus-within .user-actions,
+  .answer:focus-within .answer-actions {
+    opacity: 1;
+  }
+
+  .user-actions,
+  .answer-actions {
+    pointer-events: none;
+  }
+
+  .timeline > .turn-user:nth-last-child(1 of .turn-user) .user-actions,
+  .timeline > .answer:nth-last-child(1 of .answer.is-final) .answer-actions,
+  .turn-user:focus-within .user-actions,
+  .answer:focus-within .answer-actions {
+    pointer-events: auto;
+  }
+
+  .turn-user:focus,
+  .answer:focus {
+    outline: none;
+  }
+
+  /* A finger needs more than the 24 px a pointer gets. The buttons keep their size, so a message is no taller, and
+     each takes touches 6 px past its edges, with room between them so two never share one. */
+  .user-actions,
+  .answer-actions {
+    gap: 10px;
+  }
+
+  .user-actions .icon-btn,
+  .answer-actions .icon-btn,
+  .turn-toggle,
+  .turn-files {
+    position: relative;
+  }
+
+  .user-actions .icon-btn::before,
+  .answer-actions .icon-btn::before {
+    content: '';
+    position: absolute;
+    inset: -6px -5px;
+  }
+
+  .turn-toggle::before,
+  .turn-files::before {
+    content: '';
+    position: absolute;
+    inset: -5px 0;
+  }
+}
+
+/* The editor of a sent message is the composer's plate in the message's place: the same sheet, edge, lift and focus,
+   the same insets for what it carried, its words and its bar, so editing a message and writing one look alike. The
+   card's speech-bubble corner and its theme colour stay with the message as sent. */
+.user-card.user-edit {
+  position: relative;
+  width: min(92%, 640px);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  box-shadow: var(--highlight), var(--shadow-1);
+  transition:
+    border-color var(--fast) var(--ease),
+    background var(--fast) var(--ease);
+}
+
+.user-card.user-edit:focus-within {
+  border-color: var(--ink-4);
+}
+
+/* Files held over the editor go with the message edited, marked as the composer marks files held over it. */
+.user-card.user-edit.is-drop {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+/* The words start where the sent card's words stood (14px in) and grow with them as the composer's do, up to a
+   scrolling box; rows is the size where the browser cannot size the box itself. */
+.user-edit textarea {
+  display: block;
+  width: 100%;
+  min-height: calc(2lh + 18px);
+  max-height: 260px;
+  field-sizing: content;
+  padding: 12px 14px 6px;
+  resize: none;
+  overflow-y: auto;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  line-height: 1.55;
+}
+
+/* What the message carried, over its words as in the composer, on the words' left edge. */
+.user-edit .attachments {
+  padding: 12px 14px 0;
+}
+
+.user-edit .paste-view {
+  margin: 8px 14px 0;
+}
+
+/* On a phone the editor takes the column, as the composer does. */
+@media (max-width: 720px) {
+  .user-card.user-edit {
+    width: 100%;
+  }
+}
+
+/* Why it did not go, where it is edited, with the settings' mark for a refusal. */
+.user-edit-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 14px 0;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.user-edit-problem > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--del);
+}
+
+.user-edit-problem > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Undoing the files changed since: a quiet line of its own over the bar, so the bar keeps one row at any width. */
+.check.user-edit-undo {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 14px 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.check.user-edit-undo > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The composer's bar: flat controls along the lower edge, one row, the attach mark on the words' left edge. */
+.user-edit-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px 8px 10px;
+}
+
+.user-edit-bar > .icon-btn {
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+}
+
+.user-edit-gap {
+  flex: 1;
+  min-width: 0;
+}
+
+.user-edit-cancel {
+  flex: none;
+}
+
+.user-edit-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A branch, outlined in the controls' line as the composer's Steer now: the second way the message goes, not a second
+   fill. */
+.user-edit-branch {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px 0 9px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    border-color var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+
+.user-edit-branch > svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.user-edit-branch:hover:not(:disabled) {
+  border-color: var(--ink-4);
+  background: var(--hover);
+}
+
+.user-edit-branch:active:not(:disabled) {
+  background: var(--press);
+  transform: translateY(1px);
+}
+
+.user-edit-branch:disabled {
+  color: var(--ink-4);
+}
+
+.user-edit-branch:disabled > svg {
+  color: inherit;
+}
+
+/* Send again: the composer's send, its one filled action, flat, with its name written. */
+.user-edit-send {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border-radius: var(--r-md);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+
+.user-edit-send > svg {
+  flex: none;
+}
+
+.user-edit-send:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.user-edit-send:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.user-edit-send:disabled {
+  background: var(--sheet-3);
+  color: var(--ink-4);
+}
+
+/* A finger gets the composer's larger marks, and each control a touch a little past its drawn edges. */
+@media (pointer: coarse) {
+  .user-edit-bar > .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .user-edit-branch,
+  .user-edit-send {
+    position: relative;
+  }
+
+  .user-edit-branch::after,
+  .user-edit-send::after {
+    content: '';
+    position: absolute;
+    inset: -6px -3px;
+  }
+}
+
+/* A phone keeps the bar one row: the branch is its mark alone, its name said to a screen reader. */
+@media (max-width: 480px) {
+  .user-edit-branch {
+    flex: none;
+    justify-content: center;
+    width: 30px;
+    padding: 0;
+  }
+
+  .user-edit-branch > .user-edit-label {
+    display: none;
+  }
+
+  .user-edit-branch > svg {
+    color: inherit;
+  }
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+/* The box is the app's own (controls.css), a size down beside the bar's small words. A settings check keeps its own. */
+.check:not(.set-check) input {
+  --tick: 8px;
+  width: 14px;
+  height: 14px;
+}
+
+/* Pictures in an answer, laid out by where they stand (lib/markdown.ts): a figure with its words under it, two or
+   three side by side, a small one beside a paragraph that wraps around it, a thumbnail in a table cell. None is drawn
+   past its own size, a tall one stops at most of a screen, and a click opens it whole. */
+.md img {
+  display: block;
+  max-width: min(100%, 440px);
+  height: auto;
+  margin: 0.4em 0 0.8em;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  cursor: zoom-in;
+}
+
+/* A figure is a plate: the sheet a step down with a hairline drawn inside it, the picture centred on it with 8 px of
+   frame, and its words under it, flush left. Figures on one line make a two-column comparison, one column on a
+   phone. */
+.md-figures {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0.5em 0 1em;
+}
+
+.md-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: min(100%, 456px);
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--r-md);
+  background: var(--sheet-2);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.md-figures.is-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.md-figures.is-row > .md-figure {
+  max-width: none;
+}
+
+.md .md-figure img {
+  align-self: center;
+  max-width: 100%;
+  max-height: min(440px, 58vh);
+  width: auto;
+  height: auto;
+  margin: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+}
+
+/* Pixels kept hard only where they are the picture: a small one, or one its words call pixel art or a sprite sheet. */
+.md .md-figure:is(.is-small, .is-pixel) img {
+  image-rendering: pixelated;
+}
+
+.md-figure.is-wide {
+  max-width: 100%;
+}
+
+.md .md-figure.is-wide img {
+  max-height: 72vh;
+}
+
+.md-figure.is-small {
+  max-width: 216px;
+}
+
+.md .md-figure.is-small img {
+  max-height: 200px;
+}
+
+.md-figure figcaption,
+.md-caption {
+  display: -webkit-box;
+  align-self: stretch;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  padding: 0 2px;
+  text-align: left;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.md-figure.is-side {
+  float: right;
+  max-width: min(40%, 240px);
+  margin: 0.25em 0 0.6em 18px;
+}
+
+.md .md-figure.is-side img {
+  max-height: 260px;
+}
+
+/* In a table cell a thumbnail, no plate. */
+.md-figure.is-cell {
+  display: inline-flex;
+  vertical-align: middle;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.md .md-figure.is-cell img {
+  max-width: 120px;
+  max-height: 48px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-xs);
+}
+
+/* A video or a sound on its plate, at the plate's width; on a phone its name, a tap from the media view. */
+.md-figure.is-media {
+  width: min(100%, 456px);
+}
+
+.md-figures.is-row > .md-figure.is-media {
+  width: auto;
+}
+
+.md-figure.is-media video {
+  display: block;
+  width: 100%;
+  max-height: min(440px, 58vh);
+  border-radius: var(--r-sm);
+  background: var(--sheet-3);
+}
+
+.md-figure.is-media audio {
+  display: block;
+  width: 100%;
+}
+
+.md .md-media-open {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+/* What is not more text starts below a picture beside the text. */
+.md :is(pre, table, .md-figures, blockquote, hr, h1, h2, h3, h4) {
+  clear: both;
+}
+
+.md::after {
+  content: '';
+  display: block;
+  clear: both;
+}
+
+/* On a phone a picture beside the text would leave the text a sliver: it goes above it instead. */
+@media (max-width: 560px) {
+  .md-figure.is-side {
+    float: none;
+    max-width: 100%;
+    margin: 0.2em 0 0.7em;
+  }
+}
+
+/* Under 520 px two figures side by side would each be a thumbnail: they stand one above the other. */
+@media (max-width: 519px) {
+  .md-figures.is-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.md-img-missing {
+  display: inline-block;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+}
+
+/* A session opened before its view arrived: three quiet rules where the conversation will stand. They show only if
+   the view takes longer than a blink, so a quick answer never flashes them. */
+.session-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 40px 24px 0;
+  opacity: 0;
+  animation: session-loading-in 160ms ease-out 140ms forwards;
+}
+
+.session-loading-line {
+  display: block;
+  height: 10px;
+  width: 72%;
+  border-radius: 3px;
+  background: var(--sheet-2);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.session-loading-line.is-short {
+  width: 38%;
+  margin-left: auto;
+}
+
+.session-loading-line.is-mid {
+  width: 56%;
+}
+
+@keyframes session-loading-in {
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-loading {
+    animation-duration: 1ms;
+  }
+}

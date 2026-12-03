@@ -245,10 +245,12 @@ export function Pager({ title, lines, width, height, start = 'top', onClose }: {
   const rows = useMemo(() => lines.flatMap((l) => wrapAnsi(l, Math.max(10, width), { hard: true, trim: false }).split('\n')), [lines, width]);
   const page = Math.max(3, height - 2);
   const last = Math.max(0, rows.length - page);
-  const [top, setTop] = useState(start === 'end' ? last : 0);
+  // null follows the live tail; scrolling back pins a row until the reader returns to the end.
+  const [pinned, setTop] = useState<number | null>(start === 'end' ? null : 0);
+  const top = Math.min(pinned ?? last, last);
   const [query, setQuery] = useState<string | null>(null);
   const [found, setFound] = useState('');
-  const go = (n: number) => setTop(Math.max(0, Math.min(last, n)));
+  const go = (n: number) => setTop(n >= last ? null : Math.max(0, n));
   const find = (q: string, from: number, dir: 1 | -1) => {
     const needle = q.toLowerCase();
     for (let i = from; i >= 0 && i < rows.length; i += dir) if (strip(rows[i]).toLowerCase().includes(needle)) return go(i);

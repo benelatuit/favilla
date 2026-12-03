@@ -40,12 +40,14 @@ export interface ToolAgentJob {
   prelude?: string;
   /** At least this effort: a session set higher keeps its own. */
   effort?: string;
+  noShell?: boolean;
+  maxSteps?: number;
 }
 
 export interface ToolAgents {
   run(job: ToolAgentJob, key: string, stop?: AbortSignal): Promise<SubagentResult>;
   /** One at work in `dir`, a copy of the project made for it: it may change anything there, nothing reaches the session's files. */
-  inCopy(job: { description: string; prompt: string; prelude?: string }, dir: string, key: string, stop?: AbortSignal): Promise<SubagentResult>;
+  inCopy(job: { description: string; prompt: string; prelude?: string; effort?: string }, dir: string, key: string, stop?: AbortSignal): Promise<SubagentResult>;
 }
 
 /** What a tool's work in the background has in place of its call's: its own stop, its card, its sub-agents. */
@@ -73,7 +75,13 @@ export interface SessionImageSnapshot {
   virtualPath: string;
 }
 
+export function foregroundTimeout(ctx: Pick<ToolContext, 'remainingWallMs'>, requested: number): number {
+  const rem = ctx.remainingWallMs?.();
+  return rem === undefined ? requested : Math.max(5000, Math.min(requested, rem - 15_000));
+}
+
 export interface ToolContext {
+  remainingWallMs?: () => number | undefined;
   cwd: string;
   sessionId: string;
   callId: string;
@@ -82,6 +90,8 @@ export interface ToolContext {
   model: ModelInfo;
   config: FavillaConfig;
   shell: ShellInfo;
+  /** Per-session overrides for shell and check subprocesses; never applied to the host process. */
+  childEnv?: Record<string, string>;
   mode: Mode;
   /** Most characters a tool result may hand to the model. */
   outputChars: number;
@@ -108,6 +118,8 @@ export interface ToolContext {
   languageServers?: () => LanguageServers | null;
   /** The session's whole history, before compactions included (recall). */
   history?: () => Message[];
+  /** Only messages still in the model's active context. */
+  activeMessages?: () => Message[];
   /** Whether a call's output is still in the model's context, word for word (not compacted or cut). */
   inContext?: (callId: string) => boolean;
   blobs?: BlobStore;
@@ -131,7 +143,7 @@ export interface ToolContext {
   /** Ask the user to approve a plan; null when nobody can answer. */
   approvePlan: (plan: string) => Promise<{ approved: boolean; feedback?: string } | null>;
   setMode: (mode: Mode) => void;
-  runSubagent: (opts: { description: string; prompt: string; agent: string; files?: string[]; model?: string; effort?: string; background?: boolean; cacheGroup?: string; prelude?: string }) => Promise<SubagentResult>;
+  runSubagent: (opts: { description: string; prompt: string; agent: string; purpose?: 'review' | 'brief' | 'brief-review'; files?: string[]; model?: string; effort?: string; background?: boolean; cacheGroup?: string; prelude?: string; noShell?: boolean; maxSteps?: number }) => Promise<SubagentResult>;
   /**
    * Sub-agents a tool runs as part of its own work, several at once, each under its own `key` of the call; they share
    * one prompt cache key, and `stop` ends one early. The main agent only.
@@ -160,6 +172,9 @@ export interface ToolContext {
 
 export interface ToolOutput {
   content: string;
+  /** Native inspection files, including for non-vision callers. */
+  attachments?: ImagePart[];
+  restore?: import('../types').ToolResultPart['restore'];
   images?: ImagePart[];
   isError?: boolean;
   display?: ToolDisplay;
@@ -187,30 +202,44 @@ export interface ToolBinding {
 
 export class ToolInputError extends Error {}
 
+export function invalid(key: string, expected: string, value: unknown): never {
+  throw new ToolInputError(`Parameter "${key}" needs ${expected}, received ${JSON.stringify(value)?.slice(0, 100) ?? 'undefined'}.`);
+}
+
 export function str(args: Record<string, unknown>, key: string, required = true): string | undefined {
-  const v = args[key];
+  return stringValue(args[key], key, required);
+}
+
+export function stringValue(v: unknown, key: string, required = false): string | undefined {
   if (v === undefined || v === null || v === '') {
     if (required) throw new ToolInputError(`Missing required parameter "${key}".`);
     return undefined;
   }
   if (typeof v === 'string') return v;
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-  throw new ToolInputError(`Parameter "${key}" must be a string.`);
+  return invalid(key, 'a string', v);
 }
 
 export function num(args: Record<string, unknown>, key: string): number | undefined {
   const v = args[key];
-  if (v === undefined || v === null || v === '') return undefined;
-  const n = typeof v === 'number' ? v : Number(v);
-  if (!Number.isFinite(n)) throw new ToolInputError(`Parameter "${key}" must be a number.`);
-  return n;
+  return v === undefined ? undefined : numberValue(v, key);
+}
+
+export function numberValue(v: unknown, key: string): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?\s*$/i.test(v) ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : invalid(key, 'a finite number', v);
 }
 
 export function bool(args: Record<string, unknown>, key: string): boolean | undefined {
   const v = args[key];
-  if (v === undefined || v === null) return undefined;
+  if (v === undefined) return undefined;
   if (typeof v === 'boolean') return v;
   if (v === 'true' || v === 1) return true;
   if (v === 'false' || v === 0) return false;
-  return undefined;
+  if (typeof v === 'string') {
+    const b = v.trim().toLowerCase();
+    if (b === 'true') return true;
+    if (b === 'false') return false;
+  }
+  return invalid(key, 'true or false', v);
 }

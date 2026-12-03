@@ -1,5 +1,6 @@
 import type { ToolDisplay, ToolResultPart } from './types';
 import { guardReason } from '@favilla/core/guard/i18n';
+import { namesText, rangeOf, splitRange } from './paths';
 
 export type ToolKind =
   | 'read'
@@ -23,6 +24,7 @@ export type ToolKind =
   | 'note'
   | 'mail'
   | 'draw'
+  | 'checkpoint'
   | 'other';
 
 /** Tool names of every profile, mapped to what they do. */
@@ -78,6 +80,7 @@ const TOOL_KINDS: Record<string, ToolKind> = {
   browser: 'shot',
   mail: 'mail',
   paint: 'draw',
+  checkpoint: 'checkpoint',
 };
 
 export function toolKind(name: string): ToolKind {
@@ -104,7 +107,7 @@ interface CommandScript {
 }
 
 interface CommandView {
-  /** Where a leading `cd` moves to: its last folder or two. */
+  /** Where a leading `cd` moves to, whole: for the command as it opens, not for a line that names it. */
   dir?: string;
   /** The command without that `cd`. */
   rest: string;
@@ -119,11 +122,6 @@ const TOOL_EXT: Record<string, string> = {
   ruby: 'rb', perl: 'pl', php: 'php', psql: 'sql', sqlite3: 'sql', mysql: 'sql', lua: 'lua', R: 'r', Rscript: 'r', pwsh: 'ps1', powershell: 'ps1',
 };
 
-function lastFolders(p: string): string {
-  const parts = p.replace(/^["']|["']$/g, '').replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
-  return parts.slice(-2).join('/') || p;
-}
-
 const norm = (p: string) =>
   p
     .replace(/^["']|["']$/g, '')
@@ -132,13 +130,19 @@ const norm = (p: string) =>
     .replace(/\/+$/, '')
     .toLowerCase();
 
+/** Two folders as a command names them are one: separators, Git Bash's drives and case aside. */
+export const sameFolder = (a: string, b: string) => norm(a) === norm(b);
+
+/** A move to the folder a command runs in, in front of it: cd (cmd's with /d), pushd, PowerShell's Set-Location. */
+const MOVE = /^(?:cd(?:\s+\/d)?|pushd|Set-Location(?:\s+-(?:Literal)?Path)?)\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;|\n)\s*/i;
+
 /** A command as the step shows it; a leading cd to `cwd` itself is dropped without a word. */
 export function viewCommand(command: string, cwd?: string): CommandView {
   let rest = command.replace(/\r\n/g, '\n').trim();
   let dir: string | undefined;
-  const cd = /^cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;|\n)\s*/.exec(rest);
+  const cd = MOVE.exec(rest);
   if (cd) {
-    if (!cwd || norm(cd[1]) !== norm(cwd)) dir = lastFolders(cd[1]);
+    if (!cwd || norm(cd[1]) !== norm(cwd)) dir = cd[1].replace(/^["']|["']$/g, '').replace(/([^:\\/])[\\/]+$/, '$1');
     rest = rest.slice(cd[0].length);
   }
   const all = rest.split('\n');
@@ -165,7 +169,85 @@ export function viewCommand(command: string, cwd?: string): CommandView {
  * Lines a script opens with that say how or where it runs, not what it does: `set -e` led a six-line command's step
  * as its whole title (2026-11-13). The head is the first line after them.
  */
-const SETUP = /^(?:#.*|cd\s+(?:"[^"]+"|'[^']+'|\S+)|pushd\s.*|set\s+[-+]\S*(?:\s+\S+)*|shopt\s.*|trap\s.*|umask\s.*|export\s+[A-Za-z_]\w*=\S*|source\s.*|\.\s+\S.*|\$(?:ErrorActionPreference|ProgressPreference)\s*=.*|Set-StrictMode\b.*|@echo\s+off|setlocal\b.*|chcp\s.*)$/i;
+const SETUP = /^(?:#.*|cd(?:\s+\/d)?\s+(?:"[^"]+"|'[^']+'|\S+)|pushd\s.*|Set-Location\s.*|set\s+[-+]\S*(?:\s+\S+)*|shopt\s.*|trap\s.*|umask\s.*|export\s+[A-Za-z_]\w*=\S*|source\s.*|\.\s+\S.*|\$(?:ErrorActionPreference|ProgressPreference)\s*=.*|Set-StrictMode\b.*|@echo\s+off|setlocal\b.*|chcp\s.*)$/i;
+
+/**
+ * A command as every line that names one shows it: a step's, a background job's and its row on the sheet, a
+ * sub-agent's step, a run of steps. The line says what the command is, not where its files are: its first line that
+ * does something, each long path in it by its last part, the name of the file or folder. A job's line had read
+ * "node ~/.favilla/…/scratch/run-r8.mjs" (2026-11-19). Where it runs and every path in full are in the command as it
+ * opens, in its tip and in Copy command. Nothing is cut from the middle: a line too short for the rest ends it early.
+ */
+export interface NamedCommand {
+  head: string;
+  /** How many lines follow the first. */
+  more: number;
+  /** A script it feeds in: the program that reads it, or the file it writes by its name, and how long it is. */
+  script?: { tool: string; writes?: string; lines: number };
+}
+
+const namedCommands = new Map<string, NamedCommand>();
+
+export function nameCommand(command: string, cwd?: string): NamedCommand {
+  const key = `${cwd ?? ''}\n${command}`;
+  let got = namedCommands.get(key);
+  if (got) return got;
+  const v = viewCommand(command, cwd);
+  const writes = v.script?.writes && namePaths(v.script.writes, cwd);
+  got = { head: namePaths(v.head, cwd), more: v.lines - 1, script: v.script && { tool: writes || v.script.tool, writes, lines: v.script.lines } };
+  if (namedCommands.size >= 500) namedCommands.clear();
+  namedCommands.set(key, got);
+  return got;
+}
+
+// A path in a command. One in quotes may hold spaces when it starts from a drive, a share, the root, the home folder
+// or a variable; any other ends at a space, a quote, a bracket, an operator, = or a comma.
+const PATH_WORD = /(["'])((?:[A-Za-z]:[\\/]|\\\\|\/|~[\\/]|\$\{?\w+\}?[\\/]|%\w+%[\\/])[^"'\n]*)\1|[^\s"'`();|&<>=,]+/g;
+/** A start that makes a word a path whatever follows: a drive, a share, the home folder, a variable. */
+const ROOTED = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/|~[\\/]|\$\{?\w+\}?[\\/]|%\w+%[\\/])/;
+/** A file's name: an extension of a few letters or digits, at least one a letter. */
+const FILE_NAME = /\.(?=[\w-]*[A-Za-z])[\w-]{1,8}$/;
+/** A home folder from its shape, on Linux and macOS, with Git Bash's drive in front or not. */
+const HOMES = /^(?:\/[A-Za-z])?\/(?:(?:home|Users)\/[^/]+|root)\//;
+/** What runs a command before the program it names: sudo and its kin, and variables set for it. */
+const BEFORE_PROGRAM = /^\s*(?:(?:sudo|env|time|exec|nohup|nice)\s+|[A-Za-z_]\w*=\S*\s+)*/;
+
+/** A line of a command with each long path in it by its name, and the session's folder as ".". */
+export function namePaths(line: string, cwd?: string): string {
+  const program = BEFORE_PROGRAM.exec(line)![0].length;
+  return line.replace(PATH_WORD, (all: string, quote: string | undefined, quoted: string | undefined, at: number) => {
+    // A word right after ) goes on what came before it: $(pwd)/out/run.js.
+    if (line[at - 1] === ')') return all;
+    const name = shortPath(quoted ?? all, cwd, at === program);
+    if (name === null || !quote) return name ?? all;
+    // Quotes around a whole word go once its name needs none; quotes inside more (open('C:/…')) stay.
+    const end = at + all.length;
+    const whole = (at === 0 || /[\s=]/.test(line[at - 1])) && (end === line.length || /[\s;&|]/.test(line[end]));
+    return whole && !/\s/.test(name) ? name : quote + name + quote;
+  });
+}
+
+/** A path by its last part, or null for a word to leave as written. `program`: it is the program the line runs. */
+function shortPath(word: string, cwd: string | undefined, program: boolean): string | null {
+  // Globs, patterns, addresses and lists say more as they are.
+  if (/:\/\/|[*?^[\]{}+,;|<>]/.test(word)) return null;
+  const root = ROOTED.exec(word)?.[0] ?? '';
+  const rest = word.slice(root.length);
+  // A named stream, a host's path, more variables.
+  if (/[:$%]/.test(rest)) return null;
+  if (cwd && norm(word) === norm(cwd)) return '.';
+  const parts = rest.split(/[\\/]+/).filter((p) => p && p !== '.');
+  // One or two parts are short already.
+  if (parts.length < 3) return null;
+  const name = parts[parts.length - 1];
+  if (root) return name;
+  // From the root a word may be an address on a server (/api/v1/users), and with no root a branch (origin/main) or a
+  // sed script: such a word is a path when it names a file, is the program the line runs, or is in a home folder or
+  // the session's folder.
+  const file = FILE_NAME.test(name) && !/[\\/]$/.test(word);
+  const own = word.startsWith('/') && (HOMES.test(word) || (!!cwd && norm(word).startsWith(`${norm(cwd)}/`)));
+  return file || program || own ? name : null;
+}
 
 /**
  * Exit 1 from a command that answers a question by it: grep and its kin found nothing, diff and cmp found a
@@ -294,12 +376,57 @@ export function toolTitle(name: string, input: Record<string, unknown>): string 
  */
 export function stepPaths(input: Record<string, unknown>): string[] {
   const s = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
+  const patch = s('input') || s('patch');
   const named = Array.isArray(input.paths)
     ? input.paths.filter((p): p is string => typeof p === 'string')
-    : s('input')
-      ? [...s('input').matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((x) => x[1])
+    : patch
+      ? patchFiles(patch)
       : [s('file_path') || s('path') || s('notebook_path')];
-  return [...new Set(named.map((p) => p.trim().replace(/:\d+(?:-\d+)?$/, '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean))];
+  return [...new Set(named.map((p) => p.trim().replace(/:(?:\d+(?:-\d+)?|-\d+|full)$/, '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean))];
+}
+
+const patchFiles = (text: string) => [...text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((x) => x[1].trim());
+
+const FILE_STEPS = new Set<ToolKind>(['read', 'write', 'edit', 'patch']);
+
+/** A file a step's line names: the path as the call gave it, and the lines it asked for (":120-200"), if any. */
+export interface StepFile {
+  path: string;
+  range: string;
+}
+
+/**
+ * The files a read, a write, an edit or a patch names, in order and each once, with the lines a read asked for. Empty
+ * when the input names none, and the line falls back to the call's title.
+ */
+export function stepFiles(kind: ToolKind, input: Record<string, unknown> | undefined): StepFile[] {
+  if (!input || !FILE_STEPS.has(kind)) return [];
+  const s = (k: string) => (typeof input[k] === 'string' ? (input[k] as string).trim() : '');
+  // tail stands for every path without a selector of its own, as the read tool takes it.
+  const tail = typeof input.tail === 'number' && input.tail > 0 && !input.full ? `:-${input.tail}` : '';
+  let files: StepFile[];
+  if (kind === 'patch') files = patchFiles(s('input') || s('patch')).map((path) => ({ path, range: '' }));
+  else if (kind === 'read' && (Array.isArray(input.paths) || /:(?:\d|-\d|full$)/.test(s('path')))) {
+    // The read tool's own words: "file:120-200", "file:-40" for the end, "file:full".
+    const specs = Array.isArray(input.paths) ? input.paths.filter((p): p is string => typeof p === 'string') : [s('path')];
+    files = specs.map((spec) => {
+      const r = splitRange(spec);
+      return { path: r.path, range: r.range || (/:full$/.test(spec.trim()) ? '' : tail) };
+    });
+  } else {
+    const path = s('file_path') || s('path') || s('notebook_path');
+    files = path ? [{ path, range: kind === 'read' ? rangeOf(input.offset, input.limit) || tail : '' }] : [];
+  }
+  const seen = new Set<string>();
+  return files.filter((f) => f.path && !seen.has(f.path + f.range) && !!seen.add(f.path + f.range));
+}
+
+/** The files a server's title names, when the call's input does not: "Read a.ts, b.ts (+3 more)", "Patch a, b, c +2". */
+export function titleFiles(kind: ToolKind, title: string): { files: StepFile[]; more: number } {
+  const target = toolTarget(kind, title);
+  const more = /\s(?:\(\+(\d+) more\)|\+(\d+))$/.exec(target);
+  const list = (more ? target.slice(0, more.index) : target).split(', ').filter((x) => x.trim());
+  return { files: list.map((x) => (kind === 'read' ? splitRange(x) : { path: x.trim(), range: '' })), more: more ? Number(more[1] ?? more[2]) : 0 };
 }
 
 /** A command that checks the work (tests, type checks, linters, builds); the same test the engine's turn checks use. */
@@ -324,6 +451,8 @@ export function toolTarget(kind: ToolKind, title: string): string {
   if (kind === 'shot') return title.replace(/^Screenshot /, '');
   if (kind === 'ask') return title.replace(/^Ask:\s*/, '');
   if (kind === 'goal') return title.replace(/^Criteria:\s*/, '');
+  // A restore point's step title is the server's ("Checkpoint: restore") or the tool's name and paths; its row says the rest.
+  if (kind === 'checkpoint') return title.replace(/^checkpoint(?::\s*\w+)?\s*/i, '');
   if (kind === 'mcp') return title.replace(/^[^·]*·\s*/, '');
   // While it runs a check carries the server's title ("Check types, test"), and its row already says Check: the row
   // read "Check Check types, test" until the call ended (2026-11-17). What is left reads as toolTitle writes it.
@@ -339,11 +468,41 @@ export function commandText(input: Record<string, unknown> | undefined, title: s
   return d?.kind === 'terminal' ? d.command : title;
 }
 
-/** What a step acts on, in a few words: a command by what it was said to do (or its head), else a path, a pattern, a URL. */
+/** What a step acts on, in a few words: a command by what it was said to do (or by name), else a path, a pattern, a URL. */
 export function stepWhat(name: string, title: string, input?: Record<string, unknown>): string {
+  if (!input) return whatOf(name, title, input);
+  // A fold's head says what each of its steps did every time it draws, and a call's input is never changed in place,
+  // so each input's words are worked out once.
+  const had = whats.get(input);
+  if (had?.name === name && had.title === title) return had.what;
+  const what = whatOf(name, title, input);
+  whats.set(input, { name, title, what });
+  return what;
+}
+
+const whats = new WeakMap<object, { name: string; title: string; what: string }>();
+
+function whatOf(name: string, title: string, input?: Record<string, unknown>): string {
   const kind = toolKind(name);
-  const said = kind === 'shell' && typeof input?.description === 'string' ? input.description.trim() : '';
-  return kind === 'shell' ? said || viewCommand(commandText(input, title)).head : toolTarget(kind, title);
+  if (kind === 'shell') {
+    const said = typeof input?.description === 'string' ? input.description.trim() : '';
+    return said || nameCommand(commandText(input, title)).head;
+  }
+  // Files by their names and a search by what it looked for: the folders are on the step's own line.
+  const files = stepFiles(kind, input);
+  if (files.length) return namesText(files);
+  const look = searchTerms(kind, input);
+  if (look) return look.pattern ? `"${look.pattern}"` : look.query || look.glob;
+  return toolTarget(kind, title);
+}
+
+/** What a search looked for and where: a pattern in the contents, a plain-words query, a file-name glob, a folder. */
+export function searchTerms(kind: ToolKind, input: Record<string, unknown> | undefined): { pattern: string; query: string; glob: string; path: string } | null {
+  if (!input || (kind !== 'grep' && kind !== 'glob')) return null;
+  const s = (k: string) => (typeof input[k] === 'string' ? (input[k] as string).trim() : '');
+  // A glob tool's pattern is the glob.
+  const terms = { pattern: kind === 'glob' ? '' : s('pattern'), query: s('query'), glob: kind === 'glob' ? s('pattern') || s('glob') : s('glob'), path: s('path') };
+  return terms.pattern || terms.query || terms.glob ? terms : null;
 }
 
 export type StepOutcome = 'forming' | 'running' | 'pending' | 'ok' | 'failed' | 'denied' | 'cancelled';
@@ -361,6 +520,8 @@ export const CORE_STEP_PHRASES = {
     'Plan mode is on, so ',
     'This run stays inside its folder (',
   ] as const,
+  /** A put-back the user, or a guard set to block, did not allow; the tool throws it, and the loop writes it so. */
+  deniedExact: ['Tool error: Restore was not approved.'] as const,
 };
 
 export interface StepOutcomeInput {
@@ -382,10 +543,15 @@ export function stepOutcome(step: StepOutcomeInput): StepOutcome {
     if (step.opaque || (step.name === 'web_search' && !!step.id?.includes(':'))) return 'ok';
     return 'pending';
   }
+  // A command's result reaches the page as its view alone (core store/pack.ts lightResult), without the words saying
+  // the user stopped it, and a stopped command's exit code reads as a failure (1 on Windows, none elsewhere). So the
+  // stop is marked on the view, as a sub-agent's view has it; a command that ran out of time is `timedOut` instead.
+  if (r.display?.kind === 'terminal' && r.display.stopped === true) return 'cancelled';
   const text = (r.content ?? '').trim();
   if ((CORE_STEP_PHRASES.cancelledExact as readonly string[]).includes(text)) return 'cancelled';
   if (CORE_STEP_PHRASES.cancelledContains.some((s) => text.includes(s))) return 'cancelled';
   if (CORE_STEP_PHRASES.deniedPrefixes.some((p) => text.startsWith(p))) return 'denied';
+  if ((CORE_STEP_PHRASES.deniedExact as readonly string[]).includes(text)) return 'denied';
   if (stepFailed(r)) return 'failed';
   return 'ok';
 }
@@ -435,6 +601,7 @@ export function stepOutcomeDetail(result: { content?: string } | undefined, t: (
   if (text === 'Interrupted.' || text === 'Interrupted by the user.' || text === 'Interrupted by the user before it ran.') {
     return t('stopped by you');
   }
+  if (text === 'Tool error: Restore was not approved.') return t('the put-back was not allowed');
   const denied = /^The user did not allow this command \(([\s\S]+?)\)\.\s*Don't run it; find another way or ask the user\.$/.exec(text);
   if (denied) return guardReason(t, denied[1]);
   const catastrophe = /^Not run: ([\s\S]+?)\.\s*Ask the user about this exact target; do not try another command to do the same thing\.$/.exec(text);

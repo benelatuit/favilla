@@ -12,11 +12,12 @@ export function estimateTokens(text: string): number {
   if (!text) return 0;
   // Most of what is counted (code, logs, outputs) is ASCII: one native scan settles it. Counting it character by
   // character in a process just started held the desktop engine 432 ms on opening a 300-step session.
-  if (!NON_ASCII.test(text)) return Math.ceil(text.length / 3.7);
-  let ascii = 0;
+  const first = text.search(NON_ASCII);
+  if (first < 0) return Math.ceil(text.length / 3.7);
+  let ascii = first;
   let cjk = 0;
   let other = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = first; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c < 128) ascii++;
     else if ((c >= 0x3000 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff)) cjk++;

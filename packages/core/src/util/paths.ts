@@ -4,13 +4,28 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { FORMER_NAME } from '../former-name';
 import { shortHash } from './id';
+import { refusedPath } from './file-kinds';
 
 export const isWindows = process.platform === 'win32';
 
-/** A batch read's selector, unless the path is a literal filename containing a colon. */
-export function readSelector(spec: string, cwd?: string): { path: string; offset?: number; limit?: number; tail?: number; full?: boolean } {
-  const m = /^(.+?):(?:(\d+)(?:-(\d+))?|-(\d+)|(full))$/.exec(spec.trim());
-  if (!m || (cwd && fs.existsSync(resolvePath(cwd, spec)))) return { path: spec };
+/** A batch read's selector, unless the path is a literal filename containing a colon or `#`. */
+export function readSelector(spec: string, cwd?: string): { path: string; offset?: number; limit?: number; tail?: number; full?: boolean; symbol?: string } {
+  const trimmed = spec.trim();
+  if (cwd && fs.existsSync(resolvePath(cwd, trimmed))) return { path: spec };
+  const m = /^(.+?):(?:(\d+)(?:-(\d+))?|-(\d+)|(full))$/.exec(trimmed);
+  if (!m) {
+    const sym = /^(.+?)#([A-Za-z_$][\w$.:#-]*)$/.exec(trimmed);
+    if (sym && (!cwd || fs.existsSync(resolvePath(cwd, sym[1])))) {
+      const lineAnchor = /^L(\d+)(?:-L?(\d+))?$/i.exec(sym[2]);
+      if (lineAnchor) {
+        const start = Math.max(1, Number(lineAnchor[1]));
+        const end = lineAnchor[2] !== undefined ? Number(lineAnchor[2]) : undefined;
+        return { path: sym[1], offset: start, limit: end !== undefined ? Math.max(1, end - start + 1) : undefined };
+      }
+      return { path: sym[1], symbol: sym[2] };
+    }
+    return { path: spec };
+  }
   if (m[5]) return { path: m[1], full: true };
   if (m[4]) return { path: m[1], tail: Number(m[4]) };
   const start = Number(m[2]);
@@ -132,6 +147,30 @@ export function dirExists(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether a link on the way to `file` leads to another computer or a device (refusedPath), told from the links
+ * themselves before anything goes through them: going through one has Windows sign in to that computer with the
+ * user's account, and a cloned repository can hold such a link. A link is read, then the path it leads to is walked
+ * the same way, so a chain of links is checked hop by hop. Windows only, as refusedPath is.
+ */
+export async function linkLeadsAway(file: string, hops = 0): Promise<boolean> {
+  if (!isWindows) return false;
+  if (hops > 16) return true;
+  const { root } = path.parse(file);
+  const parts = file.slice(root.length).split(/[\\/]/).filter(Boolean);
+  let at = root;
+  for (let i = 0; i < parts.length; i++) {
+    at = path.join(at, parts[i]);
+    const st = await fs.promises.lstat(at).catch(() => null);
+    if (!st) return false;
+    if (!st.isSymbolicLink()) continue;
+    const target = path.resolve(path.dirname(at), await fs.promises.readlink(at).catch(() => '.'));
+    if (refusedPath(target, true)) return true;
+    return linkLeadsAway(path.join(target, ...parts.slice(i + 1)), hops + 1);
+  }
+  return false;
 }
 
 /** Locate the shipped `assets` directory both from source (dev) and from a bundle. */

@@ -4,47 +4,17 @@ import { desktop, isMac } from '../../lib/desktop';
 import { useT } from '../../lib/i18n';
 import { motion } from '../../lib/motion';
 import { getState, setUi, useStore, type ViewerImage } from '../../lib/store';
+import { openViewer, viewerState, type ViewerSize } from '../../lib/openViewer';
 import { CaretLeft, CaretRight, MagnifyingGlassMinus, MagnifyingGlassPlus, X } from '../icons';
+import '../../styles/viewer.css';
 
-type Size = { w: number; h: number };
+type Size = ViewerSize;
 type View = { scale: number; x: number; y: number };
 type Rect = { left: number; top: number; w: number; h: number };
 type Pad = { x: number; y: number };
 
-/** Sizes of pictures already loaded, so one opened again, or the next one, is placed on its first frame. */
-const sizes = new Map<string, Size>();
-/** The thumbnail the open picture grew out of, to go back into on close, and what had the focus before. */
-let origin: { el: HTMLImageElement; index: number } | null = null;
-let opener: HTMLElement | null = null;
-let openings = 0;
-
-/**
- * Open the viewer on these pictures, at the one numbered `index`. `from` is what was pressed (a thumbnail, or the
- * button holding one): the picture grows out of it and goes back into it on close.
- */
-export function openViewer(images: ViewerImage[], index = 0, from?: Element | null): void {
-  if (!images.length) return;
-  const at = Math.max(0, Math.min(index, images.length - 1));
-  const img = from instanceof HTMLImageElement ? from : (from?.querySelector('img') ?? null);
-  origin = img ? { el: img, index: at } : null;
-  // A remote thumbnail's object URL is released with its DOM node. The viewer keeps the picture's own address.
-  const remoteSrc = img?.dataset.remoteSrc;
-  if (img && remoteSrc && sameSrc(img.src, images[at].src)) {
-    images = images.map((image, i) => i === at ? { ...image, src: remoteSrc } : image);
-  }
-  // The thumbnail holds the picture already: its size places the large one on the first frame.
-  if (img?.naturalWidth && sameSrc(remoteSrc ?? img.src, images[at].src)) sizes.set(images[at].src, { w: img.naturalWidth, h: img.naturalHeight });
-  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  setUi({ viewer: { images, index: at, opened: ++openings } });
-}
-
-function sameSrc(a: string, b: string): boolean {
-  try {
-    return new URL(a, location.href).href === new URL(b, location.href).href;
-  } catch {
-    return a === b;
-  }
-}
+export { openViewer };
+const { sizes } = viewerState;
 
 const MAX = 8;
 
@@ -93,6 +63,7 @@ function shrink(r: Rect, k: number): Rect {
 
 /** The thumbnail the picture came from, where it is now on the stage, while it is still on the page. */
 function originOn(stage: HTMLElement, index: number): Rect | null {
+  const { origin } = viewerState;
   if (!origin || origin.index !== index || !origin.el.isConnected) return null;
   const o = origin.el.getBoundingClientRect();
   if (o.width < 1 || o.height < 1) return null;
@@ -242,9 +213,9 @@ function Open({ images, index }: { images: ViewerImage[]; index: number }) {
     const m = motion();
     const finish = () => {
       setUi({ viewer: null });
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
-      opener = null;
-      origin = null;
+      if (viewerState.opener?.isConnected) viewerState.opener.focus({ preventScroll: true });
+      viewerState.opener = null;
+      viewerState.origin = null;
     };
     const el = picture.current;
     const st = stageRef.current;

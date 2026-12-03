@@ -68,6 +68,33 @@ EOF`;
     const r = await run('powershell', "Write-Output ('a' + 'b')");
     expect(r.output.trim()).toBe('ab');
   });
+
+  it('defaults Python file I/O to UTF-8 even without explicit encoding=', async () => {
+    const hasPy = spawnSync('python', ['--version']).status === 0;
+    if (!hasPy) return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-py-utf8-'));
+    try {
+      const sample = 'UTF-8 text — ❯ ✓ α β 中文\n';
+      fs.writeFileSync(path.join(dir, 'sample.txt'), sample, 'utf8');
+      // Simulate non-UTF-8 system locale without PYTHONUTF8 preset in parent env
+      const prev = process.env.PYTHONUTF8;
+      delete process.env.PYTHONUTF8;
+      try {
+        const r = await runShell(
+          detectShell(),
+          `python -c "import sys; from pathlib import Path; s = Path('sample.txt').read_text(); print(sys.flags.utf8_mode, len(s.strip()))"`,
+          { cwd: dir, timeoutMs: 20_000, signal: new AbortController().signal, logFile: path.join(dir, 'py.log') },
+        );
+        expect(r.exitCode, r.output).toBe(0);
+        expect(r.output.trim()).toBe(`1 ${sample.trim().length}`);
+      } finally {
+        if (prev === undefined) delete process.env.PYTHONUTF8;
+        else process.env.PYTHONUTF8 = prev;
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('commands that would open an editor', () => {

@@ -74,15 +74,17 @@ function shell(s: S, command: string) {
 }
 
 describe('files read before a compaction', () => {
-  it('stay read while their text is in the kept rounds; the newest two others come back whole, and the summary names the rest', async () => {
+  it('stay read while their text is in the kept rounds; the workbench files come back whole, and the summary names the rest', async () => {
     const older = path.join(project, 'src', 'older.ts');
+    const middle = path.join(project, 'src', 'middle.ts');
     const early = path.join(project, 'src', 'early.ts');
     const late = path.join(project, 'src', 'late.ts');
     const changed = path.join(project, 'src', 'changed.ts');
-    for (const f of [older, early, late, changed]) fs.writeFileSync(f, `export const ${path.basename(f, '.ts')} = 1;`);
+    for (const f of [older, middle, early, late, changed]) fs.writeFileSync(f, `export const ${path.basename(f, '.ts')} = 1;`);
     const s = (await rt.start({ cwd: project, model: 'fake/m1' })) as unknown as S;
     s.push({ id: 'u1', role: 'user', origin: 'user', parts: [{ type: 'text', text: 'Fix the parser.' }], time: 0 });
     read(s, older);
+    read(s, middle);
     read(s, early);
     for (let i = 0; i < 12; i++) shell(s, `echo step ${i}`);
     read(s, late);
@@ -92,17 +94,23 @@ describe('files read before a compaction', () => {
     expect(await s.compact('manual')).toBe(true);
 
     expect(s.files.checkEditable(late)).toBeNull();
-    // The newest two whose text the kept rounds do not show, as they are now, numbered as a read shows them.
+    // Fill all three workbench slots so the older file still exercises the unread guard.
     const summary = s.active().find((m) => m.origin === 'compaction')!.parts[0].text!;
     expect(summary).toMatch(/src[\\/]changed\.ts\n {5}1\texport const changed = 2;/);
     expect(summary).toMatch(/src[\\/]early\.ts\n {5}1\texport const early = 1;/);
     expect(s.files.checkEditable(changed)).toBeNull();
     expect(s.files.checkEditable(early)).toBeNull();
+    expect(s.files.checkEditable(middle)).toBeNull();
     expect(s.files.checkEditable(older)).toMatch(/not been read/);
     const again = summary.split('\n').find((l) => l.includes('whose text is not in the kept messages')) ?? '';
     expect(again).toContain('older.ts');
     expect(again).not.toContain('early.ts');
     expect(again).not.toContain('late.ts');
+    const sid = (s as unknown as { id: string }).id;
+    rt.close(sid);
+    const reopened = await rt.get(sid, { model: 'fake/m1' });
+    expect(reopened!.files.checkEditable(late)).toBeNull();
+    expect(reopened!.files.checkEditable(older)).toMatch(/not been read/);
   });
 
   // A read and then an edit in the kept rounds left the read no longer matching the file: it was listed to be read
@@ -130,6 +138,11 @@ describe('files read before a compaction', () => {
     const summary = s.active().find((m) => m.origin === 'compaction')!.parts[0].text!;
     const again = summary.split('\n').find((l) => l.includes('whose text is not in the kept messages')) ?? '';
     expect(again).not.toContain('edited.ts');
+    const sid = (s as unknown as { id: string }).id;
+    rt.close(sid);
+    const reopened = await rt.get(sid, { model: 'fake/m1' });
+    expect(reopened!.files.checkEditable(edited)).toBeNull();
+    expect(reopened!.files.checkEditable(many[0])).toMatch(/not been read/);
   });
 });
 
@@ -165,7 +178,7 @@ describe('the summary request', () => {
     for (let i = 0; i < 14; i++) shell(s, `echo lexer ${i}`);
     bodies.length = 0;
     expect(await s.compact('manual')).toBe(true);
-    // A summary of only the part before the kept rounds put the next step right less often.
+    // A summary of only the part before the kept rounds put the next step right less often (docs/research.md).
     expect(bodies.at(-1)!).not.toContain('stay in the next context word for word');
     const installed = s.active().find((m) => m.origin === 'compaction')!.parts[0].text!;
     expect(installed).toContain('They are newer than the summary');
@@ -303,6 +316,22 @@ describe('the summary request', () => {
 });
 
 describe('a session opened again', () => {
+  it('keeps historical coverage separate from the lines still present in a replay', async () => {
+    const file = path.join(project, 'src', 'partial-replay.ts');
+    fs.writeFileSync(file, 'one\ntwo');
+    const s = await rt.start({ cwd: project, model: 'fake/m1' });
+    const part = (end: number) => ({ type: 'tool_result', name: 'read', callId: `c${end}`, content: end === 1 ? '1\tone' : '1\tone\n2\ttwo', evidence: { reads: [{ path: file, digest: fileDigest(file), total: 2, ranges: [[1, end]] }] } });
+    Object.assign(s, { activeStart: 1, messages: [
+      { id: 'old', role: 'user', parts: [part(2)] },
+      { id: 'summary', role: 'user', origin: 'compaction', parts: [] },
+      { id: 'kept', role: 'user', replay: true, parts: [part(1)] },
+    ] });
+    (s as unknown as { restoreEvidence(): void }).restoreEvidence();
+    expect(s.files.earlierRead(file, 1, 1, () => true)).toBe('c1');
+    expect(s.files.checkEditable(file)).not.toBeNull();
+    rt.close(s.id);
+  });
+
   // The agent's own edit had been taken for a change made outside: every file it read and then edited was named stale
   // on reopen, beside the ones someone else did change.
   it('names a read stale when someone else changed the file, and not when the agent edited it', async () => {

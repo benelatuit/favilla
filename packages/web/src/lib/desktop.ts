@@ -5,7 +5,10 @@ interface DesktopBridge {
   openExternal(url: string): void;
   /** Opens a file with its default app; resolves to an error message, or '' on success. */
   openPath(file: string): Promise<string>;
-  showItem(file: string): void;
+  /** Shows a file selected in its folder; resolves to an error message, or '' once shown. A desktop app from before this gives nothing back. */
+  showItem(file: string): Promise<string> | void;
+  /** Saves a picture where the person picks in the app's save dialog. Absent in versions before it. */
+  savePicture?(name: string, bytes: Uint8Array): Promise<{ saved: boolean; error?: string }>;
   /** The path of a file dropped or picked in the page. */
   pathForFile(file: File): string;
   setTitleBar(colors: { color: string; symbol: string; background: string }): void;
@@ -26,6 +29,9 @@ declare global {
 }
 
 export const desktop: DesktopBridge | undefined = typeof window !== 'undefined' ? window.favillaDesktop : undefined;
+
+/** Show a file selected in its folder, in the desktop app; resolves to what stood in the way (a key of i18n), or ''. */
+export const showInFolder = (file: string): Promise<string> => Promise.resolve(desktop?.showItem(file)).then((err) => err || '');
 
 export const isMac = (desktop?.platform ?? navigator.platform).toLowerCase().startsWith('mac') || desktop?.platform === 'darwin';
 

@@ -8,6 +8,7 @@ import { Registry, slimRegistry } from '../src/catalog/registry';
 import { effortRefusal } from '../src/providers/errors';
 import { buildChatBody } from '../src/providers/openai-chat';
 import type { ModelInfo } from '../src/catalog/catalog';
+import { Catalog, fitEffort } from '../src/catalog/catalog';
 import type { ProviderCall } from '../src/providers/types';
 
 // A few entries in models.dev's shape: the vendor, a relay that serves the same model differently, an entry with
@@ -54,21 +55,21 @@ describe('models.dev, slimmed and looked up', () => {
   });
 
   it('for an unlisted relay, the vendor\'s entry, else what most entries say', () => {
-    expect(reg.lookup({ id: 'gateway', baseUrl: 'https://gateway.example.org/v1' }, 'glm-9')).toMatchObject({ efforts: ['low', 'high', 'max'], toggle: true });
-    expect(reg.lookup({ id: 'gateway', baseUrl: 'https://gateway.example.org/v1' }, 'GLM-9')?.context).toBe(1000000);
+    expect(reg.lookup({ id: 'acme', baseUrl: 'https://acme.example.org/v1' }, 'glm-9')).toMatchObject({ efforts: ['low', 'high', 'max'], toggle: true });
+    expect(reg.lookup({ id: 'acme', baseUrl: 'https://acme.example.org/v1' }, 'GLM-9')?.context).toBe(1000000);
     // Two entries, no vendor named: the first of the most common.
-    expect(reg.lookup({ id: 'gateway', baseUrl: 'https://gateway.example.org/v1' }, 'kimi-9')?.efforts).toEqual(['off', 'low', 'high', 'max']);
+    expect(reg.lookup({ id: 'acme', baseUrl: 'https://acme.example.org/v1' }, 'kimi-9')?.efforts).toEqual(['off', 'low', 'high', 'max']);
     expect(reg.lookup({ id: 'openrouter-ish', baseUrl: 'https://x.example/v1' }, 'zhipuai/glm-9')?.efforts).toEqual(['low', 'high', 'max']);
-    expect(reg.lookup({ id: 'gateway', baseUrl: 'https://gateway.example.org/v1' }, 'nothing-like-it')).toBeUndefined();
+    expect(reg.lookup({ id: 'acme', baseUrl: 'https://acme.example.org/v1' }, 'nothing-like-it')).toBeUndefined();
   });
 
   it('says which models read pictures, for a relay that lists none', () => {
-    const gateway = { id: 'gateway', baseUrl: 'https://gateway.example.org/v1' };
-    expect(reg.lookup(gateway, 'glm-9v')?.vision).toBe(true);
+    const acme = { id: 'acme', baseUrl: 'https://acme.example.org/v1' };
+    expect(reg.lookup(acme, 'glm-9v')?.vision).toBe(true);
     // The vendor's entry takes text only.
-    expect(reg.lookup(gateway, 'glm-9')?.vision).toBe(false);
+    expect(reg.lookup(acme, 'glm-9')?.vision).toBe(false);
     // One provider serves it with pictures: the model reads them.
-    expect(reg.lookup(gateway, 'kimi-9')?.vision).toBe(true);
+    expect(reg.lookup(acme, 'kimi-9')?.vision).toBe(true);
     expect(reg.lookup({ id: 'relay', baseUrl: 'https://relay.example.com/v1' }, 'qwen-9')?.vision).toBe(false);
   });
 
@@ -143,13 +144,14 @@ process.env.FAVILLA_HOME = home;
 const project = path.join(home, 'project');
 fs.mkdirSync(project, { recursive: true });
 const sent: (string | undefined)[] = [];
+let listing: Record<string, unknown>[] = [{ id: 'glm-9' }];
 const fake = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
-    if (req.url?.endsWith('/models')) {
+    if (req.url?.startsWith('/v1/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ data: [{ id: 'glm-9' }] }));
+      res.end(JSON.stringify({ data: listing, models: listing.map((m) => ({ ...m, name: `models/${m.id}`, supportedGenerationMethods: ['generateContent'] })) }));
       return;
     }
     const json = JSON.parse(body);
@@ -174,9 +176,9 @@ beforeAll(async () => {
   const base = `http://127.0.0.1:${(fake.address() as AddressInfo).port}/v1`;
   fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
   fs.writeFileSync(path.join(home, 'cache', 'models-dev.json'), JSON.stringify(slimRegistry(catalogue)));
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ model: 'gateway/glm-9', tools: 'favilla', providers: { gateway: { api: 'openai-chat', baseUrl: base, auth: 'none', local: true, discover: 'openai' } } }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ model: 'acme/glm-9', tools: 'favilla', providers: { acme: { api: 'openai-chat', baseUrl: base, auth: 'none', local: true, discover: 'openai' } } }));
   rt = createRuntime(project, { interactive: false });
-  await rt.catalog.discover('gateway', true);
+  await rt.catalog.discover('acme', true);
 });
 
 afterAll(async () => {
@@ -186,21 +188,79 @@ afterAll(async () => {
 });
 
 describe('levels for a model behind a relay', () => {
+  it.each(['openai', 'gemini'] as const)('refreshes levels and defaults in a live session from %s discovery', async (discover) => {
+    const id = `gemini-fixture-${discover}`;
+    rt.catalog.config.providers!.acme.discover = discover;
+    const folder = path.join(project, id);
+    fs.mkdirSync(folder);
+    const s = await rt.start({ cwd: folder, model: `acme/${id}`, effort: 'minimal' });
+    const events: string[] = [];
+    s.on((e) => events.push(e.type));
+    try {
+      listing = [{ id, thinking_levels: ['EXTRA_HIGH', null, 'medium', 'high', 'HIGH'], default_thinking_level: 'HIGH' }];
+      await rt.catalog.discover('acme', true);
+      expect(s.modelInfo).toMatchObject({ efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high' });
+      expect(s.meta.effort).toBe('medium');
+      expect(rt.store.metaOf(s.id)?.effort).toBe('medium');
+      expect(events).toEqual(['model', 'meta']);
+      events.length = 0;
+      listing = [{ id, thinkingLevels: ['medium', 'HIGH', 'EXTRA_HIGH'], defaultThinkingLevel: 'EXTRA_HIGH' }];
+      await rt.catalog.discover('acme', true);
+      expect(events).toEqual(['model']);
+      expect(s.modelInfo.defaultEffort).toBe('xhigh');
+      expect(s.meta.effort).toBe('medium');
+      await rt.catalog.discover('acme', true);
+      expect(events).toEqual(['model']);
+      rt.close(s.id);
+      listing = [{ id, thinking_levels: ['HIGH'], default_thinking_level: 'medium' }];
+      await rt.catalog.discover('acme', true);
+      expect((await rt.get(s.id)).meta.effort).toBe('high');
+    } finally {
+      rt.close(s.id);
+      listing = [{ id: 'glm-9' }];
+      rt.catalog.config.providers!.acme.discover = 'openai';
+      await rt.catalog.discover('acme', true);
+    }
+  });
+
+  it('shows the level encoded by a Gemini route, including search and priority routes', () => {
+    const cat = new Catalog({ modelRegistry: false, providers: { pg: {}, custom: {} } });
+    for (const [ref, e] of [
+      ['pg/gemini-4-carbon-high-search', 'high'], ['pg/gemini-4-carbon-medium', 'medium'],
+      ['pg/gemini-4-carbon-max-fast', 'max'], ['pg/gemini-4-carbon-none-priority', 'off'],
+    ]) expect(cat.resolve(ref)).toMatchObject({ efforts: [e], defaultEffort: e });
+    expect(cat.resolve('custom/arbitrary-high').efforts).toEqual([]);
+  });
+
+  it('uses model-specific fallbacks when the gateway has not described the model yet', () => {
+    const cat = new Catalog({ modelRegistry: false, providers: { pg: {}, acme: {} } });
+    for (const id of ['gemini-4-neon', 'gemini-4-hydrogen']) expect(cat.resolve(`pg/${id}`)).toMatchObject({ efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' });
+    for (const id of ['gemini-4-carbon', 'gemini-3.8-flash']) expect(cat.resolve(`pg/${id}`)).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
+    for (const id of ['glm-5.3', 'kimi-k3']) expect(cat.resolve(`acme/${id}`)).toMatchObject({ efforts: ['low', 'high', 'max'], defaultEffort: 'max' });
+    expect(cat.resolve('acme/minimax-m3').efforts).toEqual([]);
+    expect(cat.resolve('pg/gemini-3.6-flash').defaultEffort).toBe('medium');
+    expect(cat.resolve('pg/gemini-3.5-flash-lite').defaultEffort).toBe('minimal');
+    expect(cat.resolve('pg/gemini-2.5-flash-lite').defaultEffort).toBe('off');
+    expect(cat.resolve('acme/gpt-6.1-sol')).toMatchObject({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' });
+    expect(fitEffort({ efforts: ['off', 'high'], defaultEffort: 'high' }, 'medium')).toBe('high');
+    expect(fitEffort({ efforts: ['high', 'low'], defaultEffort: 'high' }, 'medium')).toBe('low');
+  });
+
   it('come from the vendor\'s entry, with its window', () => {
-    const m: ModelInfo = rt.catalog.resolve('gateway/glm-9');
+    const m: ModelInfo = rt.catalog.resolve('acme/glm-9');
     expect(m.efforts).toEqual(['off', 'low', 'high', 'max']);
     expect(m.contextWindow).toBe(1000000);
   });
 
   it('an on-off switch is offered only where Favilla can send it, and a single level is no choice', () => {
     // kimi-9 on this relay takes "none" among its levels; old-9 does not think; always-9 cannot be steered.
-    expect(rt.catalog.resolve('gateway/kimi-9').efforts).toEqual(['off', 'low', 'high', 'max']);
-    expect(rt.catalog.resolve('gateway/old-9').efforts).toEqual([]);
-    expect(rt.catalog.resolve('gateway/always-9').efforts).toEqual([]);
+    expect(rt.catalog.resolve('acme/kimi-9').efforts).toEqual(['off', 'low', 'high', 'max']);
+    expect(rt.catalog.resolve('acme/old-9').efforts).toEqual([]);
+    expect(rt.catalog.resolve('acme/always-9').efforts).toEqual([]);
   });
 
   it('a level the server refuses is dropped for good, and the turn goes on at the nearest one', async () => {
-    const s = await rt.start({ cwd: project, model: 'gateway/glm-9', effort: 'max' });
+    const s = await rt.start({ cwd: project, model: 'acme/glm-9', effort: 'max' });
     const events: { type: string; key?: string; model?: { efforts: string[] } }[] = [];
     s.on((e) => events.push(e as never));
     await s.send('Say done.');
@@ -209,9 +269,9 @@ describe('levels for a model behind a relay', () => {
     expect(events.find((e) => e.type === 'model')?.model?.efforts).toEqual(['off', 'low', 'high']);
     expect(s.meta.effort).toBe('high');
     // A later session starts on what the server said.
-    expect(rt.catalog.resolve('gateway/glm-9').efforts).toEqual(['off', 'low', 'high']);
+    expect(rt.catalog.resolve('acme/glm-9').efforts).toEqual(['off', 'low', 'high']);
     sent.length = 0;
-    const next = await rt.start({ cwd: project, model: 'gateway/glm-9', effort: 'max' });
+    const next = await rt.start({ cwd: project, model: 'acme/glm-9', effort: 'max' });
     await next.send('Again.');
     expect(sent).toEqual(['high']);
   });

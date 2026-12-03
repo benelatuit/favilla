@@ -10,7 +10,7 @@ const order = (args: string[]) => promptWordsLast(args, takesValue, isCommand);
 describe('promptWordsLast', () => {
   it('moves a prompt that opens with a dash after "--", options and their values staying before it', () => {
     expect(order(['-p', '- You are given a state dictionary', '--cwd', 'x'])).toEqual(['-p', '--cwd', 'x', '--', '- You are given a state dictionary']);
-    expect(order(['-m', 'deepseek/ds', '-p', 'Fix', '- one', '- two'])).toEqual(['-m', 'deepseek/ds', '-p', '--', 'Fix', '- one', '- two']);
+    expect(order(['-m', 'acme/ds', '-p', 'Fix', '- one', '- two'])).toEqual(['-m', 'acme/ds', '-p', '--', 'Fix', '- one', '- two']);
   });
 
   it('leaves arguments alone when no word opens with a dash', () => {

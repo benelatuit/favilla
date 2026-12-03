@@ -92,7 +92,7 @@ describe('the terminal in greys', () => {
   it('draws borders and grounds in greys, and the command without its UI too', () => {
     for (const hex of [...Object.values(borders), ...Object.values(grounds)]) expect(hex.slice(1, 3) === hex.slice(3, 5) && hex.slice(3, 5) === hex.slice(5, 7)).toBe(true);
     const here = path.dirname(fileURLToPath(import.meta.url));
-    for (const file of ['../src/headless.ts', '../src/tui/views.tsx', '../src/tui/editor.tsx', '../src/tui/app.tsx']) {
+    for (const file of ['../src/headless.ts', '../src/tui/views.tsx', '../src/tui/editor.tsx', '../src/tui/app.tsx', '../src/tui/hud.ts']) {
       const src = fs.readFileSync(path.join(here, file), 'utf8');
       expect(src).not.toMatch(/\\x1b\[(3[0-7]|9[0-7]|4[0-7])m/);
       expect(src).not.toMatch(/#[0-9a-f]{6}\b/i);

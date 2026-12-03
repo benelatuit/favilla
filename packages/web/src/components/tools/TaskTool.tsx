@@ -5,12 +5,15 @@ import { useEverySecond } from '../../lib/clock';
 import { fmtDuration } from '../../lib/format';
 import { fill, useT } from '../../lib/i18n';
 import { renderMarkdown } from '../../lib/markdown';
-import { stepFailed, toolTitle } from '../../lib/steps';
+import { commandText, stepFailed, toolTitle } from '../../lib/steps';
 import { actions, setUi, toast } from '../../lib/store';
 import type { ChildStep, ChildView, Message, SessionView, ToolDisplay, ToolResultPart } from '../../lib/types';
-import { ArrowSquareOut, Question, Stop, WarningCircle } from '../icons';
+import { ArrowSquareOut, Question, Stop } from '../icons';
 import { Pen } from '../Pen';
-import { FILE_KINDS, ICONS, mcpParts, stepWhat, toolKind, VERB } from './icons';
+import { mcpParts, PATH_KINDS, PixelToolIcon, stepWhat, toolKind, VERB } from './icons';
+import { useSessionScope } from './SessionScope';
+import { CommandLabel } from './ShellTool';
+import { LiveIcon } from './ToolMotion';
 
 const openSheet = (sessionId: string, title: string) => setUi({ sheet: { sessionId, title } });
 
@@ -99,34 +102,51 @@ export function StopChild({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** One step of a sub-agent in the words of the main timeline: the verb, what it acts on, how long it took. */
-export function ChildLine({ step }: { step: ChildStep }) {
+/**
+ * One step of a sub-agent in the words of the main timeline: the verb, what it acts on, how long it took. In the main
+ * timeline the sub-agent's own step is the one that moves, so a running step here is its still icon in the colour of
+ * work under way; on the sub-agent's sheet the line of what it does now moves (`now`), from one step to the next.
+ */
+export function ChildLine({ step, now = false }: { step: ChildStep; now?: boolean }) {
   const t = useT();
   const kind = toolKind(step.name);
-  const Icon = ICONS[kind];
   const label = kind === 'other' ? step.name : kind === 'mcp' ? mcpParts(step.name).server : t(VERB[kind]);
+  const { cwd } = useSessionScope();
+  const title = toolTitle(step.name, step.input ?? {});
   const said = kind === 'shell' && typeof step.input?.description === 'string' ? step.input.description.trim() : '';
-  const what = stepWhat(step.name, toolTitle(step.name, step.input ?? {}), step.input);
   return (
     <div className={`child-step ${step.ended ? '' : 'is-running'} ${step.failed ? 'is-error' : ''}`}>
       <span className="child-icon">
-        {!step.ended ? <Pen mode="step" width={12} /> : step.failed ? <WarningCircle size={12} weight="fill" /> : <Icon size={12} />}
+        <LiveIcon
+          kind={kind}
+          live={now && !step.ended}
+          since={step.started}
+          end={step.failed ? 'jolt' : 'settle'}
+          size={12}
+          swap={step.id}
+          still={<PixelToolIcon kind={kind} size={12} state={step.failed ? 'failed' : 'rest'} />}
+        />
       </span>
       <span className="child-verb">{label}</span>
-      <span className={`child-target ${(kind === 'shell' && !said) || FILE_KINDS.includes(kind) || kind === 'grep' ? 'mono' : ''}`}>{what}</span>
+      {kind === 'shell' ? (
+        <CommandLabel className="child-target" command={commandText(step.input, title)} said={said} cwd={cwd} />
+      ) : (
+        <span className={`child-target ${PATH_KINDS.includes(kind) || kind === 'grep' || kind === 'glob' ? 'mono' : ''}`}>{stepWhat(step.name, title, step.input)}</span>
+      )}
       <span className="child-time num">{fmtDuration((step.ended ?? Date.now()) - step.started)}</span>
     </div>
   );
 }
 
-export function ActivityLine({ c }: { c: ChildView }) {
+/** What a sub-agent is doing between its steps; on its sheet (`now`) this is the line that moves while it thinks or writes. */
+export function ActivityLine({ c, now = false }: { c: ChildView; now?: boolean }) {
   const t = useT();
   const doing =
     c.activity === 'thinking' ? 'Thinking now' : c.activity === 'writing' ? 'Writing its report' : c.activity === 'waiting' ? 'Waiting for you' : 'Starting';
   return (
     <div className="child-step is-running is-activity">
       <span className="child-icon">
-        {c.activity === 'waiting' ? <Question size={12} weight="bold" /> : <Pen mode={c.activity === 'thinking' ? 'think' : 'write'} width={12} />}
+        {c.activity === 'waiting' ? <Question size={12} weight="bold" /> : <Pen mode={c.activity === 'thinking' ? 'think' : 'write'} width={12} claim={now ? 'turn' : 'ambient'} />}
       </span>
       <span className="child-verb">{t(doing)}</span>
       <span className="child-target is-thought">{c.activity === 'thinking' ? thoughtLine(c.thought) : ''}</span>

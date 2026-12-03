@@ -3,7 +3,8 @@ import type { BlobStore } from '../store/blobs';
 import { fullSaid, fullText } from '../store/pack';
 import { estimateMessageTokens } from '../util/tokens';
 import { stableStringify } from '../util/json';
-import { selectOptimalPrefixCut, type PrefixCacheContext } from './cache-cut';
+export { cliffRescuePays } from './cache-cut';
+import { cliffRescuePays, selectOptimalPrefixCut, type PrefixCacheContext } from './cache-cut';
 
 /**
  * Light compaction: the conversation stays as it is (every user message, every word the model wrote,
@@ -13,6 +14,8 @@ import { selectOptimalPrefixCut, type PrefixCacheContext } from './cache-cut';
  */
 
 export interface PruneItem {
+  msgIndex?: number;
+  superseded?: boolean;
   callId: string;
   /** What the model keeps seeing in place of the output. */
   stub: string;
@@ -22,16 +25,174 @@ export interface PruneItem {
 
 /** Results this long or longer from before the recent steps are cut down even when nothing superseded them. */
 const LARGE = 6000;
+/** Structured/repetitive shell logs or tables from earlier steps fold above this size while keeping head, rare lines, and tail. */
+const REPETITIVE_SHELL = 2200;
+/** Sibling batch commands (3+ old runs of the same normalized command family) fold above this size. */
+const SIBLING_SHELL = 1400;
+const SIBLING_MIN_COUNT = 3;
 /** Below this, a superseded result is too small to be worth a stub. */
 const SMALL = 800;
 const HEAD = 500;
+const SHELL_STUB_BUDGET = 520;
+const SHELL_TAIL_BUDGET = 160;
+
+const lineShape = (line: string): string =>
+  line
+    .toLowerCase()
+    .replace(/^\s*(?:\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:\d\d)?\]?[ \t]+|\d+\s*[:|\t ]\s*)/, '')
+    .replace(/[\p{L}\p{N}_]+/gu, (word) => (/\d/.test(word) || /^[a-f]{8,}$/i.test(word) ? '#' : word))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const isSubstantiveShape = (s: string): boolean => s.length >= 12 && /\p{L}/u.test(s);
+
+/** Whether `text` is dominated by repeated structured log or table rows (>= 50% repeated substantive templates). */
+export function hasRepetitiveTemplate(text: string): boolean {
+  const sample = text.length > 32_768 ? text.slice(0, 32_768) : text;
+  const lines = sample.split(/\r?\n/);
+  if (lines.length < 12) return false;
+  const freq = new Map<string, number>();
+  const shapes: string[] = [];
+  for (const line of lines) {
+    const s = lineShape(line);
+    if (!s) continue;
+    freq.set(s, (freq.get(s) ?? 0) + 1);
+    shapes.push(s);
+  }
+  if (shapes.length < 12 || freq.size < 2 || freq.size >= shapes.length * 0.65) return false;
+  let repeated = 0;
+  for (const s of shapes) {
+    if (isSubstantiveShape(s) && (freq.get(s) ?? 0) >= 3) repeated++;
+  }
+  return repeated >= shapes.length * 0.5;
+}
+
+/**
+ * Normalized command family key for batch-sibling detection across earlier tool rounds
+ * (e.g. `python -B -m pkg.cli replay --step 1 --slice a`..`h` or `pytest tests/a.py`..`d.py`).
+ * Compound multi-statement scripts return null so ad-hoc shell blocks never merge into a family.
+ */
+function shellFamilyKey(call: ToolCallPart | undefined): string | null {
+  if (!call || !SHELLS.test(call.name)) return null;
+  const i = (call.input ?? {}) as Record<string, unknown>;
+  const raw = (Array.isArray(i.command) ? (i.command as unknown[]).join(' ') : typeof i.command === 'string' ? i.command : '').trim();
+  if (!raw || /[\r\n]|&&|\|\||[;|`]|\$\(/.test(raw)) return null;
+  const unquoted = raw.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '*');
+  const tokens = unquoted.split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return null;
+  const wd = typeof i.workdir === 'string' ? i.workdir : typeof i.cwd === 'string' ? i.cwd : '';
+  const norm: string[] = [];
+  let fixedPositionalKept = false;
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const tok = tokens[idx];
+    if (idx === 0) {
+      norm.push(tok.replace(/^.*[\\/]/, '').toLowerCase());
+      continue;
+    }
+    if (tok === '-m' && idx + 1 < tokens.length) {
+      norm.push('-m', tokens[++idx]);
+      continue;
+    }
+    if (/^--[A-Za-z0-9_-]+=/.test(tok)) {
+      norm.push(`${tok.slice(0, tok.indexOf('='))}=*`);
+      continue;
+    }
+    if (/^-[A-Za-z]$/.test(tok)) {
+      norm.push(tok);
+      if (idx + 1 < tokens.length && !tokens[idx + 1].startsWith('-') && !/^-[BbuvVqEesx]+$/.test(tok)) {
+        norm.push('*');
+        idx++;
+      }
+      continue;
+    }
+    if (/^--[A-Za-z0-9_-]+$/.test(tok)) {
+      norm.push(tok);
+      if (idx + 1 < tokens.length && !tokens[idx + 1].startsWith('-')) {
+        norm.push('*');
+        idx++;
+      }
+      continue;
+    }
+    if (!fixedPositionalKept && /^[a-z][a-z0-9_-]*$/i.test(tok) && !/[./\\:\d]/.test(tok)) {
+      fixedPositionalKept = true;
+      norm.push(tok.toLowerCase());
+    } else {
+      norm.push('*');
+    }
+  }
+  return norm.includes('*') ? `${wd}|${norm.join(' ')}` : null;
+}
+
+/**
+ * Summarize a long output within `maxChars`. When substantive repeated log/table templates dominate (>= 50% of
+ * non-empty lines), keep the opening line and the rarest distinct lines in original order so diagnostics, overrides,
+ * and errors survive light pruning; otherwise return a clean line-bounded head slice so source code stays intact.
+ */
+export function excerptLines(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const cap = 262_144;
+  const sample = text.length > cap ? text.slice(0, cap) : text;
+  const lines = sample.split(/\r?\n/);
+  const rows: { i: number; line: string; s: string }[] = [];
+  const freq = new Map<string, number>();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const s = lineShape(line);
+    if (!s) continue;
+    freq.set(s, (freq.get(s) ?? 0) + 1);
+    rows.push({ i, line, s });
+  }
+  let repeatedSubstantive = 0;
+  for (const r of rows) {
+    if (isSubstantiveShape(r.s) && (freq.get(r.s) ?? 0) >= 3) repeatedSubstantive++;
+  }
+  if (rows.length >= 6 && freq.size >= 2 && repeatedSubstantive >= rows.length * 0.5 && freq.size < rows.length * 0.65) {
+    const first = rows[0];
+    const firstCap = Math.floor(maxChars * 0.45);
+    const firstText = first.line.length > firstCap ? `${first.line.slice(0, firstCap)}…` : first.line;
+    const picked: { i: number; line: string }[] = [{ i: first.i, line: firstText }];
+    let used = firstText.length;
+    const rest = rows.slice(1).sort((a, b) => (freq.get(a.s)! - freq.get(b.s)!) || a.i - b.i);
+    for (const r of rest) {
+      const gap = 3; // "\n…" worst-case separator
+      if (used + r.line.length + gap > maxChars) continue;
+      picked.push({ i: r.i, line: r.line });
+      used += r.line.length + gap;
+      if (used >= maxChars - 8) break;
+    }
+    if (picked.length >= 2) {
+      picked.sort((a, b) => a.i - b.i);
+      const out: string[] = [];
+      let prevIdx = -1;
+      for (const p of picked) {
+        if (prevIdx >= 0 && p.i > prevIdx + 1) out.push('…');
+        out.push(p.line);
+        prevIdx = p.i;
+      }
+      if (prevIdx < rows[rows.length - 1].i || text.length > sample.length) out.push('…');
+      const joined = out.join('\n');
+      if (joined.length <= maxChars) return joined;
+    }
+  }
+  const cut = text.lastIndexOf('\n', maxChars);
+  return `${text.slice(0, cut > 100 ? cut : maxChars)}\n…`;
+}
 
 const READS = /^(read|read_file|Read|view_image)$/;
-const UNCHANGED = /^\S.* lines \d+-\d+ have not changed since call \S+ showed them/;
+const WRITES = /^(write|write_file|Write)$/;
+const UNCHANGED = /^\[Unchanged since earlier read in active context|^\S.* lines \d+-\d+ have not changed since call \S+ showed them/;
 const SHELLS = /^(shell|shell_command|Bash)$/;
 const SEARCHES = /^(search|Grep|Glob)$/;
 const WEB_FETCHES = /^(web_fetch|WebFetch)$/;
 const WEB_SEARCHES = /^(web_search|WebSearch)$/;
+
+/** Strip trailing `:start-end` / `:-N` / `:full` selector from a read path while preserving Windows `C:/` drive colons. */
+function splitReadTarget(raw: string): { base: string; ranged: boolean } {
+  const norm = raw.trim().replace(/\\/g, '/');
+  const m = /^(.*?):(\d+(?:-\d+)?|-\d+|full)$/.exec(norm);
+  if (!m || /^[A-Za-z]$/.test(m[1])) return { base: norm, ranged: false };
+  return { base: m[1], ranged: m[2] !== 'full' };
+}
 
 /**
  * The keys a call's output answers. A later call answers one only with exactly the same key, and a result goes only
@@ -43,8 +204,11 @@ function keys(call: ToolCallPart | undefined): string[] {
   const str = (k: string) => (typeof i[k] === 'string' ? (i[k] as string) : '');
   if (READS.test(call.name)) {
     const paths = Array.isArray(i.paths) ? (i.paths as unknown[]).map(String) : [str('path') || str('file_path')];
-    const range = i.offset !== undefined || i.limit !== undefined ? `@${String(i.offset ?? '')}+${String(i.limit ?? '')}` : '';
-    return paths.filter(Boolean).map((p) => `read:${p.replace(/\\/g, '/')}${range}`);
+    const range = i.offset !== undefined || i.limit !== undefined || i.tail !== undefined ? `@${String(i.offset ?? '')}+${String(i.limit ?? '')}+${String(i.tail ?? '')}` : '';
+    return paths.filter(Boolean).map((p) => {
+      const t = splitReadTarget(p);
+      return t.ranged || range ? `read:${p.replace(/\\/g, '/')}${range}` : `read:${t.base}`;
+    });
   }
   if (SHELLS.test(call.name)) {
     const c = Array.isArray(i.command) ? (i.command as unknown[]).join(' ') : str('command');
@@ -57,6 +221,43 @@ function keys(call: ToolCallPart | undefined): string[] {
   if (WEB_SEARCHES.test(call.name)) return str('query') ? [`websearch:${str('query').trim()}|${JSON.stringify(i.allowed_domains ?? null)}|${str('recency')}`] : [];
   if (/^(browser|Screenshot|screenshot)$/.test(call.name)) return ['browser'];
   return [];
+}
+
+/** Input paths for successful mutation results, including both sides of a rename. */
+export function mutationPaths(call: ToolCallPart): string[] {
+  const i = (call.input ?? {}) as Record<string, unknown>;
+  if (WRITES.test(call.name) || /^(edit|Edit)$/.test(call.name)) {
+    const file = i.path ?? i.file_path;
+    return typeof file === 'string' ? [file] : [];
+  }
+  if (call.name !== 'apply_patch') return [];
+  const patch = typeof i.patch === 'string' ? i.patch : typeof i.input === 'string' ? i.input : call.raw ?? '';
+  return [...patch.matchAll(/^\*\*\* (?:Update File|Delete File|Move to|Add File): (.+)$/gm)].map(m => m[1].trim());
+}
+
+/** An earlier multi-file read goes only if every file has a newer complete source or mutation. */
+export function supersededReads(messages: Message[], from = 0, indexed?: Map<string, ToolCallPart>) {
+  const calls = indexed ?? new Map(messages.slice(from).flatMap(m => m.parts.flatMap(p => p.type === 'tool_call' ? [[p.id, p] as const] : [])));
+  const later = new Map<string, 'read' | 'edit' | 'write'>();
+  const stale = new Map<ToolResultPart, { file: string; edited: boolean }>();
+  for (let n = messages.length - 1; n >= from; n--) for (let j = messages[n].parts.length - 1; j >= 0; j--) {
+    const p = messages[n].parts[j];
+    if (p.type !== 'tool_result' || p.isError) continue;
+    const call = calls.get(p.callId);
+    if (!call) continue;
+    if (!READS.test(call.name)) {
+      for (const path of mutationPaths(call)) later.set(path.replace(/\\/g, '/'), WRITES.test(call.name) ? 'write' : 'edit');
+      continue;
+    }
+    if (p.pruned || !p.content || UNCHANGED.test(p.content) || p.images?.length) continue;
+    const i = (call.input ?? {}) as Record<string, unknown>;
+    const paths = Array.isArray(i.paths) ? i.paths : [i.path ?? i.file_path];
+    const targets = paths.filter((path): path is string => typeof path === 'string' && !!path).map(splitReadTarget);
+    if (targets.length && targets.every(t => later.has(t.base))) stale.set(p, { file: targets.map(t => t.base).join(', '), edited: targets.some(t => later.get(t.base) === 'edit') });
+    if (i.offset !== undefined || i.limit !== undefined || i.tail !== undefined || i.outline || i.region || /\[Showing (?:lines|final lines|pages) |\[Lines 1-\d+ of \d+\./.test(p.content)) continue;
+    for (const t of targets) if (!t.ranged && !t.base.includes('#')) later.set(t.base, 'read');
+  }
+  return stale;
 }
 
 /**
@@ -72,8 +273,9 @@ export function planPrune(messages: Message[], from: number, keepRecent: number)
   // With no more rounds than that, everything is recent and nothing is cut.
   if (rounds.length <= keepRecent) return [];
   const cutoff = rounds[rounds.length - keepRecent];
-  // The newest index at which each key was answered.
+  // The newest index at which each key (or whole file via full read / overwrite) was answered.
   const latest = new Map<string, number>();
+  const staleReads = supersededReads(messages, from, calls);
   rounds.forEach((i) => {
     for (const p of messages[i].parts) {
       if (p.type !== 'tool_result') continue;
@@ -82,37 +284,58 @@ export function planPrune(messages: Message[], from: number, keepRecent: number)
       if (p.isError && !SHELLS.test(call?.name ?? '') && call?.name !== 'check') continue;
       // A read that only points back to an earlier one (fs-tools: "have not changed since call X") holds no lines:
       // counted as newer, it cut the very read it points to.
-      if (UNCHANGED.test(p.content)) continue;
+      if (UNCHANGED.test(p.content) || (p.pruned && READS.test(p.name))) continue;
       for (const k of keys(call)) latest.set(k, i);
     }
   });
   const items: PruneItem[] = [];
+  const oldShellFamilies = new Map<string, number>();
+  for (const i of rounds) {
+    if (i >= cutoff) break;
+    for (const p of messages[i].parts) {
+      if (p.type !== 'tool_result' || p.pruned || p.isError) continue;
+      const fam = shellFamilyKey(calls.get(p.callId));
+      if (fam) oldShellFamilies.set(fam, (oldShellFamilies.get(fam) ?? 0) + 1);
+    }
+  }
   for (const i of rounds) {
     if (i >= cutoff) break;
     for (const p of messages[i].parts) {
       if (p.type !== 'tool_result' || p.pruned) continue;
       const call = calls.get(p.callId);
       const answered = keys(call);
-      const superseded = answered.length > 0 && answered.every((k) => (latest.get(k) ?? -1) > i);
+      let superseded = answered.length > 0 && answered.every((k) => (latest.get(k) ?? -1) > i);
+      const replacement = staleReads.get(p);
+      const stale = replacement?.edited && p.content.length < 1600 ? undefined : replacement;
+      if (stale) superseded = true;
       const size = p.content.length;
       const images = (p.images ?? []).filter((img) => img.data).length;
+      const isOldShell = !!call && SHELLS.test(call.name);
+      const fam = isOldShell && !p.isError ? shellFamilyKey(call) : null;
+      const foldableOldShell =
+        isOldShell &&
+        ((size >= REPETITIVE_SHELL && hasRepetitiveTemplate(p.content)) ||
+          (fam !== null && (oldShellFamilies.get(fam) ?? 0) >= SIBLING_MIN_COUNT && size >= SIBLING_SHELL));
       // Non-superseded image reads/screenshots stay governed by the unified image budget and compaction boundary rather
       // than getting wiped out by light text pruning at 50% context.
-      if (!(superseded && (size >= SMALL || images > 0)) && size < LARGE) continue;
-      items.push({ callId: p.callId, chars: size, stub: stubFor(p, superseded, images) });
+      if (!(superseded && (size >= SMALL || images > 0)) && size < LARGE && !foldableOldShell) continue;
+      const stub = stale?.edited ? `[Earlier read of ${stale.file} (${p.content.split('\n').length} lines) superseded by later edit; read again for current lines or recall call_id=${p.callId}]` : stubFor(p, superseded, images);
+      items.push({ callId: p.callId, msgIndex: i, superseded, chars: size, stub });
     }
   }
   return items;
 }
 
+
+
 /**
  * Whether a round is worth the provider's prompt cache. A round rewrites early messages and the cache keeps only
- * what a request appends, so the invalidated suffix of the next request is fresh (measured on an OpenAI Responses backend). Near
+ * what a request appends, so the invalidated suffix of the next request is fresh (ChatGPT backend, 2026-11-02). Near
  * the summary mark, a round that brings context back below the background-draft mark (`0.75 * compactAt`) puts full
  * compaction off meaningfully; before that the round has to pay back its cache invalidation over the remaining steps.
  */
-export function prunePays(o: { context: number; saving: number; compactAt: number; requests: number; cachedShare: number; invalidated?: number }): boolean {
-  if (o.context >= o.compactAt * 0.9 && o.context - o.saving < o.compactAt * 0.75) return true;
+export function prunePays(o: { context: number; saving: number; compactAt: number; requests: number; cachedShare: number; invalidated?: number; stepGrowth?: number }): boolean {
+  if (cliffRescuePays(o)) return true;
   const bustTokens = o.invalidated ?? o.context;
   return o.requests * o.cachedShare * o.saving >= (1 - o.cachedShare) * bustTokens;
 }
@@ -151,11 +374,36 @@ export function filterPruneByPrefixCut(
   };
 }
 
+function extractShellTail(text: string, maxChars: number): { headSource: string; tail: string } | null {
+  const trimmed = text.replace(/(?:\r?\n)+$/, '');
+  const lines = trimmed.split(/\r?\n/);
+  if (lines.length < 4) return null;
+  const picked: string[] = [];
+  let used = 0;
+  let cutLineIdx = lines.length;
+  for (let i = lines.length - 1; i >= 2 && picked.length < 3; i--) {
+    const rawLine = lines[i].trimEnd();
+    if (!rawLine.trim()) continue;
+    const line = rawLine.length > maxChars - 8 ? `…${rawLine.slice(-(maxChars - 9))}` : rawLine;
+    const add = line.length + (picked.length ? 1 : 0);
+    if (picked.length > 0 && used + add > maxChars) break;
+    if (picked.length === 0 && line.length > maxChars) return null;
+    picked.unshift(line);
+    used += add;
+    cutLineIdx = i;
+  }
+  if (!picked.length) return null;
+  const headSource = lines.slice(0, cutLineIdx).join('\n');
+  if (!headSource.trim()) return null;
+  return { headSource, tail: picked.join('\n') };
+}
+
 function stubFor(p: ToolResultPart, superseded: boolean, images: number): string {
   // A repeated status line can occupy the entire preview. Spend the same space on
   // consecutive runs only once, in order, with the count so a repeated event is not lost.
+  const isShell = SHELLS.test(p.name);
   let preview = p.content;
-  if (!superseded && SHELLS.test(p.name) && preview.length > HEAD) {
+  if (!superseded && isShell && preview.length > HEAD) {
     const cap = 64_000;
     const cut = preview.length > cap ? preview.lastIndexOf('\n', cap) : -1;
     const sample = preview.length <= cap ? preview : preview.slice(0, cut > 0 ? cut : cap) + '\n…';
@@ -177,9 +425,22 @@ function stubFor(p: ToolResultPart, superseded: boolean, images: number): string
       i = end;
       if (i < lines.length && used > HEAD) runs.push('…');
     }
-    preview = runs.join('\n');
+    const collapsed = runs.join('\n');
+    if (collapsed.length <= HEAD) preview = collapsed;
   }
-  const head = preview.length > HEAD ? `${preview.slice(0, preview.lastIndexOf('\n', HEAD) > 100 ? preview.lastIndexOf('\n', HEAD) : HEAD)}\n…` : preview;
+  let head: string;
+  if (isShell && preview.length > HEAD) {
+    const split = extractShellTail(p.content, SHELL_TAIL_BUDGET);
+    if (split) {
+      const headBudget = Math.max(180, SHELL_STUB_BUDGET - split.tail.length - 4);
+      const top = excerptLines(split.headSource, headBudget).replace(/\n…$/, '');
+      head = top.includes(split.tail) ? excerptLines(preview, SHELL_STUB_BUDGET) : `${top}\n…\n${split.tail}`;
+    } else {
+      head = excerptLines(preview, HEAD);
+    }
+  } else {
+    head = preview.length > HEAD ? excerptLines(preview, HEAD) : preview;
+  }
   const why = superseded ? 'a later call has newer output' : 'it is from earlier steps';
   const ids = (p.images ?? []).map((i) => i.id).filter(Boolean);
   const pics = images ? `, ${images} image${images === 1 ? '' : 's'}${ids.length ? ` (${ids.join(', ')})` : ''}` : '';
@@ -266,34 +527,108 @@ function textOf(m: Message, blobs?: BlobStore): string {
     .trim();
 }
 
-function cutUserEntry(text: string, alloc: number, messageIndex?: number): string {
-  if (text.length <= alloc) return text;
-  // Keep prose between pasted examples in its original order. Only shorten a
-  // closed block, and use original offsets for every omitted range.
-  if (messageIndex !== undefined && /^(?: {0,3})(?:`{3}|~{3})/m.test(text)) {
+function collapseUserPastes(text: string, messageIndex: number | undefined, minCut: number): string | null {
+  if (messageIndex === undefined || text.length <= minCut + 320) return null;
+  const cuts: { from: number; to: number }[] = [];
+  const fenceSpans: { start: number; end: number }[] = [];
+
+  if (/<pasted\b[^>]*>/i.test(text)) {
+    for (const pm of text.matchAll(/<pasted\b[^>]*>([\s\S]*?)<\/pasted>/gi)) {
+      const openEnd = pm.index + pm[0].indexOf('>') + 1;
+      const closeStart = pm.index + pm[0].length - '</pasted>'.length;
+      fenceSpans.push({ start: pm.index, end: pm.index + pm[0].length });
+      const from = openEnd + 256;
+      const to = closeStart - 256;
+      if (to - from > minCut) cuts.push({ from, to });
+    }
+  }
+
+  if (/^(?: {0,3})(?:`{3}|~{3})/m.test(text)) {
     const markers = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$/gm;
-    const pieces: string[] = [];
-    let open: { fence: string; start: number } | undefined;
-    let copied = 0;
+    let open: { fence: string; matchStart: number; bodyStart: number } | undefined;
     for (const match of text.matchAll(markers)) {
       const fence = match[1];
       if (!open) {
-        if (fence[0] !== '`' || !match[2].includes('`')) open = { fence, start: match.index + match[0].length };
-      } else if (fence[0] === open.fence[0] && fence.length >= open.fence.length && !match[2].trim()) {
-        const from = open.start + 256;
-        const to = match.index - 256;
-        if (to - from > 512) {
-          pieces.push(text.slice(copied, from), `\n[… ${to - from} chars cut; recall with message=${messageIndex}, from=${from}]\n`);
-          copied = to;
+        if (fence[0] !== '`' || !match[2].includes('`')) {
+          open = { fence, matchStart: match.index, bodyStart: match.index + match[0].length };
         }
+      } else if (fence[0] === open.fence[0] && fence.length >= open.fence.length && !match[2].trim()) {
+        fenceSpans.push({ start: open.matchStart, end: match.index + match[0].length });
+        const from = open.bodyStart + 256;
+        const to = match.index - 256;
+        if (to - from > minCut) cuts.push({ from, to });
         open = undefined;
       }
     }
-    if (copied) {
-      const compact = pieces.join('') + text.slice(copied);
-      if (compact.length <= alloc) return compact;
-    }
   }
+
+  // Also collapse contiguous unfenced runs (>= 16 lines) of repetitive log/dump templates outside closed fences,
+  // keeping prose before, between, and after pastes (plus any rare diagnostic lines inside the paste) verbatim.
+  const lineEntries: { start: number; end: number; s: string; substantive: boolean; inFence: boolean }[] = [];
+  const freq = new Map<string, number>();
+  let pos = 0;
+  let fencePtr = 0;
+  while (pos <= text.length) {
+    const nl = text.indexOf('\n', pos);
+    const rawEnd = nl < 0 ? text.length : nl;
+    const end = rawEnd > pos && text[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd;
+    while (fencePtr < fenceSpans.length && fenceSpans[fencePtr].end <= pos) fencePtr++;
+    const inFence = fencePtr < fenceSpans.length && pos >= fenceSpans[fencePtr].start && end <= fenceSpans[fencePtr].end;
+    if (!inFence) {
+      const s = lineShape(text.slice(pos, end));
+      const substantive = isSubstantiveShape(s);
+      if (substantive) freq.set(s, (freq.get(s) ?? 0) + 1);
+      lineEntries.push({ start: pos, end, s, substantive, inFence: false });
+    } else {
+      lineEntries.push({ start: pos, end, s: '', substantive: false, inFence: true });
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+
+  if (lineEntries.length >= 16) {
+    let runStart = -1;
+    const flushRun = (runEnd: number) => {
+      if (runStart >= 0 && runEnd - runStart + 1 >= 16) {
+        const from = lineEntries[runStart + 1].end;
+        const to = lineEntries[runEnd - 1].start;
+        if (to - from > minCut) cuts.push({ from, to });
+      }
+      runStart = -1;
+    };
+    for (let i = 0; i < lineEntries.length; i++) {
+      const e = lineEntries[i];
+      if (!e.inFence && e.substantive && (freq.get(e.s) ?? 0) >= 5) {
+        if (runStart < 0) runStart = i;
+      } else {
+        flushRun(i - 1);
+      }
+    }
+    flushRun(lineEntries.length - 1);
+  }
+
+  if (!cuts.length) return null;
+  cuts.sort((a, b) => a.from - b.from);
+  const pieces: string[] = [];
+  let copied = 0;
+  for (const c of cuts) {
+    if (c.from < copied || c.to <= c.from) continue;
+    pieces.push(text.slice(copied, c.from), `\n[… ${c.to - c.from} chars cut; recall with message=${messageIndex}, from=${c.from}]\n`);
+    copied = c.to;
+  }
+  return copied ? pieces.join('') + text.slice(copied) : null;
+}
+
+export function cutUserEntry(text: string, alloc: number, messageIndex?: number): string {
+  // Collapse oversized closed fences and repetitive log dumps (> ~1.5k chars) even under budget so raw pastes do not
+  // bloat every post-compaction request or crowd out earlier user conventions.
+  const preCompact = text.length <= alloc ? collapseUserPastes(text, messageIndex, 1200) : null;
+  if (preCompact && preCompact.length <= alloc) return preCompact;
+  if (text.length <= alloc) return text;
+  // Keep prose between pasted examples in its original order. Only shorten closed fences or repetitive dump runs,
+  // and use original offsets for every omitted range.
+  const compact = collapseUserPastes(text, messageIndex, 512);
+  if (compact && compact.length <= alloc) return compact;
   // A correction or decision often follows a paste. Reserve part of the same
   // allocation for those last words and keep the offset at the first gap.
   const tailLen = Math.floor(Math.max(0, alloc - 96) / 4);
@@ -351,7 +686,8 @@ export function userWords(messages: Message[], window = 0, blobs?: BlobStore): s
     }
   }
 
-  const totalBudget = Math.floor(Math.max(SAID_CHARS, window * SAID_SHARE * CHARS_PER_TOKEN));
+  const floor = window > 0 ? Math.min(SAID_CHARS, Math.max(4_200, Math.floor(window * 0.14 * CHARS_PER_TOKEN))) : SAID_CHARS;
+  const totalBudget = Math.floor(Math.max(floor, window * SAID_SHARE * CHARS_PER_TOKEN));
   if (!entries.length) return leftOut ? [LEFT_OUT] : [];
 
   const makeHeader = (lastIdx: number | undefined) =>
@@ -360,6 +696,10 @@ export function userWords(messages: Message[], window = 0, blobs?: BlobStore): s
       : LEFT_OUT;
 
   let keptEntries = entries;
+  if (entries.length > 10) {
+    const bare = /^(?:继续|继续吧|请继续|接着做|continue|go on|keep going)[。！!.\s]*$/i;
+    keptEntries = entries.filter((e, i) => i === 0 || i >= entries.length - 6 || !bare.test(e.text.trim()) || !bare.test(entries[i - 1].text.trim()));
+  }
   const maxHeaderLen = 96;
   if (keptEntries.length * MIN_ENTRY_CHARS + (leftOut ? maxHeaderLen : 0) > totalBudget) {
     const maxKept = Math.max(1, Math.floor((totalBudget - maxHeaderLen) / MIN_ENTRY_CHARS));
@@ -375,8 +715,19 @@ export function userWords(messages: Message[], window = 0, blobs?: BlobStore): s
   const avail = Math.max(MIN_ENTRY_CHARS, totalBudget - header.length);
   const count = keptEntries.length;
   const perCap = Math.min(PER_MESSAGE_CAP, avail);
-  const want = keptEntries.map((e) => Math.min(e.text.length, perCap));
-  const totalWant = want.reduce((n, w) => n + w, 0);
+  let want = keptEntries.map((e) => {
+    const pre = collapseUserPastes(e.text, e.messageIndex, 1200);
+    return Math.min((pre ?? e.text).length, perCap);
+  });
+  let totalWant = want.reduce((n, w) => n + w, 0);
+  if (totalWant > avail) {
+    // Tighten pasted blocks to 512-char threshold before taking space from any user prose.
+    want = keptEntries.map((e) => {
+      const pre = collapseUserPastes(e.text, e.messageIndex, 512);
+      return Math.min((pre ?? e.text).length, perCap);
+    });
+    totalWant = want.reduce((n, w) => n + w, 0);
+  }
 
   let alloc: number[];
   if (totalWant <= avail) {
@@ -423,8 +774,8 @@ export function userWords(messages: Message[], window = 0, blobs?: BlobStore): s
 
 /**
  * Rounds of the latest work kept word for word after a summary. From the same summary the next step went where the
- * real work went in 74% of asks with the last 4 rounds, 74% with 8, 85% with 12 and 88% from the whole history (one
- * model, 40 SWE-rebench trajectories asked three times each, 2026-11-05; 12 over 4: 11 points, 3 to 18 at 95%): a summary
+ * real work went in 74% of asks with the last 4 rounds, 74% with 8, 85% with 12 and 88% from the whole history (one model,
+ * 40 recorded coding trajectories asked three times each; 12 over 4: 11 points, 3 to 18 at 95%): a summary
  * keeps the facts, rounds keep the thread. Twelve rounds took about 8k tokens there; the window's share caps them
  * where outputs run long.
  */

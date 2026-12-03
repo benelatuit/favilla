@@ -4,8 +4,10 @@ import { DEFAULTS } from '../config/config';
 
 export interface Budget {
   window: number;
-  /** max_tokens per request (reasoning included). */
+  /** Model output capacity, including reasoning. */
   maxOutput: number;
+  /** Space kept free for compaction and incoming turns. */
+  outputReserve: number;
   /** Compact once the conversation passes this many tokens. */
   compactAt: number;
   /** Most characters one tool result may return. */
@@ -28,16 +30,16 @@ export function computeBudget(model: ModelInfo, config: FavillaConfig): Budget {
   const window = Math.max(4096, Math.min(model.contextWindow, limit));
   const share = config.context?.compactAt ?? DEFAULTS.context.compactAt;
   const outShare = config.context?.toolOutputShare ?? DEFAULTS.context.toolOutputShare;
-  let maxOutput: number;
-  if (window <= 65_536) maxOutput = Math.max(2048, Math.floor(window * 0.25));
-  else if (window < 120_000) maxOutput = 32_000;
-  else if (window <= 196_608) maxOutput = Math.max(16_384, Math.floor(window * 0.16));
-  else if (window <= 262_144) maxOutput = 32_000;
-  else maxOutput = 64_000;
-  maxOutput = Math.min(maxOutput, model.maxOutput);
-  const usable = window - maxOutput - 1024;
+  let outputReserve: number;
+  if (window <= 65_536) outputReserve = Math.max(2048, Math.floor(window * 0.25));
+  else if (window < 120_000) outputReserve = 32_000;
+  else if (window <= 196_608) outputReserve = Math.max(16_384, Math.floor(window * 0.16));
+  else if (window <= 262_144) outputReserve = 32_000;
+  else outputReserve = 64_000;
+  outputReserve = Math.min(outputReserve, model.maxOutput);
+  const usable = window - outputReserve - 1024;
   const compactAt = Math.max(2048, Math.min(Math.floor(window * share), usable));
   const toolOutputChars = Math.round(Math.min(40_000, Math.max(6_000, window * outShare * 3.5)));
   const readChars = Math.round(Math.min(100_000, Math.max(8_000, window * 0.1 * 3.5)));
-  return { window, maxOutput, compactAt, toolOutputChars, readChars };
+  return { window, maxOutput: model.maxOutput, outputReserve, compactAt, toolOutputChars, readChars };
 }

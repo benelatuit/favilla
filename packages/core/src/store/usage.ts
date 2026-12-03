@@ -40,7 +40,8 @@ export async function storageView(store: SessionStore, fresh = false): Promise<S
   let cache = 0;
   for (const d of browserCacheDirs(appPath('browser-profile'))) cache += (await measure(d)).bytes;
   // Scratch folders by project, named by the folder their sessions work in.
-  const folders = new Map(store.list({ limit: 5000 }).filter((m) => m.cwd).map((m) => [projectSlug(m.cwd), m.cwd]));
+  const listed = store.list({ limit: 100_000 });
+  const folders = new Map(listed.slice(0, 5000).filter((m) => m.cwd).map((m) => [projectSlug(m.cwd), m.cwd]));
   const projects: StorageView['scratch']['projects'] = [];
   const reclaimable = { bytes: 0, entries: 0 };
   for (const slug of await dirs(appPath('projects'))) {
@@ -58,7 +59,7 @@ export async function storageView(store: SessionStore, fresh = false): Promise<S
   cached = {
     at: Date.now(),
     total: all.bytes,
-    sessions: { bytes: sessions.bytes, count: store.list({ limit: 100_000 }).length },
+    sessions: { bytes: sessions.bytes, count: listed.length },
     blobs: { bytes: blobs.bytes, files: blobs.files },
     scratch: { bytes: scratch, projects: projects.slice(0, 8), reclaimable, confirmed: sweepConfirmed() },
     browser: { bytes: browser.bytes, cache },

@@ -1,24 +1,27 @@
-Find out what this request needs, before anyone makes it. The person who asked wants the finished thing; this is all they wrote:
+Define what this request needs before building it:
 
 <request>
 {{request}}
 </request>
 
-The project folder: {{project}}.
+Project folder: {{project}}.
 
-1. Name the kind of thing asked for and who it is for. Then find out what good ones of this kind have. Search the web and open at least two real examples: the work itself, or pictures and pages of it, looked at in the browser where seeing matters. For each, write what it has that a weak one lacks: length and parts, structure, look and sound, how it is made. When the request names a genre (手书, a music video, a trailer, a lo-fi loop), the examples are real works of that genre. Plan from what you saw, not from what the words suggest. When the request says to look at no references or to stay offline, search and open nothing: plan from the request, what it gives in the project folder and what you know, and write "none, as the request asks" under LOOKED AT.
-2. Write three directions for this request that differ in kind, not in detail (another medium, tone, structure or look), one paragraph each, each built from what you saw. Each must be one the tools here can make: pictures painted with the paint tool, type, interfaces, diagrams, generative graphics and motion in code (canvas, SVG, WebGL), music with the music tool. A medium they cannot make (photographed clay or felt, live footage, 3D renders) is no direction: imitated in paint it comes out muddy. {{look}}
-3. Choose the direction that would most delight this person, and say why in a sentence.
-4. Write the bar: six to eight criteria a demanding person would check, each testable by someone who has only the result. Mark how each is checked: [look] judged by looking at the result beside the examples, [run] a command or the program shows it, [measure] a number (length, size, speed, count). Include what the request implies but does not say, and what makes the result finished rather than a demo. A film or animation gets a [look] line that it is animated, not a slideshow: something changes shape in every shot (no still picture under a camera move, no cut-out slid across one) and scenes flow into each other by motion. Longer than a minute, it changes place, scale or look with the sections of its music, never one set for the whole length, and has at least one shot for every three seconds. It also gets these [measure] lines, checked with the watch tool against its cut list: rendered at its delivery size and frame rate; no freeze, pop or still stretch the cut list does not name; nothing moves faster than a 160th of the width a frame without motion blur; the music's accents at most a frame early and three late on the picture's hits; -14 LUFS within 1 dB, true peak under -1 dBTP. Music gets a tune that comes back and nothing in front of it, by the music tool's report.
-5. Name the first piece to make and judge before the rest: the smallest part that shows whether the bar can be met (for a film, two style frames at full size, painted or drawn in code as the look asks, and a moving animatic rendered with the film tool and timed to its score; the first screen, the main path, the opening section).
-6. Of these skills, name the ones the maker must read first: {{skills}}.
+1. Identify the kind of work and audience. Unless the request asks to stay offline or skip references, search and open at least two real examples (pages, pictures, or works of the named genre) and list what makes strong ones work (parts, structure, look/sound, craft). If offline/no-reference, plan from the request and folder and write `none, as the request asks` under `LOOKED AT`.
+2. Write three genuinely distinct directions (one paragraph each, differing in medium, tone, structure, or look), each achievable with Favilla's tools (`paint` for hand-made art, code canvas/SVG/DOM for type/UI/diagrams/generative motion, `music` for audio; never photoreal/3D/live footage). {{look}}
+3. Pick the strongest direction and state why in one sentence.
+4. Write 6–8 testable acceptance criteria covering implied polish, each tagged `[look]`, `[run]`, or `[measure]`.
+   - Illustrations/posters include `[look]` on intentional perspective/staging, clear tonal read, edge hierarchy (crisp focal edges vs soft atmospheric transitions), and material finish.
+   - Films/animations include `[look]` that something changes shape in every shot and scenes connect purposefully by continuous motion flow or rhythmic montage (never flat slideshows); if >1 minute, visual energy shifts with music sections; plus `[measure]` via `watch` against the cut list: delivery size/fps, no accidental freeze/pop/dead hold, sustained fast pans use motion blur, sound accents land -1 to +3 frames of declared `hits`, loudness `-14 ± 1 LUFS` and true peak `< -1 dBTP`.
+   - Music includes a returning motif and tune forward in the mix per `music` report.
+5. Name the smallest first piece to build and judge before the rest (e.g. two full-size style frames + timed animatic, or first screen/main path).
+6. List the skills the maker must read first from: {{skills}}.
 
-Reply in exactly this form, in the request's language, the field names and the marks in brackets as they are:
+Reply in the request's language using this exact structure (keep English keys and tags verbatim):
 
-KIND: <the kind of thing, and the chosen direction in a few words>
-FOR: <who will use, watch or read it>
+KIND: <kind and chosen direction>
+FOR: <audience>
 LOOKED AT:
-- <work> | <where> | <what to take from it>
+- <work> | <source> | <takeaway>
 DIRECTIONS:
 1. <name>: <paragraph>
 2. <name>: <paragraph>
@@ -28,5 +31,5 @@ BAR:
 - [look] <criterion>
 - [run] <criterion>
 - [measure] <criterion>
-FIRST: <the first piece>
+FIRST: <first piece>
 SKILLS: <names, or none>

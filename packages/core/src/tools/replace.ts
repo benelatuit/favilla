@@ -149,6 +149,10 @@ function remapIndent(text: string, findLines: string[], fileLines: string[]): st
     .join('\n');
 }
 
+export function remapIndentLines(newLines: string[], findLines: string[], fileLines: string[]): string[] {
+  return newLines.length ? remapIndent(newLines.join('\n'), findLines, fileLines).split('\n') : [];
+}
+
 function lineMatch(content: string, oldStr: string, newStr: string, eq: (fileLine: string, findLine: string) => boolean, adjustIndent: boolean): Span[] {
   const trailingNl = oldStr.endsWith('\n');
   const findLines = (trailingNl ? oldStr.slice(0, -1) : oldStr).split('\n');
@@ -263,25 +267,114 @@ export function similarity(a: string, b: string): number {
   return (2 * overlap) / (a.length - 1 + (b.length - 1));
 }
 
-function closestHint(content: string, oldStr: string): string {
+const TRIVIAL_LINE = /^(?:[{}()[\];,]+|return;?|break;?|continue;?|else\s*\{?)$/;
+
+function shiftTolerantHint(lines: string[], target: string[]): { score: number; at: number; len: number } {
+  const n = target.length;
+  const nonEmptyTarget = target.filter(Boolean);
+  if (!nonEmptyTarget.length || !lines.length) return { score: 0, at: -1, len: 0 };
+  const trimmed = lines.map((l) => l.trim());
+  const targetBlock = nonEmptyTarget.join('\n');
+
+  // If the file is shorter than old_string, compare against the whole file directly.
+  if (lines.length < n) {
+    const winNonEmpty = trimmed.filter(Boolean);
+    const block = similarity(winNonEmpty.join('\n'), targetBlock);
+    return { score: block, at: 0, len: lines.length };
+  }
+
+  // Collect rare anchor lines from target (exact trimmed matches occurring <= 8 times in the file).
+  const lineHits = new Map<string, number[]>();
+  const wanted = new Set<string>();
+  for (const t of nonEmptyTarget) {
+    if (t.length >= 6 && !TRIVIAL_LINE.test(t)) wanted.add(t);
+  }
+  if (!wanted.size) return { score: 0, at: -1, len: 0 };
+  for (let i = 0; i < trimmed.length; i++) {
+    const cur = trimmed[i];
+    if (!wanted.has(cur)) continue;
+    let arr = lineHits.get(cur);
+    if (!arr) lineHits.set(cur, (arr = []));
+    if (arr.length <= 8) arr.push(i);
+  }
+
+  const firstNonEmptyIdx = target.findIndex(Boolean);
+  const firstNonEmpty = firstNonEmptyIdx >= 0 ? target[firstNonEmptyIdx] : '';
+  const seenStarts = new Set<number>();
+  let best = { score: 0, at: -1, len: n };
+
+  const evalWindow = (start: number, len: number, uniqueHead: boolean) => {
+    const clampedStart = Math.max(0, Math.min(start, lines.length - 1));
+    const clampedLen = Math.max(1, Math.min(len, lines.length - clampedStart));
+    const slice = trimmed.slice(clampedStart, clampedStart + clampedLen);
+    const winNonEmpty = slice.filter(Boolean);
+    if (!winNonEmpty.length) return;
+    const blockScore = similarity(winNonEmpty.join('\n'), targetBlock);
+    let lineSum = 0;
+    for (const t of nonEmptyTarget) {
+      let top = 0;
+      for (const w of winNonEmpty) {
+        const s = w === t ? 1 : similarity(w, t);
+        if (s > top) top = s;
+        if (top === 1) break;
+      }
+      lineSum += top;
+    }
+    const coverage = lineSum / nonEmptyTarget.length;
+    let score = 0.55 * blockScore + 0.45 * coverage;
+    if (uniqueHead) score = Math.min(0.95, score + 0.08);
+    if (score > best.score) best = { score, at: clampedStart, len: clampedLen };
+  };
+
+  for (let ti = 0; ti < n; ti++) {
+    const t = target[ti];
+    const hits = lineHits.get(t);
+    if (!hits || hits.length > 8) continue;
+    const isUniqueHead = ti === firstNonEmptyIdx && hits.length === 1 && t === firstNonEmpty;
+    for (const fi of hits) {
+      const start = Math.max(0, fi - ti);
+      if (seenStarts.has(start)) continue;
+      seenStarts.add(start);
+      // If a unique block header ends with `{`, snap the snippet length cleanly to its closing `}` when nearby.
+      let winLen = Math.min(n, lines.length - start);
+      if (isUniqueHead && t.endsWith('{')) {
+        const cap = Math.min(lines.length - 1, start + Math.max(n + 4, 16));
+        for (let j = start + 1; j <= cap; j++) {
+          if (trimmed[j] === '}') {
+            winLen = j - start + 1;
+            break;
+          }
+        }
+      }
+      evalWindow(start, winLen, isUniqueHead);
+    }
+  }
+  return best;
+}
+
+export function closestHint(content: string, oldStr: string, into = 'old_string'): string {
   const findLines = oldStr.replace(/\n$/, '').split('\n');
   const lines = content.split('\n');
   if (lines.length > 20_000 || findLines.length > 200) return ' Re-read the file and copy the exact text.';
   const n = findLines.length;
   const target = findLines.map((l) => l.trim());
-  let best = { score: 0, at: -1 };
+  let best = { score: 0, at: -1, len: n };
   for (let i = 0; i + n <= lines.length; i++) {
     let score = 0;
     for (let k = 0; k < n; k++) score += similarity(lines[i + k].trim(), target[k]);
     score /= n;
-    if (score > best.score) best = { score, at: i };
+    if (score > best.score) best = { score, at: i, len: n };
+  }
+  if (best.score < 0.75 && (n >= 2 || lines.length < n)) {
+    const shifted = shiftTolerantHint(lines, target);
+    if (shifted.score > best.score) best = shifted;
   }
   if (best.at < 0 || best.score < 0.5) return ' Re-read the file and copy the exact text, including indentation.';
   const from = best.at + 1;
-  const to = best.at + n;
+  const to = best.at + best.len;
   const snippet = lines
-    .slice(best.at, best.at + n)
+    .slice(best.at, best.at + best.len)
     .map((l, k) => `${String(from + k).padStart(6)}\t${l}`)
     .join('\n');
-  return ` The closest text is at lines ${from}-${to} (${Math.round(best.score * 100)}% similar):\n${snippet}\nCopy the exact text from these lines (the part after each tab) into old_string and try again; read the file again only when they do not show what you need.`;
+  return ` The closest text is at lines ${from}-${to} (${Math.round(best.score * 100)}% similar):\n${snippet}\nCopy the exact text from these lines (the part after each tab) into ${into} and try again; read the file again only when they do not show what you need.`;
 }

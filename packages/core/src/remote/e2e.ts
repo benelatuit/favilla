@@ -243,13 +243,49 @@ async function channel(ikm: Uint8Array, transcript: Uint8Array, mine: 'pc' | 'ph
   };
 }
 
+export interface PasskeyRegPayload {
+  id: string;
+  pub: string;
+  rpId: string;
+  origin: string;
+}
+
+export interface PasskeyAuthPayload {
+  id: string;
+  authData: string;
+  clientData: string;
+  sig: string;
+  ts: number;
+}
+
 /** The phone's side of the handshake: its hello, then the channel once the computer's welcome is in. */
-export async function phoneHello(o: { phone: AgreePair; pc: Uint8Array; code?: Uint8Array; name?: string; primitives?: Primitives }): Promise<{ hello: string; finish: (welcome: string) => Promise<Channel> }> {
+export async function phoneHello(o: {
+  phone: AgreePair;
+  pc: Uint8Array;
+  /** Optional pre-generated ephemeral keypair (used when a Passkey assertion signed `eph` inside a user gesture). */
+  eph?: AgreePair;
+  code?: Uint8Array;
+  name?: string;
+  browser?: string;
+  passkeyReg?: PasskeyRegPayload;
+  passkeyAuth?: PasskeyAuthPayload;
+  primitives?: Primitives;
+}): Promise<{ hello: string; finish: (welcome: string) => Promise<Channel> }> {
   const p = o.primitives ?? prims();
-  const eph = await p.newAgreementKey();
+  const eph = o.eph ?? (await p.newAgreementKey());
   const phonePub = await p.rawPublic(o.phone.publicKey);
   const ephPub = await p.rawPublic(eph.publicKey);
-  const hello = JSON.stringify({ t: 'hello', v: 1, phone: b64(phonePub), eph: b64(ephPub), ...(o.code ? { pair: await pairProof(o.code, phonePub, ephPub, p) } : {}), ...(o.name ? { name: o.name } : {}) });
+  const hello = JSON.stringify({
+    t: 'hello',
+    v: 1,
+    phone: b64(phonePub),
+    eph: b64(ephPub),
+    ...(o.code ? { pair: await pairProof(o.code, phonePub, ephPub, p) } : {}),
+    ...(o.name ? { name: o.name } : {}),
+    ...(o.browser ? { browser: o.browser } : {}),
+    ...(o.passkeyReg ? { passkeyReg: o.passkeyReg } : {}),
+    ...(o.passkeyAuth ? { passkeyAuth: o.passkeyAuth } : {}),
+  });
   return {
     hello,
     async finish(welcome) {
@@ -270,13 +306,62 @@ export interface Hello {
   eph: Uint8Array;
   pair?: string;
   name?: string;
+  browser?: string;
+  passkeyReg?: PasskeyRegPayload;
+  passkeyAuth?: PasskeyAuthPayload;
 }
 
 export function readHello(text: string): Hello | null {
   try {
-    const h = JSON.parse(text) as { t?: string; v?: number; phone?: string; eph?: string; pair?: string; name?: string };
+    const h = JSON.parse(text) as {
+      t?: string;
+      v?: number;
+      phone?: string;
+      eph?: string;
+      pair?: string;
+      name?: string;
+      browser?: string;
+      passkeyReg?: Partial<PasskeyRegPayload>;
+      passkeyAuth?: Partial<PasskeyAuthPayload>;
+    };
     if (h.t !== 'hello' || h.v !== 1 || !h.phone || !h.eph) return null;
-    return { phone: unb64(h.phone), eph: unb64(h.eph), pair: h.pair, name: typeof h.name === 'string' ? h.name.slice(0, 60) : undefined };
+    const reg =
+      h.passkeyReg &&
+      typeof h.passkeyReg.id === 'string' &&
+      typeof h.passkeyReg.pub === 'string' &&
+      typeof h.passkeyReg.rpId === 'string' &&
+      typeof h.passkeyReg.origin === 'string'
+        ? {
+            id: h.passkeyReg.id.slice(0, 512),
+            pub: h.passkeyReg.pub.slice(0, 200),
+            rpId: h.passkeyReg.rpId.slice(0, 255),
+            origin: h.passkeyReg.origin.slice(0, 255),
+          }
+        : undefined;
+    const auth =
+      h.passkeyAuth &&
+      typeof h.passkeyAuth.id === 'string' &&
+      typeof h.passkeyAuth.authData === 'string' &&
+      typeof h.passkeyAuth.clientData === 'string' &&
+      typeof h.passkeyAuth.sig === 'string' &&
+      typeof h.passkeyAuth.ts === 'number'
+        ? {
+            id: h.passkeyAuth.id.slice(0, 512),
+            authData: h.passkeyAuth.authData.slice(0, 4096),
+            clientData: h.passkeyAuth.clientData.slice(0, 4096),
+            sig: h.passkeyAuth.sig.slice(0, 512),
+            ts: h.passkeyAuth.ts,
+          }
+        : undefined;
+    return {
+      phone: unb64(h.phone),
+      eph: unb64(h.eph),
+      pair: h.pair,
+      name: typeof h.name === 'string' ? h.name.slice(0, 60) : undefined,
+      browser: typeof h.browser === 'string' ? h.browser.slice(0, 32) : undefined,
+      passkeyReg: reg,
+      passkeyAuth: auth,
+    };
   } catch {
     return null;
   }

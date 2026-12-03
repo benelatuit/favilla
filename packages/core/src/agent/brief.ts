@@ -41,7 +41,7 @@ export function visualAsk(text: string): boolean {
  * request loaded paint 93 times for 21 uses; this rule, 55 for 24, missing none (2026-11-06).
  */
 const ART = /海报|插画|插图|绘本|漫画|封面|壁纸|贴纸|纹理|贴图|配图|头图|缩略图|横幅|抠图|抠除|去背景|去底|透明底|画(?!布|面)|\b(?:posters?|illustrations?|pictures?|paintings?|drawings?|draw|sketch(?:es)?|cover(?: image| art)?|logos?|wallpapers?|comics?|stickers?|artwork|textures?|banners?|thumbnails?|header image|hero (?:image|art)|favicons?|app icons?)\b/i;
-const CHART = /\b(?:charts?|graphs?|plots?|diagrams?)\b|图表|折线|柱状|饼图|流程图/i;
+const CHART = /\b(?:charts?|graphs?|plots?|diagrams?|histograms?|heatmaps?|scatter|sparklines?|time[- ]?series|trends?)\b|图表|折线|柱状|饼图|散点|直方|热力|流程图|走势|趋势|分布图|统计图|对比图|\.(?:csv|tsv|xlsx?)\b[^.!?\n。！？]{0,24}画/i;
 /** Words about a video's text (its description, title, subtitles), not the video: 17 of 17 such requests loaded film, watch and music for nothing. */
 const VIDEO_TEXT = /\b(?:descriptions?|titles?|captions?|subtitles?|scripts?|comments?|summary|transcript)\b|简介|标题|字幕|文案|评论|脚本|总结/i;
 
@@ -77,8 +77,8 @@ export function asksForMusic(text: string): boolean {
  * the same for every sample of a request); a look dealt from a fixed library was taken about half the time whether it
  * belonged or not: woodblock for a cyberpunk city, 剪纸皮影 for an AI's view of the world, and the library's
  * East Asian crafts made results look 老中. So a quick call lists eight looks from the subject's own world, marked by
- * how often makers land on each, and one of the rarer ones is drawn at random for the brief (2026-11-03: looks from
- * the subject 58% → 97%, distinct samples of one request 2.45 → 2.91 of 3).
+ * how often makers land on each, and one of the rarer ones is drawn at random for the brief (docs/research.md,
+ * 2026-11-03: looks from the subject 58% → 97%, distinct samples of one request 2.45 → 2.91 of 3).
  */
 export interface Looks {
   /** What the request fixes, in its words. */

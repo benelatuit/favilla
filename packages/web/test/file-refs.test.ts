@@ -32,9 +32,9 @@ describe('files named in answers', () => {
   });
 
   it('finds paths in running text only with a folder before the name, and stops at the sentence', () => {
-    const text = '见 C:\\Projects\\app\\packages\\core\\src\\store\\sessions.ts:566，以及 src/agent/session.ts:451-488。Session.fork 不算，https://github.com/a/b/blob/main/src/x.ts 也不算。';
+    const text = '见 C:\\Projects\\demo\\packages\\core\\src\\store\\sessions.ts:566，以及 src/agent/session.ts:451-488。Session.fork 不算，https://github.com/a/b/blob/main/src/x.ts 也不算。';
     expect(filesInText(text).map(({ path, line, end }) => ({ path, line, end }))).toEqual([
-      { path: 'C:\\Projects\\app\\packages\\core\\src\\store\\sessions.ts', line: 566, end: undefined },
+      { path: 'C:\\Projects\\demo\\packages\\core\\src\\store\\sessions.ts', line: 566, end: undefined },
       { path: 'src/agent/session.ts', line: 451, end: 488 },
     ]);
     expect(filesInText('see store.ts for it')).toEqual([]);
@@ -50,7 +50,7 @@ describe('files named in answers', () => {
 
   it('tells a link to any other file here from a link to the web or into the page', () => {
     expect(localTarget('候鸟电台/候鸟电台.mp4')).toBe('候鸟电台/候鸟电台.mp4');
-    expect(localTarget('D:/work/site/out/cover.png')).toBe('D:/work/site/out/cover.png');
+    expect(localTarget('C:/Projects/mv/out/cover.png')).toBe('C:/Projects/mv/out/cover.png');
     expect(localTarget('C:\\Projects\\mv\\out')).toBe('C:\\Projects\\mv\\out');
     expect(localTarget('file:///C:/work/report%20final.pdf')).toBe('C:/work/report final.pdf');
     expect(localTarget('file:///home/me/a.mp4')).toBe('/home/me/a.mp4');
@@ -60,27 +60,27 @@ describe('files named in answers', () => {
     }
   });
 
-  it('keeps the words of such a link, and marks it for the page to open', () => {
+  it('keeps the words of such a link, and marks it for the page to open as the kind of file it is', () => {
     const html = renderMarkdown('[《候鸟电台》MV 成片](候鸟电台/候鸟电台.mp4)，另见 [封面](C:/mv/cover.png) 和 [官网](https://example.com/a.mp4)。', 's1');
-    expect(html).toContain('<a href="#" data-local="候鸟电台/候鸟电台.mp4" data-session="s1">《候鸟电台》MV 成片</a>');
-    expect(html).toContain('<a href="#" data-local="C:/mv/cover.png" data-session="s1">封面</a>');
+    expect(html).toMatch(/<a href="#" data-local="候鸟电台\/候鸟电台\.mp4" data-session="s1" data-kind="video">《候鸟电台》MV 成片<\/a>/);
+    expect(html).toMatch(/<a href="#" data-local="C:\/mv\/cover\.png" data-session="s1" data-kind="image">封面<\/a>/);
     expect(html).toContain('<a href="https://example.com/a.mp4" target="_blank" rel="noopener noreferrer">官网</a>');
     // A text file is still the file's name, opened in the file view.
     expect(renderMarkdown('[说明](docs/notes.md)', 's1')).toContain('class="file-ref"');
   });
 
   it('shows the file name and its lines in place of the path, pointing at the path as written', () => {
-    const html = renderMarkdown('分支在 `packages/core/src/store/sessions.ts:566-594` 里读，入口是 C:\\Projects\\app\\packages\\core\\src\\agent\\session.ts:451，说明见 `README.md`，页面用的是 Vue.js。', 's1');
+    const html = renderMarkdown('分支在 `packages/core/src/store/sessions.ts:566-594` 里读，入口是 C:\\Projects\\demo\\packages\\core\\src\\agent\\session.ts:451，说明见 `README.md`，页面用的是 Vue.js。', 's1');
     expect(refs(html)).toEqual([
       { file: 'packages/core/src/store/sessions.ts', line: 566, end: 594, name: 'sessions.ts', at: ':566–594' },
-      { file: 'C:\\Projects\\app\\packages\\core\\src\\agent\\session.ts', line: 451, end: undefined, name: 'session.ts', at: ':451' },
+      { file: 'C:\\Projects\\demo\\packages\\core\\src\\agent\\session.ts', line: 451, end: undefined, name: 'session.ts', at: ':451' },
       { file: 'README.md', line: undefined, end: undefined, name: 'README.md', at: undefined },
     ]);
     expect(html).toContain('data-session="s1"');
     // A framework's name in prose is no file: running text gives up only paths with folders.
     expect(html).toContain('页面用的是 Vue.js');
-    // The long path is in the tip only.
-    expect(html.replace(/data-(file|tip)="[^"]*"/g, '')).not.toContain('Projects');
+    // The long path is in the tip only, cleaned when it shows (data-tip-path).
+    expect(html.replace(/data-(file|tip|tip-path)="[^"]*"/g, '')).not.toContain('Projects');
   });
 
   it('keeps code in code blocks, text inside other links, and plain inline code as they are', () => {

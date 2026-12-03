@@ -5,7 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { evidenceSummary } from '../src/agent/evidence';
+import { evidenceSummary, observeOutcome } from '../src/agent/evidence';
+import { draftSessionFixture } from './draft-session-fixture';
+import { shellTool } from '../src/tools/shell-tools';
+import { checkTool } from '../src/tools/check';
+import { scratchDir } from '../src/prompt/system';
 import type { AgentEvent, ToolResultPart } from '../src/types';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-job-repeat-'));
@@ -84,6 +88,41 @@ const allText = (s: { messages: { parts: { type: string; text?: string; content?
   s.messages.flatMap((m) => m.parts.map((p) => p.text ?? (typeof p.content === 'string' ? p.content : ''))).join('\n');
 
 describe('repeat detection across background job waits and real loops', () => {
+  it('separates launch and intentional stop from failures without claiming a passing run', () => {
+    const terminal = { kind: 'terminal', background: 'job_1', durationMs: 0, command: 'go test ./...', cwd: project, output: '', exitCode: null } as const;
+    const outcome = (kind: string, action: string, isError = false) =>
+      observeOutcome(kind, { action }, { content: '', isError, display: { ...terminal, stopped: action === 'kill' } }, project, []);
+    for (const e of [outcome('shell', ''), outcome('job', 'kill')]) {
+      expect(e.failure).toBeUndefined();
+      expect(e.run?.outcome).toBe('unknown');
+    }
+    expect(outcome('job', 'kill', true).failure).toBeDefined();
+  });
+
+  it('isolates foreground, background and check temp directories without changing the host', async () => {
+    const f = draftSessionFixture();
+    const host = process.env.TEMP;
+    try {
+      const s = await f.rt.start({ cwd: f.cwd });
+      const ctx = (name: string) => s['toolContext']({ type: 'tool_call', id: name, name, input: {} }, new AbortController().signal);
+      const tmp = path.join(scratchDir(f.cwd), 'tmp');
+      fs.writeFileSync(path.join(f.cwd, 'temp.cjs'), `const p=require('node:path'), tmp=${JSON.stringify(tmp)}; for(const k of ['TEMP','TMP','TMPDIR']) if(p.resolve(process.env[k])!==tmp) throw Error(k+': '+process.env[k]);console.log('TEMP_VERIFIED');`);
+      fs.writeFileSync(path.join(f.cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node temp.cjs' } }));
+      for (const background of [false, true]) {
+        const r = await shellTool.execute({ command: 'node temp.cjs', background }, ctx('shell'));
+        if (background) {
+          const job = s.jobs.get('job_1')!;
+          if (!job.done) await once(job.child, 'close');
+          expect(job.exitCode).toBe(0);
+        } else expect(r.content).toContain('TEMP_VERIFIED');
+      }
+      const checkCtx = ctx('check');
+      expect(checkCtx.childEnv).toEqual({ TEMP: tmp, TMP: tmp, TMPDIR: tmp });
+      const checked = await checkTool.execute({ only: ['test'] }, checkCtx);
+      expect(checked.isError, checked.content).toBe(false);
+      expect(process.env.TEMP).toBe(host);
+    } finally { await f.close(); }
+  });
   it('allows eight consecutive timed-out waits on a still-running job without stopping or nudging', async () => {
     const gate = path.join(project, 'gate-eight');
     fs.rmSync(gate, { force: true });

@@ -19,7 +19,7 @@ export class GeminiAdapter implements ProviderAdapter {
   private schemaMode = new Map<string, 'json' | 'openapi'>();
 
   async stream(call: ProviderCall, emit: (e: StreamEvent) => void): Promise<ProviderResult> {
-    const keys = call.provider.keys;
+    const keys = call.provider.keys.length ? call.provider.keys : call.provider.auth === 'none' ? [''] : [];
     if (!keys.length) throw new ProviderError('auth', `${call.provider.name}: no API key configured`, { retryable: false });
     let lastError: ProviderError | undefined;
     for (let attempt = 0; attempt < keys.length + 1; attempt++) {
@@ -27,12 +27,14 @@ export class GeminiAdapter implements ProviderAdapter {
       const mode = this.schemaMode.get(call.provider.id) ?? 'json';
       let res: Response;
       try {
+        const keyHeader: Record<string, string> = keys[i] ? { 'x-goog-api-key': keys[i] } : {};
         res = await http(`${call.provider.baseUrl}/models/${encodeURIComponent(call.model.id)}:streamGenerateContent?alt=sse`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT, 'x-goog-api-key': keys[i], ...call.provider.headers },
+          headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT, ...keyHeader, ...call.provider.headers },
           body: JSON.stringify(buildBody(call, mode)),
           signal: call.signal,
           proxy: call.provider.proxy,
+          onRequestSent: call.onRequestSent,
         });
       } catch (e) {
         throw networkError(e, call.provider.name);
@@ -72,6 +74,11 @@ function buildBody(call: ProviderCall, mode: 'json' | 'openapi'): Record<string,
       },
     ];
     body.toolConfig = { functionCallingConfig: { mode: call.toolChoice === 'none' ? 'NONE' : 'AUTO' } };
+  }
+  if (call.options?.extraBody) {
+    for (const [k, v] of Object.entries(call.options.extraBody)) {
+      if (!(k in body) && v !== undefined) body[k] = v;
+    }
   }
   return body;
 }

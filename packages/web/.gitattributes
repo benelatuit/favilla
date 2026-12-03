@@ -1,0 +1,4 @@
+# The page icons are written byte for byte by scripts/sync-web-icons.mjs: never convert their line endings.
+public/icon.svg -text
+public/icon.png binary
+public/icon-small.png binary

@@ -82,6 +82,7 @@ beforeAll(async () => {
       languageServers: false,
       skills: false,
       providers: {
+        chatgpt: { enabled: false },
         fake: {
           name: 'Fake',
           api: 'openai-chat',

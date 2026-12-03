@@ -2,11 +2,12 @@ import { memo } from 'react';
 import { foldKey, isLookRowTool, useFoldOpen, type LookGroupRow, type StepRow, type ToolStep } from '../../lib/fold-state';
 import { count, fill, useT } from '../../lib/i18n';
 import { failuresLeft, stepOutcome } from '../../lib/steps';
-import { Binoculars, CaretRight } from '../icons';
-import { Pen } from '../Pen';
-import { stepWhat } from '../tools/icons';
+import { PixelToolIcon, stepWhat } from '../tools/icons';
 import { useSessionScope } from '../tools/SessionScope';
 import { ToolEntry } from '../tools/ToolEntry';
+import { LiveIcon } from '../tools/ToolMotion';
+import { ToolRow } from '../tools/ToolRow';
+import { Reveal } from '../ui/Reveal';
 import { Thought, ThoughtRun } from './ThoughtBlock';
 
 export function sameStepRow(a: StepRow, b: StepRow): boolean {
@@ -86,24 +87,29 @@ export const LookGroup = memo(
     const [open, toggleOpen] = useFoldOpen(sessionId, foldKey.look(row), !fold, row.key);
     const tools = row.rows.filter(isLookRowTool);
     const working = tools.some((s) => !!s.live || s.forming !== undefined);
+    // Folded, the line stands for its steps and looks while one of them runs; open, the steps move themselves.
+    const newest = open ? undefined : tools.reduce<ToolStep | undefined>((a, s) => (s.live && (!a?.live || s.live.started >= a.live.started) ? s : a), undefined);
     const what = [...new Set(tools.map((s) => stepWhat(s.name, s.title, s.input)).filter(Boolean))];
     return (
       <div className={`look-run ${open ? 'is-open' : ''}`}>
         <div className={`step ${open ? 'is-open' : ''} ${working ? 'is-running' : ''}`}>
-          <button type="button" className={`step-head look-head ${open ? 'is-open' : ''}`} onClick={toggleOpen} aria-expanded={open}>
-            <span className="step-icon">{working ? <Pen mode="step" /> : <Binoculars size={16} />}</span>
-            <span className="step-verb" data-find-skip>
-              {t(working ? 'Exploring' : 'Explored')}
-            </span>
-            <span className="step-target">{what.join(' · ')}</span>
-            <span className="step-meta num" data-find-skip>
-              {count(t, tools.length, '{n} step', '{n} steps')}
-              <FailedNote tools={tools} />
-            </span>
-            <CaretRight size={11} className="step-caret" />
-          </button>
+          <ToolRow
+            className={`look-head ${open ? 'is-open' : ''}`}
+            icon={<LiveIcon kind="look" live={!!newest?.live} since={newest?.live?.started} end="settle" still={<PixelToolIcon kind="look" size={16} />} />}
+            verb={t(working ? 'Exploring' : 'Explored')}
+            target={<span className="step-target">{what.join(' · ')}</span>}
+            end={
+              <span className="step-meta num">
+                {count(t, tools.length, '{n} step', '{n} steps')}
+                <FailedNote tools={tools} />
+              </span>
+            }
+            open={open}
+            onToggle={toggleOpen}
+          />
         </div>
-        {open && <div className="look-steps">{drawStepRows(row.rows)}</div>}
+        {/* Opened, its steps lie on the rail the look stands on, in the same columns: no rail or indent of their own. */}
+        <Reveal open={open}>{() => <div className="look-steps">{drawStepRows(row.rows)}</div>}</Reveal>
       </div>
     );
   },

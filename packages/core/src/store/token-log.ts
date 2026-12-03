@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { Usage } from '../types';
+import type { SessionMeta, Usage } from '../types';
 import { appPath, ensureDir } from '../util/paths';
 import { debug } from '../util/log';
 import { openLines, sealLine } from './seal';
@@ -16,6 +16,7 @@ export interface TokenEntry {
   session: string;
   /** The session a sub-agent worked for. */
   parent?: string;
+  role?: SessionMeta['agentPurpose'];
   cwd: string;
   provider: string;
   model: string;
@@ -105,6 +106,7 @@ function entryOf(raw: string): TokenEntry | null {
     cwd: typeof v.cwd === 'string' ? v.cwd : '',
     provider: typeof v.provider === 'string' ? v.provider : '',
     model: v.model,
+    ...(['main', 'explore', 'general', 'review', 'brief', 'brief-review', 'shadow', 'attempts'].includes(String(v.role)) ? { role: v.role as TokenEntry['role'] } : {}),
     kind: v.kind === 'side' ? 'side' : 'main',
     ...tokens(v as Partial<Usage>),
     cost: money(v.cost),

@@ -12,6 +12,38 @@ fs.writeFileSync(path.join(root, 'b.go'), 'package main\n\nvar cache map[string]
 const ctx = { cwd: root, turn: 't', config: {}, outputChars: 20_000, signal: new AbortController().signal } as unknown as ToolContext;
 const text = (r: { content: unknown }) => String(r.content);
 
+import { searchTool } from '../src/tools/favilla-tools';
+import * as rg from '../src/tools/ripgrep';
+import { vi } from 'vitest';
+
+describe('scoped searches', () => {
+  it('keeps nested alternates together and searches every named directory', async () => {
+    for (const dir of ['one', 'two', 'three']) {
+      fs.mkdirSync(path.join(root, dir));
+      fs.writeFileSync(path.join(root, dir, 'fixture.ts'), 'needle');
+    }
+    const r = await searchTool.execute({ pattern: 'needle', glob: '{*.js,{*.ts,*.go}},*.md', path: '{one,two}' }, ctx);
+    expect(text(r)).toContain('one/fixture.ts');
+    expect(text(r)).toContain('two/fixture.ts');
+    expect(text(r)).not.toContain('three/');
+  });
+  it('lists files without a content pattern', async () => {
+    expect(text(await searchTool.execute({ mode: 'files' }, ctx))).toContain('a.go');
+    expect((await searchTool.execute({}, ctx)).isError).toBe(true);
+  });
+  it('keeps partial matches only for directory permission warnings', async () => {
+    const mock = vi.spyOn(rg, 'runRipgrep');
+    try {
+      for (const mixed of [false, true]) {
+        mock.mockResolvedValue({ code: 2, stdout: 'a.go\n', stderr: 'rg: locked: Access is denied. (os error 5)' + (mixed ? '\ninvalid glob' : ''), truncated: false });
+        const r = await grepTool.execute({ pattern: 'needle' }, ctx);
+        expect(!!r.isError).toBe(mixed);
+        expect(text(r)).toContain(mixed ? 'invalid glob' : 'a.go');
+      }
+    } finally { mock.mockRestore(); }
+  });
+});
+
 describe('a search pattern that is not a regular expression', () => {
   // Each of these is what a model copies out of code, and each stops ripgrep with "regex parse error".
   it.each([

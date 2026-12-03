@@ -18,12 +18,12 @@ import { recallTool } from './recall';
 import { webFetchTool, webSearchTool } from './web-tools';
 import { DESKTOP_ACTIONS, desktopTool } from './desktop';
 import { symbolsTool } from './symbols';
-import { ACTION_KEYS, browserTool } from './browser';
+import { ACTION_KEYS, browserTool, type BrowserAction } from './browser';
 import { readManyTool, searchTool } from './favilla-tools';
 import { notebookEditTool } from './notebook';
 import { MAIL_ACTIONS, mailTool } from './mail';
 import type { ShellInfo } from './shell';
-import { bool, num, str, ToolInputError, type ToolBinding } from './types';
+import { bool, invalid, num, numberValue, str, stringValue, ToolInputError, type ToolBinding, type ToolContext } from './types';
 import { withExtensionTools } from '../extensions/registry';
 
 /**
@@ -42,6 +42,7 @@ export interface ProfileContext {
   search: 'hosted' | 'client' | 'off';
   /** A headless browser was found (the browser and paint tools need one). */
   screenshot: boolean;
+  skills?: boolean;
   /** The folder is in a git repository: attempts works in worktrees and is offered only then. */
   git?: boolean;
   /** The folder holds code (a project marker or code files): symbols is offered only then. */
@@ -56,6 +57,9 @@ export interface ProfileContext {
   autonomous?: boolean;
   /** Session started in or entered plan mode: present_plan / ExitPlanMode / exit_plan_mode is offered only then. */
   plan?: boolean;
+  /** Sub-agent delegation enabled (`false` when `config.subagents === 'off'`). Defaults to true. */
+  subagents?: boolean;
+  noShell?: boolean;
 }
 
 /**
@@ -64,9 +68,10 @@ export interface ProfileContext {
  * the schema does not have (2026-11-06).
  */
 function targetPath(a: Record<string, unknown>): string {
-  const p = str(a, 'path', false) ?? str(a, 'file_path', false);
+  const p = str(a, 'path', false) ?? str(a, 'file_path', false) ?? str(a, 'filePath', false);
   if (p) return p;
-  if (Array.isArray(a.paths) && a.paths.length === 1 && typeof a.paths[0] === 'string' && a.paths[0]) return a.paths[0];
+  const list = strs(a.paths);
+  if (list?.length === 1) return list[0];
   throw new ToolInputError('Missing required parameter "path".');
 }
 
@@ -93,15 +98,48 @@ eof_line: "*** End of File" LF
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
 
-/** Four numbers or nothing: an image region. */
-const nums = (v: unknown): number[] | undefined => (Array.isArray(v) && v.length === 4 && v.every((x) => typeof x === 'number' || /^\s*-?\d+(\.\d+)?\s*$/.test(String(x))) ? v.map(Number) : undefined);
+const decimal = /^\s*-?\d+(\.\d+)?\s*$/;
+function arrayOption(v: unknown, key: string): unknown[] | undefined {
+  if (v === undefined || Array.isArray(v)) return v;
+  if (typeof v === 'string') {
+    try { const list: unknown = JSON.parse(v); if (Array.isArray(list)) return list; } catch { /* report the original value */ }
+  }
+  return invalid(key, 'an array', v);
+}
+
+// Consecutive paint calls often reuse their canvas dimensions or crop. Keep one small tuple per field.
+const previousTuple = new Map<string, { text: string; values: number[] }>();
+function integerOption(a: Record<string, unknown>, key: string) {
+  const n = numberValue(a[key], key);
+  return Number.isSafeInteger(n) ? n : invalid(key, 'an integer', a[key]);
+}
+
+function numberList(v: unknown, key: string, length: number) {
+  if (v === undefined) return;
+  if (typeof v === 'string') {
+    const last = previousTuple.get(key);
+    if (last?.text === v) return last.values.slice();
+  }
+  const values = arrayOption(v, key)!;
+  if (values.length !== length) return invalid(key, `${length} numbers`, v);
+  const numbers = values.map(x => numberValue(x, key));
+  if (typeof v === 'string' && v.length <= 128) previousTuple.set(key, { text: v, values: numbers.slice() });
+  return numbers;
+}
+/** Four numbers [x, y, width, height] or undefined: an image crop region. */
+function regionBox(v: unknown): number[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  const box = numberList(v, 'region', 4)!;
+  if (box[2] <= 0 || box[3] <= 0) return invalid('region', '[x, y, width, height] with positive width and height', v);
+  return box;
+}
 /** Search and fetch parameters, the same on every surface. */
 const SEARCH_PROPS = {
   query: { type: 'string' },
   allowed_domains: { type: 'array', items: { type: 'string' } },
   blocked_domains: { type: 'array', items: { type: 'string' } },
-  read: { type: 'number', description: 'How many top results to open, quoting what each says on the query (0-5, default 3; 0 for links only).' },
-  recency: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: 'Only results from the last day, week, month or year.' },
+  read: { type: 'number', description: 'Maximum pages to quote, 0 to 5. Default 3. Use 0 for links.' },
+  recency: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: 'Ask engines for recent results.' },
 };
 const searchArgs = (a: Record<string, unknown>) => {
   const recency = str(a, 'recency', false);
@@ -109,8 +147,8 @@ const searchArgs = (a: Record<string, unknown>) => {
 };
 const FETCH_PROPS = {
   url: { type: 'string' },
-  prompt: { type: 'string', description: 'What to find on the page: only that comes back.' },
-  start: { type: 'number', description: "Character offset to read from: a long page's later part, or a section its outline lists." },
+  prompt: { type: 'string', description: 'What to find on the page.' },
+  start: { type: 'number', description: 'Read the page text from this character offset.' },
 };
 const fetchArgs = (a: Record<string, unknown>) => ({ url: str(a, 'url')!, prompt: str(a, 'prompt', false), start: num(a, 'start') });
 /** A sub-agent's model and effort, the same on every surface: the user may ask for a cheaper or stronger one. */
@@ -146,13 +184,38 @@ function agentProps(): Record<string, unknown> {
 }
 const agentChoice = (a: Record<string, unknown>) => {
   const effort = str(a, 'effort', false);
-  return { model: str(a, 'model', false), effort: effort && EFFORTS.includes(effort) ? effort : undefined, background: a.background === true || a.background === 'true' ? true : undefined };
+  if (effort !== undefined && !EFFORTS.includes(effort)) {
+    throw new ToolInputError(`Parameter "effort" needs one of ${EFFORTS.join(', ')}, received ${JSON.stringify(effort)}.`);
+  }
+  return { model: str(a, 'model', false), effort, background: bool(a, 'background') ? true : undefined };
 };
 const DESCRIBE = { type: 'string', description: 'Short label in the user language.' };
 /** Goal criteria a run proves. The session reads them from the call itself and marks them met only if the run passes. */
-const PLAN_STEPS = { type: 'array', items: { type: 'string' }, description: 'The pieces of work in order, each something that can be seen to be done. On approval they become the progress the user follows.' };
-const MEETS = { type: 'array', items: { type: 'integer' }, description: '1-based criteria numbers proven if this run passes.' };
-const strs = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()) : typeof v === 'string' && v.trim() ? [v] : undefined);
+const PLAN_STEPS = { type: 'array', items: { type: 'string' }, description: 'Ordered verifiable steps.' };
+const MEETS = { type: 'array', items: { type: 'integer' }, description: '1-based criteria numbers proven on pass.' };
+function strs(v: unknown): string[] | undefined {
+  if (Array.isArray(v)) {
+    const out = v.filter((x): x is string => typeof x === 'string' && !!x.trim());
+    return out.length ? out : undefined;
+  }
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (!t) return undefined;
+    if (t.startsWith('[') && t.endsWith(']')) {
+      try {
+        const parsed: unknown = JSON.parse(t);
+        if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string')) {
+          const out = parsed.filter((x) => !!x.trim());
+          return out.length ? out : undefined;
+        }
+      } catch {
+        /* Literal path such as "[id].tsx" */
+      }
+    }
+    return [v];
+  }
+  return undefined;
+}
 
 /** One cell of a Jupyter notebook: Claude Code's names and parameters on the claude surface, plain ones elsewhere. */
 function notebookBinding(style: 'claude' | 'plain'): ToolBinding {
@@ -161,7 +224,7 @@ function notebookBinding(style: 'claude' | 'plain'): ToolBinding {
     def: notebookEditTool,
     spec: {
       name: style === 'claude' ? 'NotebookEdit' : 'notebook_edit',
-      description: `Edits one cell of a Jupyter notebook (.ipynb): replace its source, insert a new cell after it (first when no cell is given), or delete it. A replaced code cell loses its old outputs. ${k.cell} is the cell's id or the number shown when the notebook is read.`,
+      description: `Edits one .ipynb cell (${k.cell}: cell id or 1-based number; ${k.mode}: replace|insert|delete; replacing a code cell drops old outputs).`,
       parameters: obj(
         {
           [k.path]: { type: 'string' },
@@ -191,29 +254,60 @@ function notebookBinding(style: 'claude' | 'plain'): ToolBinding {
 
 const CHECKS = ['types', 'lint', 'test', 'build'];
 
+const CHECK_ALIASES: Record<string, CheckName> = {
+  types: 'types',
+  type: 'types',
+  typecheck: 'types',
+  tsc: 'types',
+  lint: 'lint',
+  linter: 'lint',
+  eslint: 'lint',
+  test: 'test',
+  tests: 'test',
+  unit: 'test',
+  build: 'build',
+  compile: 'build',
+};
+
 /** The project's own checks in one call, on every surface (no model was trained on a tool like it). */
 function checkBinding(): ToolBinding {
   return {
     def: checkTool,
     spec: {
       name: 'check',
-      description:
-        'Runs project typecheck, lint and tests (plus build when requested) and reports file:line failures. only: subset of checks; path: subpackage directory; filter: test name pattern; related: tests affected by session changes; before: run current tests against pre-session source; probe: sample hunk reversions after passing tests to verify test sensitivity. meets: the criteria these checks prove.',
+      description: `Runs project typecheck, lint, and tests (plus build when in only), reporting file:line failures. path: subpackage; filter: test pattern; related: changed-file tests; before: pre-session code; probe: test sensitivity. meets: criteria proved on pass.`,
       parameters: obj({ only: { type: 'array', items: { type: 'string', enum: CHECKS } }, path: { type: 'string' }, filter: { type: 'string' }, related: { type: 'boolean' }, before: { type: 'boolean' }, probe: { type: 'boolean' }, meets: MEETS }, []),
     },
     normalize: (a) => {
-      const only = (strs(a.only) ?? []).filter((x): x is CheckName => CHECKS.includes(x));
-      return { only: only.length ? only : undefined, path: str(a, 'path', false), filter: str(a, 'filter', false), related: bool(a, 'related'), before: bool(a, 'before'), probe: bool(a, 'probe') };
+      const rawOnly = strs(a.only);
+      let only: CheckName[] | undefined;
+      if (rawOnly?.length) {
+        const seen = new Set<CheckName>();
+        for (const item of rawOnly) {
+          const mapped = CHECK_ALIASES[item.trim().toLowerCase()];
+          if (!mapped) throw new ToolInputError(`Parameter "only" entries must be one of ${CHECKS.join(', ')}, received ${JSON.stringify(item)}.`);
+          seen.add(mapped);
+        }
+        only = [...seen];
+      }
+      return { only, path: str(a, 'path', false), filter: str(a, 'filter', false), related: bool(a, 'related'), before: bool(a, 'before'), probe: bool(a, 'probe') };
     },
   };
 }
 
 /** Arguments of the job tools (job, background_job): output, input, wait and kill. */
 function jobArgs(a: Record<string, unknown>) {
-  const action = str(a, 'action', false);
+  const id = str(a, 'id', false) ?? str(a, 'job_id', false) ?? str(a, 'shell_id', false) ?? str(a, 'bash_id');
+  const rawAction = str(a, 'action', false)?.trim().toLowerCase();
+  let action: 'output' | 'input' | 'wait' | 'kill';
+  if (!rawAction || rawAction === 'output' || rawAction === 'read' || rawAction === 'status' || rawAction === 'logs') action = 'output';
+  else if (rawAction === 'input' || rawAction === 'write' || rawAction === 'send' || rawAction === 'stdin') action = 'input';
+  else if (rawAction === 'wait') action = 'wait';
+  else if (rawAction === 'kill' || rawAction === 'stop' || rawAction === 'terminate' || rawAction === 'cancel') action = 'kill';
+  else throw new ToolInputError(`Parameter "action" needs one of output, input, wait, kill, received ${JSON.stringify(a.action)}.`);
   return {
-    id: str(a, 'id'),
-    action: action === 'kill' ? 'kill' : action === 'input' ? 'input' : action === 'wait' ? 'wait' : 'output',
+    id,
+    action,
     filter: str(a, 'filter', false),
     input: str(a, 'text', false) ?? str(a, 'input', false),
     until: str(a, 'until', false),
@@ -232,23 +326,23 @@ function recallBinding(): ToolBinding {
     def: recallTool,
     spec: {
       name: 'recall',
-      description:
-        'Brings back exact details from earlier in this session, including what compaction summarized or cut: call_id returns that tool output in full (with query, the matching section or lines inside it); message returns message #N in full (supports from and query); query alone (words or a regex) finds matches across everything said and returned. Use it instead of guessing an error, a path or what the user said.',
-      parameters: obj({ call_id: { type: 'string' }, message: { type: 'integer', description: '0-based message index (#N from search hits or cut-message notices) to read in full.' }, query: { type: 'string' }, from: { type: 'number' } }, []),
+      description: `Retrieves pruned/compacted session history: pass call_id (optional query filter), message (#N), or query (words/regex) across messages and outputs.`,
+      parameters: obj({ call_id: { type: 'string' }, message: { type: 'integer', description: '0-based message index (#N).' }, query: { type: 'string' }, from: { type: 'number' } }, []),
     },
     normalize: (a) => {
       const rawMsg = a.message;
       const message =
-        typeof rawMsg === 'number' && Number.isFinite(rawMsg)
-          ? Math.trunc(rawMsg)
+        typeof rawMsg === 'number' && Number.isSafeInteger(rawMsg) && rawMsg >= 0
+          ? rawMsg
           : typeof rawMsg === 'string' && /^\s*#?\d+\s*$/.test(rawMsg)
             ? Number(rawMsg.trim().replace(/^#/, ''))
-            : undefined;
+            : rawMsg === undefined ? undefined : invalid('message', 'a nonnegative message index', rawMsg);
+      if (message !== undefined && !Number.isSafeInteger(message)) invalid('message', 'a safe message index', rawMsg);
       return {
         callId: str(a, 'call_id', false) ?? str(a, 'callId', false),
         message,
         query: str(a, 'query', false),
-        from: typeof a.from === 'number' ? a.from : undefined,
+        from: num(a, 'from'),
       };
     },
   };
@@ -260,8 +354,7 @@ function rememberBinding(): ToolBinding {
     def: rememberTool,
     spec: {
       name: 'remember',
-      description:
-        'Saves a one-sentence note loaded at the start of later sessions. scope project (default): reusable facts or standing rules for this codebase (build/test commands, conventions, pitfalls). scope global: standing user preferences across all projects. Never save task-only instructions, secrets, facts already in code/git, or transient command failures. replaces: exact text of an existing note to update.',
+      description: `Saves one durable rule/fact for future sessions (scope: project|global; replaces: exact note to update). Never save task-only notes, secrets, or transient errors.`,
       parameters: obj({ note: { type: 'string' }, scope: { type: 'string', enum: ['project', 'global'] }, replaces: { type: 'string' } }, ['note']),
     },
     normalize: (a) => ({ note: str(a, 'note'), scope: str(a, 'scope', false) === 'global' ? 'global' : 'project', replaces: str(a, 'replaces', false) }),
@@ -275,7 +368,7 @@ export function loadToolsBinding(media?: string[]): ToolBinding {
     def: loadToolsTool,
     spec: {
       name: 'load_tools',
-      description: `Gives the full instructions of tools your tool list has in short (the system prompt names them): what each does and its parameters, described.${extra} names: the tools.`,
+      description: `Loads full instructions and schemas for deferred tools listed in short.${extra}`,
       parameters: obj({ names: { type: 'array', items: { type: 'string' } } }, ['names']),
     },
     normalize: (a) => ({ names: strs(a.names) ?? [] }),
@@ -288,8 +381,7 @@ function reviewBinding(): ToolBinding {
     def: reviewTool,
     spec: {
       name: 'review',
-      description:
-        'A fresh sub-agent reviews this session\'s net diff against the request and criteria for bugs (path:line), missed edge cases, and missing tests. Takes a minute or more: use only for large, risky multi-file logic changes, not for UI pages or small fixes already verified with check or browser. focus: what to examine most.',
+      description: `Fresh read-only sub-agent reviewing the net diff for path:line bugs, missed edge cases, and missing tests. Only for large/risky logic changes, not small fixes or browser-checked UI.`,
       parameters: obj({ focus: { type: 'string' } }, []),
     },
     normalize: (a) => ({ focus: str(a, 'focus', false) }),
@@ -301,8 +393,7 @@ function briefBinding(): ToolBinding {
     def: briefTool,
     spec: {
       name: 'brief',
-      description:
-        'A fresh agent finds out what a request for something new needs before you make it: it opens real examples of the kind, weighs three directions, chooses one and writes the bar, which becomes your criteria; when you finish, a reviewer checks the result against that bar. For a request of a few words for a whole thing people will look at, watch, read or play (a site, a film, a poster, a deck, a game), when neither the request nor the project settles what a good one has. It takes several minutes. Not for a change to something that exists, a fix, or code with a spec. note: what the user said elsewhere that the agent must keep.',
+      description: `Runs a research agent to study real examples, choose a direction, and lock reviewable criteria before making an open-ended deliverable (site, film, poster, deck, game) from a brief prompt. Not for fixes, edits to existing work, or specced code. note: extra user constraints to pass on.`,
       parameters: obj({ note: { type: 'string' } }, []),
     },
     normalize: (a) => ({ note: str(a, 'note', false) }),
@@ -315,25 +406,83 @@ function watchBinding(): ToolBinding {
     def: watchTool,
     spec: {
       name: 'watch',
-      description:
-        'Watches a rendered video the way a viewer sees it, which frames on a contact sheet do not show: every frame is compared with the one before. Reports freezes, stretches where nothing moves, jumps and pops, moves too fast to read without motion blur, slow moves that advance in hops, long or lifeless shots, loudness and, with a cut list, cuts that do not cut and sound that misses its hits. Attaches a motion timeline and 12 frames in a row at full size where it matters. path: the video; cuts: the cut list file (YAML or JSON: fps, size, shots [start times], hits [{at, what}], holds [[from, to]]); at: seconds, for 12 frames from there too. Needs ffmpeg.',
+      description: `Inspects a rendered video frame-by-frame (requires ffmpeg), reporting freezes, jumps, fast unblurred motion, loudness, cut/audio-hit sync against optional cuts (YAML/JSON), and recycled shot compositions (>=8 shots). Attaches motion timeline and 12 frames (at: start seconds).`,
       parameters: obj({ path: { type: 'string' }, cuts: { type: 'string' }, at: { type: 'number' } }, ['path']),
     },
-    normalize: (a) => ({ path: str(a, 'path'), cuts: str(a, 'cuts', false), at: typeof a.at === 'number' ? a.at : undefined }),
+    normalize: (a) => ({ path: str(a, 'path'), cuts: str(a, 'cuts', false), at: num(a, 'at') }),
   };
 }
 
 /** A film rendered from an animation page frame by frame, where a browser is found. */
-function filmBinding(): ToolBinding {
+function filmBinding(skills?: boolean): ToolBinding {
   return {
     def: filmTool,
     spec: {
       name: 'film',
-      description:
-        'Renders a film from an animation page you write (an .html file of the project): the page sets window.duration (seconds) and window.seek = (t) => { draw the frame for time t }, every value a function of t (canvas, SVG or the DOM; painted pictures from the paint tool as layers; may return a promise; window.ready may be a promise for loading). Every frame is drawn in the browser at the delivery size and rate and encoded with its sound. The project is served to the page, so it can load its pictures, fonts and the beats file; the paint engine is at /__favilla/paint.js. page: the page; sound: the WAV under it; size [w, h] and fps (else the cut list beside the page, else 1920x1080 at 24); from, to: a part, in seconds; preview: true for twelve frames on a sheet instead of a video; blur: sub-frames per frame for motion blur (2-4); out: the video. Read the motion skill first.',
-      parameters: obj({ page: { type: 'string' }, sound: { type: 'string' }, out: { type: 'string' }, seconds: { type: 'number' }, fps: { type: 'number' }, size: { type: 'array', items: { type: 'number' } }, from: { type: 'number' }, to: { type: 'number' }, preview: { type: 'boolean' }, blur: { type: 'integer' } }, ['page']),
+      description: skills === false
+        ? `Renders a deterministic animation HTML page defining window.seek(t) (optional window.ready Promise, window.duration, and window.filmEvents Foley cues) via browser + ffmpeg to out (.mp4, .gif, .apng, .webp), full-res keyframe stills (stills: [t1, t2]), 0.1s continuity strips (strip: {from, to, step}), 1:1 loupe crops (crop: [x,y,w,h]), or 12-frame preview sheet (preview: true). Auto-injects offline ES module importmap for 'three', 'three/addons/', '@favilla/npr', 'animejs', and '@favilla/transitions', plus <script src="/__favilla/motion.js"> MotionKit({seed}) (m.spring, m.follow, m.relay, m.eyeTrace, m.stage3D, m.compositor, and auto-analyzed m.audio(t) when sound is set) and <script src="/__favilla/paint.js"> PaintStudio. Supports parallel cached segment rendering (workers, cache), procedural Foley sfx + voiceover ducking (sfx, voice), seconds (seconds overrides window.duration), size [w,h], fps, from/to, blur (2–4), pixel, scale (1..16).`
+        : `Renders an animation HTML page (window.seek(t); offline importmap for 'three', 'three/addons/', '@favilla/npr', 'animejs', '@favilla/transitions'; <script src="/__favilla/motion.js"> MotionKit with m.spring/follow/relay, m.stage3D, m.compositor, and m.audio(t); <script src="/__favilla/paint.js"> PaintStudio) to out (.mp4, .gif, .apng, .webp), full-res keyframe stills (stills: [t,...]), 0.1s action strip (strip: {from, to, step}), crop [x,y,w,h], or preview: true. Supports procedural Foley sfx / window.filmEvents + voice mix, cached parallel workers, seconds (seconds overrides window.duration), size [w,h], fps, sound, from/to, blur, pixel, scale. Read motion or pixel skill first.`,
+      parameters: obj(
+        {
+          page: { type: 'string' },
+          sound: { type: 'string' },
+          voice: { type: 'string', description: 'Optional narration/voiceover audio path mixed cleanly with subtle BGM ducking.' },
+          sfx: {
+            description: 'Optional procedural Foley cues array [{at, type: "whoosh"|"impact"|"sub-drop"|"riser"|"click"|"shimmer"|"boom"|"footstep", gain?, pitch?, duration?, pan?}] or JSON/YAML path (also reads window.filmEvents automatically).',
+            anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'object' } }],
+          },
+          out: { type: 'string' },
+          seconds: { type: 'number' },
+          fps: { type: 'number' },
+          size: { type: 'array', items: { type: 'number' } },
+          from: { type: 'number' },
+          to: { type: 'number' },
+          stills: { type: 'array', items: { type: 'number' }, description: 'Render full-res PNG keyframes at these timestamps (seconds) for fast director lighting/composition QA without encoding video.' },
+          strip: {
+            type: 'object',
+            description: 'Render a high-res action continuity strip {from, to, step?: 0.1, cols?} across a transition or fast beat.',
+            properties: { from: { type: 'number' }, to: { type: 'number' }, step: { type: 'number' }, cols: { type: 'integer' } },
+            required: ['from', 'to'],
+          },
+          crop: { type: 'array', items: { type: 'number' }, description: '[x, y, w, h] pixel loupe crop applied to stills, strip, or preview.' },
+          preview: { type: 'boolean' },
+          blur: { type: 'integer' },
+          pixel: { type: 'boolean' },
+          scale: { type: 'integer' },
+          workers: { type: 'integer', description: 'Parallel browser render workers for multi-segment .mp4 renders (1..6).' },
+          cache: { type: 'boolean', description: 'Reuse cached unchanged ~2s video segments on iterative re-renders (default true).' },
+        },
+        ['page'],
+      ),
     },
-    normalize: (a) => ({ page: str(a, 'page'), sound: str(a, 'sound', false), out: str(a, 'out', false), seconds: typeof a.seconds === 'number' ? a.seconds : undefined, fps: typeof a.fps === 'number' ? a.fps : undefined, size: Array.isArray(a.size) && a.size.length === 2 ? (a.size.map(Number) as [number, number]) : undefined, from: typeof a.from === 'number' ? a.from : undefined, to: typeof a.to === 'number' ? a.to : undefined, preview: a.preview === true, blur: typeof a.blur === 'number' ? a.blur : undefined }),
+    normalize: (a) => ({
+      page: str(a, 'page'),
+      sound: str(a, 'sound', false),
+      voice: str(a, 'voice', false),
+      sfx: typeof a.sfx === 'string' || Array.isArray(a.sfx) ? (a.sfx as never) : undefined,
+      out: str(a, 'out', false),
+      seconds: num(a, 'seconds'),
+      fps: num(a, 'fps'),
+      size: numberList(a.size, 'size', 2) as [number, number] | undefined,
+      from: num(a, 'from'),
+      to: num(a, 'to'),
+      stills: arrayOption(a.stills, 'stills')?.map((x) => numberValue(x, 'stills')),
+      strip: a.strip && typeof a.strip === 'object' && !Array.isArray(a.strip)
+        ? {
+            from: numberValue((a.strip as Record<string, unknown>).from, 'strip.from'),
+            to: numberValue((a.strip as Record<string, unknown>).to, 'strip.to'),
+            step: (a.strip as Record<string, unknown>).step === undefined ? undefined : numberValue((a.strip as Record<string, unknown>).step, 'strip.step'),
+            cols: (a.strip as Record<string, unknown>).cols === undefined ? undefined : numberValue((a.strip as Record<string, unknown>).cols, 'strip.cols'),
+          }
+        : undefined,
+      crop: a.crop === undefined ? undefined : (numberList(a.crop, 'crop', 4) as [number, number, number, number]),
+      preview: bool(a, 'preview') ?? false,
+      blur: num(a, 'blur'),
+      pixel: bool(a, 'pixel') ? true : undefined,
+      scale: num(a, 'scale'),
+      workers: num(a, 'workers'),
+      cache: a.cache === undefined ? undefined : bool(a, 'cache'),
+    }),
   };
 }
 
@@ -341,21 +490,17 @@ function filmBinding(): ToolBinding {
  * Music from a score in bars, rendered from recorded instruments where a browser is found. The description carries the
  * score's grammar, since skills are off in some runs.
  */
-function musicBinding(): ToolBinding {
+function musicBinding(skills?: boolean): ToolBinding {
   return {
     def: musicTool,
     spec: {
       name: 'music',
-      description: [
-        'Writes and renders music from a score you write in bars (a .music.yaml file in the project): chords, a tune, its answer, a texture for each other part, dynamics, and the moments of a film pinned to bars. Favilla solves the tempo so pinned moments land to the millisecond, voices the chords under the tune, plays it like a person on recorded instruments (CC0 and public domain, fetched once), mixes it with the tune in front and sets the loudness. It returns the WAV, a beats file (bar times and frames, for timing pictures), a report in musical words bar by bar and a piano roll. You cannot hear it: read every line of the report. Read the music skill first.',
-        'path: the score file; doc: its text, written first; plan: true for the timing only; out: where the WAV goes.',
-        'Score: cue; length (s); fps; key (D major, F# minor); meter (4/4, 3/4, 6/8); tempo; palette (chamber: piano harp glockenspiel strings pizzicato bass timpani cymbal | mallets: marimba vibraphone glockenspiel kalimba bass frame drum bass drum cymbal | keys: piano strings bass timpani cymbal); room (dry, studio, salon, hall, church); loudness (film -14 LUFS, game -17, quiet, bed, or a number); cuts: the cut list file of the film.',
-        'sync: [{at: seconds, bar, beat, name, hit: arrive | accent | swell | button | none}] (a moment without a bar is placed on the nearest 16th and reported). parts: {tune: piano, answer: glockenspiel, pulse: {instrument: harp, arp: "0 2 1 3", unit: 0.5, bars: "1-8 10-16"}, pad: {instrument: strings, pad: true}, bass: {instrument: pizzicato, beats: "1 3"}, comp: {instrument: piano, strike: "1 2.5"}} (arp indexes the voiced chord, 0 = bass; level: dB against the defaults; octave; under loudness: bed, tune may be omitted so chords and textures stay low under speech).',
-        'chords: "Dmaj9 | Gmaj9/D | A7sus4:2 A7:2 | ..." (one bar each, :beats inside a bar). cells: {hook: 1.5 .5 1 1}. tune and answer: "4: hook(A5 F#5 E5 F#5) | B5:3 r:1 | ..." (N: starts at bar N; PITCH:BEATS; r rests; the final bar pads any trailing rest automatically; a cell name takes its rhythm). dynamics: "1: p | 4: mp | 8: mf< | 12: f". end: {ring: true, fade: 0.8}.',
-      ].join(' '),
-      parameters: obj({ path: { type: 'string' }, doc: { type: 'string' }, plan: { type: 'boolean' }, out: { type: 'string' } }, ['path']),
+      description: skills === false
+        ? `Writes (.music.yaml via doc) and renders bar scores on a hybrid acoustic + physical-modeling/synth workstation with tempo-solved film sync, programmable per-part sound/FX/automation, modulated FDN/plate/shimmer reverb, WAV + beats JSON, piano roll, and bar-by-bar report (plan: true for fast symbolic check; bars: [from, to] for phrase audition; out for WAV path). Score fields: cue, length (s), fps, key, meter, tempo, groove (true allows tuneless riff/electronic cues), swing (0..0.35), palette (chamber | orchestral | pastoral | mallets | keys | hybrid | rock | electronic | lofi | custom), room (dry | studio | salon | chamber | hall | church | plate | shimmer), master ({saturation, stereoWidth, reverbMix}), loudness (music/master -15 | film -14 | bed | dB), cuts, sync ([{at, bar, beat, name, hit}]). Voices include recorded orchestra/chamber/choir/piano plus 22 code-modeled instruments: acoustic-guitar, nylon-guitar, koto, epiano/rhodes, crystal-bell, modeled-violin, modeled-cello, electric-guitar/rhythm-guitar/clean-guitar, lead-guitar, electric-bass, supersaw, analog-pad, synth-pluck, synth-brass, sub-bass/808, reese-bass, kick, snare, hihat, clap, taiko, braam, riser. Supports chords (Dmaj9, F#m7b5, power chords D5/Bb5), inline dyads/chords "[D2+A2+D3]!:.5", articulations (. staccato, - tenuto, > accent, ^ marcato, ! spiccato/palm-mute, * pizz, /Pitch glide), drum grids (pattern: "X..x ..o. X.x. ..og", step: 0.25), sound ({cutoff, resonance, brightness, warmth, drive, attack, release, vibrato, unison, detune, pan, width, modelBlend}), fx ({reverbSend, chorus, sidechain, delay: {time: "1/8d", feedback, mix, pingPong}}), and bar automation (automate: {cutoff: "1: 600 -> 5: 8200", gainDb, send, drive, pan}).`
+        : `Renders music from a .music.yaml bar score (written via doc) on a hybrid recorded + physical-modeling & synth workstation with programmable per-part sound/FX/automation, modulated FDN/plate/shimmer spaces, tempo-solved film sync, WAV + beats output, piano roll, and bar-by-bar report. Read music skill before first call. Score fields: key, meter, tempo, groove, swing, palette, room, master, loudness, cuts, sync, parts (supports sound, fx, automate, pattern drum grids), chords, motifs/cells, dynamics, end (plan: true checks timing/harmony in ms).`,
+      parameters: obj({ path: { type: 'string' }, doc: { type: 'string' }, plan: { type: 'boolean' }, bars: { type: 'array', items: { type: 'integer' }, description: 'Optional [fromBar, toBar] 1-based range for fast phrase auditioning.' }, out: { type: 'string' } }, ['path']),
     },
-    normalize: (a) => ({ path: str(a, 'path'), doc: typeof a.doc === 'string' ? a.doc : undefined, plan: a.plan === true, out: str(a, 'out', false) }),
+    normalize: (a) => ({ path: str(a, 'path'), doc: typeof a.doc === 'string' || a.doc === undefined ? a.doc : a.doc && typeof a.doc === 'object' && !Array.isArray(a.doc) ? JSON.stringify(a.doc) : invalid('doc', 'a score or its text', a.doc), plan: bool(a, 'plan') ?? false, bars: numberList(a.bars, 'bars', 2) as [number, number] | undefined, out: str(a, 'out', false) }),
   };
 }
 
@@ -363,36 +508,43 @@ function musicBinding(): ToolBinding {
  * Painting by hand-drawn means on every surface where a browser is found: Favilla's own tool and document, so the
  * description carries what the document can say (skills are off in some runs).
  */
-function paintBinding(): ToolBinding {
+function paintBinding(skills?: boolean): ToolBinding {
   return {
     def: paintTool,
     spec: {
       name: 'paint',
-      description: [
-        'Paints and retouches pictures by hand, and cuts a picture out of its ground in one call (cut: file, out: file, size: [w, h]). Each result comes back with a check sheet (a grid every 50 px). For illustrations, characters, scenes and textures with form, for retouching pictures, and for cutting a picture out of its ground, resized when size is given. Not for interface icons (the icon set the project uses, or one SVG icon library), charts, diagrams, logos or anything that moves or must stay editable: those are code. Read the paint skill before the first call.',
-        'A canvas is kept by Favilla between calls, by name, outside the project, so no document file is needed and nothing is sent twice. doc starts a canvas with a whole document; afterwards send only the change: layer + items (mode add or replace), remove (layer names or "#n"), set (size, paper, background, adjust, symbols), undo. out: where the picture goes, kept for later calls; look [x, y, w, h]: that part enlarged. cut: a picture file to cut out of its ground in one call, written to out (key: auto by default, or the ground colour; tolerance, soft, flood: false for holes inside; trim: crop to what is left; size [w, h]: fit it into that box, as for an icon or a favicon); no script of your own for this, and no intermediate files in the project. For headings, captions or labels on painted art, never hand-stroke letters or parse font files: paint the art without words into the scratch folder, lay real HTML/CSS type over it in a scratch HTML file, and export the final PNG with browser(url, width, height, out).',
-        'Document: size [w, h]; seed; tile; paper {type: none | smooth | hot-press | cold-press | rough | canvas | kraft | newsprint, color, grain}; background; adjust; shapes {name: path} (then path: "@name" anywhere: one outline for a mass, its shading and shadow); symbols {name: [items]}; layers: [{name, blend, opacity, clip: LAYER, adjust, items}]. Blends: normal, multiply, screen, overlay, soft-light, darken, lighten, color-burn, color-dodge.',
-        'Geometry anywhere: path "M.. C.. Q.. A.. Z" (SVG), or points [[x, y, pressure]], or ellipse [cx, cy, rx, ry, deg], circle [cx, cy, r], rect [x, y, w, h, radius]. {group: [items], at, rotate, scale, origin} draws in its own frame; {use: SYMBOL, at, rotate, scale, color} places a symbol.',
-        'Items: {stroke: pencil | graphite | ink | pen | brushpen | marker | highlighter | watercolor | gouache | oil | pastel | chalk | charcoal | crayon | airbrush | soft | eraser, color, size, path or points, pressure (number or list along the stroke), taper, tremor, opacity, blend, closed}; {fill: hatch | crosshatch | scribble | stipple | splatter | wash | flat, region, brush, color, size, spacing, angle, density, pressure; wash: to, direction, strength; flat: rough, grain}; {image: file, box, fit, crop, opacity, blend, key, tolerance, soft, flood}: key "auto" or a colour cuts the ground of the picture away (what reaches the border, flood false: everywhere) with a soft, un-mixed edge; with paper none and no background the output is the cutout itself.',
-        'Marks in numbers, the way to detail: {strands: hair | fur | grass | lines, along: path or region, count, length [min, max], size, colors, curl, jitter, spread, side, direction, brush}; {scatter: leaf | petal | stone | dot | star | dash | blade | drop, region or along, count or density, size [min, max], rotate, colors, light, outline}; {shade: true, region or ellipse, form: sphere | cylinder | cone | plane | fold, light, axis, color, strength, core, reflect, highlight, method: soft | hatch}; {cast: true, region, light, ground, squash, blur, strength}; {texture: wood | stone | marble | bark | cloth | clouds | water | grain, region, color, color2, scale, angle, strength, blend}.',
-        'adjust: levels {black, white, gamma}, contrast, saturation, lightness, hue, warmth, blur, sharpen, grain, vignette, posterize.',
-      ].join(' '),
+      description: skills === false
+        ? `Paints/retouches layered 2D raster art on cached persistent canvases (outside project; unchanged layers cached; broken scripts preserve prior layer; restore: "best"|"clean" rollback) and cuts subjects from backgrounds (cut, key, tolerance, soft, flood, trim, size). Not for UI icons, charts, diagrams, or logos; for text overlays, paint art in scratch and set HTML/CSS via browser(out). Pass out on the first doc call, structure doc into bottom-to-top named layers: [{name, blend, opacity, lightWrap, clip, cel, defocus, script, items}], inspect via inspect: true or look [x,y,w,h], and edit single layers via layer + mode ("add"|"replace"). Document fields: size [w,h], seed, tile, paper, adjust, and doc-level pixel (boolean, scale 2..16, or {palette, scale, lockPalette, quantize}; top-level pixel is boolean with top-level scale). Layer script Studio s: 3D anatomy & cloth (s.mannequin, s.sweep, s.drape with joints/pinch folds, s.hand, s.creature, s.flock, s.light3d 2.5D relief lighting, s.relight/s.cel; legacy s.figure/s.bust/s.head), cross-layer anchors (s.pin/s.at), sky/terrain/water (s.wash, s.cloud, s.ridge, s.meadow, s.water, s.foliage, s.rain), brushwork & micro-materials (s.fill, s.ink continuous wet/dry calligraphy, s.brush, s.knife, s.dabs, s.stroke, s.material projective foliage/bark/masonry/shingle/woven/waterRipple, s.scatter perspective blue-noise instancing, s.ribbon, s.locks), perspective & 3D (s.persp, s.cam3d), light/atmosphere (s.projectLight, s.dapple, s.rays, s.mist, s.glaze, s.motes), print & UI plates (s.stock, s.engrave, s.halftone, s.inkpress, s.gradeForUi, s.focalPoint), and pixel art (s.px/s.pixel with spritesheet JSON atlas).`
+        : `Paints/retouches layered raster art on cached canvases (restore: "best"|"clean" rollback) and cuts subjects from backgrounds in one call (cut, key, tolerance, soft, trim). Supports Studio JS scripts: 3D anatomical character proportions & cloth folds (s.mannequin, s.sweep, s.drape, s.hand, s.creature, s.pin/s.at), 2.5D relief volumetric lighting (s.light3d), continuous wet/dry ink & projective micro-materials (s.ink, s.material, s.scatter), plein-air sky/terrain/water (s.wash, s.cloud, s.ridge, s.meadow, s.water, s.foliage), brushwork (s.fill, s.brush, s.dabs, s.stroke), 2D/3D perspective (s.persp, s.cam3d), surface light (s.projectLight, s.dapple, s.rays, s.relight), and UI print/grading plates (s.stock, s.engrave, s.halftone, s.gradeForUi, s.focalPoint). Read paint skill first. For pixel art sprites, scenes, tilesets, or spritesheets, read pixel skill first and pass pixel: true (with optional integer scale 1..16).`,
       parameters: obj(
         {
           canvas: { type: 'string' },
           doc: { type: 'string' },
+          layers: {
+            type: 'array',
+            description: 'Batch-create or update multiple layers in ONE render pass instead of separate calls: [{name, below?, mode?: "add"|"replace", blend?, opacity?, clip?, script?, items?, cel?, lightWrap?, defocus?}].',
+            items: { type: 'object' },
+          },
           layer: { type: 'string' },
           below: { type: 'string', description: 'Place this layer directly below the named layer.' },
           items: { type: 'string' },
+          script: { type: 'string', description: 'JS generator running on the layer with Studio `s` (s.mannequin, s.sweep, s.drape, s.light3d, s.ink, s.material, s.scatter, s.pin/s.at, s.wash, s.cloud, s.ridge, s.meadow, s.water, s.fill, s.brush, s.dabs, s.stroke, s.persp, s.cam3d, s.projectLight, s.relight/cel, s.gradeForUi, s.focalPoint, s.px).' },
           mode: { type: 'string', enum: ['add', 'replace'] },
           blend: { type: 'string' },
           opacity: { type: 'number' },
           clip: { type: 'string' },
+          cel: { type: 'string', description: 'Subject relighting/cel pass YAML/JSON (e.g. "{ambient: \'#2b3b55\', ambientStrength: 0.5, light: [680, 110], rim: \'#f5fbff\', bounce: \'#e8a258\', transmit: 0.45, trace: 0.5}" or "true").' },
+          lightWrap: { type: 'number', description: 'Optical backlight rim-wrap (0..1) bleeding bright underlying backdrop color softly onto foreground silhouette edges.' },
+          defocus: { type: 'number', description: 'Depth-of-field blur in px for foreground/background planes.' },
           set: { type: 'string' },
           remove: { type: 'array', items: { type: 'string' } },
           undo: { type: 'integer' },
+          restore: { type: 'string', enum: ['best', 'clean'], description: 'Roll back canvas in one step to its highest-scoring pass ("best") or clean baseline ("clean").' },
           out: { type: 'string' },
           look: { type: 'array', items: { type: 'number' } },
+          grid: { type: 'boolean' },
+          inspect: { type: 'boolean', description: 'Return a 4-panel Optical Proof Sheet (3-value squint, horizontal mirror, auto 2x focal & contact/detail loupes) to sharpen visual self-critique.' },
+          observe: { type: 'boolean' },
           path: { type: 'string' },
           cut: { type: 'string' },
           key: { type: 'string' },
@@ -401,33 +553,46 @@ function paintBinding(): ToolBinding {
           flood: { type: 'boolean' },
           trim: { type: 'boolean' },
           size: { type: 'array', items: { type: 'number' } },
+          pixel: { type: 'boolean', description: 'Crisp integer pixel-art mode (nearest-neighbor, zero AA, zero-margin trim on cut; enables s.px/s.pixel rasterizer & spritesheet JSON export).' },
+          scale: { type: 'integer', description: 'Integer nearest-neighbor export upscale factor (1..16) for pixel art (e.g. paint at 32×32, export 4× as 128×128).' },
         },
         [],
       ),
     },
     normalize: (a) => ({
-      canvas: str(a, 'canvas', false),
+      canvas: a.canvas === undefined ? undefined : stringValue(a.canvas, 'canvas'),
       doc: typeof a.doc === 'string' && a.doc.trim() ? a.doc : a.doc && typeof a.doc === 'object' ? JSON.stringify(a.doc) : undefined,
-      layer: str(a, 'layer', false),
-      below: str(a, 'below', false),
+      layers: typeof a.layers === 'string' || Array.isArray(a.layers) ? (a.layers as string | Record<string, unknown>[]) : undefined,
+      layer: a.layer === undefined ? undefined : stringValue(a.layer, 'layer'),
+      below: a.below === undefined ? undefined : stringValue(a.below, 'below'),
       items: typeof a.items === 'string' || Array.isArray(a.items) ? (a.items as string | unknown[]) : undefined,
+      script: str(a, 'script', false),
       mode: a.mode === 'replace' ? 'replace' : a.mode === 'add' ? 'add' : undefined,
-      blend: str(a, 'blend', false),
-      opacity: typeof a.opacity === 'number' ? a.opacity : undefined,
-      clip: str(a, 'clip', false),
+      blend: a.blend === undefined ? undefined : stringValue(a.blend, 'blend'),
+      opacity: a.opacity === undefined ? undefined : numberValue(a.opacity, 'opacity'),
+      clip: a.clip === undefined ? undefined : stringValue(a.clip, 'clip'),
+      cel: typeof a.cel === 'boolean' || typeof a.cel === 'string' || (a.cel && typeof a.cel === 'object') ? (a.cel as boolean | string | Record<string, unknown>) : undefined,
+      lightWrap: typeof a.lightWrap === 'boolean' ? a.lightWrap : a.lightWrap === undefined ? undefined : numberValue(a.lightWrap, 'lightWrap'),
+      defocus: a.defocus === undefined ? undefined : numberValue(a.defocus, 'defocus'),
       set: typeof a.set === 'string' || (a.set && typeof a.set === 'object') ? (a.set as string | Record<string, unknown>) : undefined,
       remove: strs(a.remove),
-      undo: typeof a.undo === 'number' ? a.undo : undefined,
-      out: str(a, 'out', false),
-      look: Array.isArray(a.look) ? a.look.map(Number) : undefined,
-      path: str(a, 'path', false),
-      cut: str(a, 'cut', false),
-      key: str(a, 'key', false),
-      tolerance: typeof a.tolerance === 'number' ? a.tolerance : undefined,
-      soft: typeof a.soft === 'number' ? a.soft : undefined,
-      flood: typeof a.flood === 'boolean' ? a.flood : undefined,
-      trim: a.trim === true ? true : undefined,
-      size: Array.isArray(a.size) ? a.size.map(Number) : undefined,
+      undo: a.undo === undefined ? undefined : integerOption(a, 'undo'),
+      out: a.out === undefined ? undefined : stringValue(a.out, 'out'),
+      look: a.look === undefined ? undefined : numberList(a.look, 'look', 4),
+      grid: a.grid === undefined ? undefined : bool(a, 'grid'),
+      observe: a.observe === undefined ? undefined : bool(a, 'observe'),
+      path: a.path === undefined ? undefined : stringValue(a.path, 'path'),
+      cut: a.cut === undefined ? undefined : stringValue(a.cut, 'cut'),
+      key: a.key === undefined ? undefined : stringValue(a.key, 'key'),
+      tolerance: a.tolerance === undefined ? undefined : numberValue(a.tolerance, 'tolerance'),
+      soft: a.soft === undefined ? undefined : numberValue(a.soft, 'soft'),
+      flood: a.flood === undefined ? undefined : bool(a, 'flood'),
+      trim: a.trim === undefined ? undefined : bool(a, 'trim'),
+      size: a.size === undefined ? undefined : numberList(a.size, 'size', 2),
+      restore: a.restore === 'best' || a.restore === 'clean' ? a.restore : undefined,
+      inspect: a.inspect === undefined ? undefined : bool(a, 'inspect'),
+      pixel: a.pixel === undefined ? undefined : bool(a, 'pixel'),
+      scale: a.scale === undefined ? undefined : integerOption(a, 'scale'),
     }),
   };
 }
@@ -441,8 +606,7 @@ function goalBinding(): ToolBinding {
     def: goalTool,
     spec: {
       name: 'criteria',
-      description:
-        'Tracks acceptance criteria on large or multi-milestone work: objective (one sentence), criteria (ordered checkable items), and active (current item number). Pass proven item numbers via meets on check or shell instead of calling criteria again; use done (1-based numbers) with evidence only for items verified another way. clear: reset when the task changes.',
+      description: `Tracks acceptance criteria on large tasks. Pass proven item numbers via meets on check/shell when possible, or done + evidence otherwise.`,
       parameters: obj(
         { objective: { type: 'string' }, criteria: { type: 'array', items: { type: 'string' } }, done: { type: 'array', items: { type: 'integer' } }, evidence: { type: 'string' }, active: { type: 'integer' }, clear: { type: 'boolean' } },
         [],
@@ -451,7 +615,10 @@ function goalBinding(): ToolBinding {
     normalize: (a) => ({
       objective: str(a, 'objective', false),
       criteria: strs(a.criteria),
-      done: Array.isArray(a.done) ? a.done.map(Number).filter(Number.isInteger) : typeof a.done === 'number' ? [a.done] : undefined,
+      done: a.done === undefined ? undefined : (Array.isArray(a.done) || typeof a.done === 'string' && a.done.trimStart().startsWith('[') ? arrayOption(a.done, 'done')! : [a.done]).map(v => {
+        const n = numberValue(v, 'done');
+        return Number.isSafeInteger(n) && n >= 1 ? n : invalid('done', 'positive integer indices', v);
+      }),
       evidence: str(a, 'evidence', false),
       active: num(a, 'active'),
       clear: bool(a, 'clear'),
@@ -460,26 +627,41 @@ function goalBinding(): ToolBinding {
 }
 
 
-/** A symbol's definition or references from the language server: offered in folders of code only. */
+/** A symbol's definition, references, or workspace-wide search from the language server: offered in folders of code only. */
 function symbolsBinding(): ToolBinding {
   return {
     def: symbolsTool,
     spec: {
       name: 'symbols',
-      description:
-        "Where a symbol is defined, or every place that uses it, from the project's language server (TypeScript 7, pyright, gopls or rust-analyzer when present): exact where search only matches text. path and line point at a use of the symbol, symbol names it on that line. find: definition or references. For refactors and for following code across files.",
+      description: `Finds exact symbol definition, references (path + 1-based line + symbol/column), workspace symbol by name (find="workspace", symbol), or compact repository/subtree architecture map (find="map", path?).`,
       parameters: obj(
         {
           path: { type: 'string' },
           line: { type: 'integer' },
           symbol: { type: 'string' },
           column: { type: 'integer' },
-          find: { type: 'string', enum: ['definition', 'references'] },
+          find: { type: 'string', enum: ['definition', 'references', 'workspace', 'map'] },
         },
-        ['path', 'line', 'find'],
+        ['find'],
       ),
     },
-    normalize: (a) => ({ path: str(a, 'path'), line: num(a, 'line') ?? 1, symbol: str(a, 'symbol', false), column: num(a, 'column'), find: str(a, 'find', false) === 'references' ? 'references' : 'definition' }),
+    normalize: (a) => {
+      const f = str(a, 'find', false)?.trim().toLowerCase();
+      const pathArg = str(a, 'path', false) ?? str(a, 'file_path', false);
+      const symbolArg = str(a, 'symbol', false) ?? str(a, 'query', false);
+      let find: 'definition' | 'references' | 'workspace' | 'map';
+      if (!f) find = !pathArg && symbolArg ? 'workspace' : 'definition';
+      else if (f === 'definition' || f === 'references' || f === 'workspace' || f === 'map') find = f;
+      else if (f === 'repo_map' || f === 'architecture') find = 'map';
+      else throw new ToolInputError(`Parameter "find" needs one of definition, references, workspace, map, received ${JSON.stringify(a.find)}.`);
+      return {
+        path: pathArg,
+        line: num(a, 'line'),
+        symbol: symbolArg,
+        column: num(a, 'column'),
+        find,
+      };
+    },
   };
 }
 
@@ -488,7 +670,7 @@ function mailBinding(accounts: string[]): ToolBinding {
     def: mailTool,
     spec: {
       name: 'mail',
-      description: `The user's email (${accounts.join(', ')}). action search: query in Gmail's search syntax (from:, to:, subject:, is:unread, is:starred, has:attachment, after:2026/10/01, before:, label:, "exact words"; other servers understand the same), folder, limit (default 20); newest first, each with an id (4521@INBOX) and the start of its text. read: id; save_to: a folder for its attachments. draft / send: to, cc, bcc, subject, body (plain text), attachments (file paths), reply_to (an id: the reply joins its thread and goes to its sender), reply_all. send shows the user the whole email and sends only if they approve; draft saves it in Drafts. mark: ids with read, starred, archive, move (a folder), label / unlabel (Gmail). account: which mailbox (default: the default one). accounts: the mailboxes.`,
+      description: `Accesses configured email (${accounts.join(', ')}). actions: accounts | search (query in Gmail syntax, folder, limit=20) | read (id, save_to?) | draft / send (to, cc, bcc, subject, body, attachments, reply_to, reply_all; send asks user approval) | mark (ids + read/starred/archive/move/label/unlabel). account selects mailbox.`,
       parameters: obj(
         {
           action: { type: 'string', enum: [...MAIL_ACTIONS] },
@@ -553,8 +735,7 @@ function attemptsBinding(): ToolBinding {
     def: attemptsTool,
     spec: {
       name: 'attempts',
-      description:
-        "Solves one task several ways at once and keeps the best: each attempt is a sub-agent in its own copy of the repository (a git worktree); every copy is scored by the project's checks (or the command in check), a judge picks among the best, and the chosen change is applied to the working tree. For hard or risky changes that a first try often gets wrong (a tricky bug, an algorithm, a change after two failed tries), when the result can be checked by tests. Costs count times the tokens. task is the complete brief: the attempts see nothing of this conversation. count: 2 to 5 (3).",
+      description: `Runs count (2–5, default 3) isolated sub-agents in git worktrees, scores each with check (or project checks), and applies the winner to the working tree. Use for hard, test-verifiable code changes or after repeated failures. task: complete self-contained brief.`,
       parameters: obj({ task: { type: 'string' }, count: { type: 'integer' }, check: { type: 'string' } }, ['task']),
     },
     normalize: (a) => ({ task: str(a, 'task'), count: num(a, 'count'), check: str(a, 'check', false) }),
@@ -566,8 +747,7 @@ function computerBinding(): ToolBinding {
     def: desktopTool,
     spec: {
       name: 'computer',
-      description:
-        'Uses desktop apps that files, commands and the browser cannot reach. No actions takes a screenshot. window focuses a partial title and limits screenshots to it. list: true lists windows. Actions run in order, then return a screenshot: {click: [x,y], button?, double?}, {move: [x,y]}, {drag: [[x1,y1],[x2,y2]]}, {stroke: [[x,y],...], ms?: duration} for one smooth stroke, {scroll: lines, at?: [x,y]} positive down, {type: "text"}, {key: "ctrl+s"} with spaces between chords, {wait: ms}, {focus: "title"}, {zoom: [x,y,w,h]} for a full-resolution crop. Use pixels of the latest main screenshot. If the user moves the mouse to the top-left corner of the screen, stop using the desktop.',
+      description: `Controls desktop GUI apps outside files/shell/browser; returns a screenshot. list:true lists windows; window filters/focuses by title. actions run in order: click ([x,y], button?, double?), move, drag, stroke ([[x,y],...], ms?), scroll (lines, at?), type, key ("ctrl+s"), wait (ms), focus, zoom ([x,y,w,h]). Stop if user moves cursor to top-left corner.`,
       parameters: obj(
         {
           window: { type: 'string' },
@@ -578,7 +758,7 @@ function computerBinding(): ToolBinding {
       ),
     },
     normalize: (a) => {
-      const actions = Array.isArray(a.actions) ? a.actions : [];
+      const actions = arrayOption(a.actions, 'actions') ?? [];
       for (const [i, x] of actions.entries()) {
         if (!x || typeof x !== 'object' || !Object.keys(x).some((k) => DESKTOP_ACTIONS.includes(k))) throw new ToolInputError(`Action ${i + 1} needs one of ${DESKTOP_ACTIONS.join(', ')}.`);
       }
@@ -587,22 +767,84 @@ function computerBinding(): ToolBinding {
   };
 }
 
+const browserTargets = ['ref', 'target', 'selector'];
+// In priority order. A verb in `type` needs evidence it isn't just text for the focused field.
+const browserPayloads: Record<string, string[]> = {
+  wait: ['ms', 'timeout', 'duration', ...browserTargets],
+  click: [...browserTargets, 'x'], hover: [...browserTargets, 'x'],
+  check: [...browserTargets, 'x'], uncheck: [...browserTargets, 'x'],
+  fill: browserTargets, select: browserTargets, upload: browserTargets,
+  press: ['key'], scroll: ['delta', 'y', 'top', ...browserTargets], js: ['code', 'script'],
+  tab: ['tab', 'value'], stroke: ['stroke', 'points'], zoom: ['zoom', 'region'],
+  reload: [], back: [], forward: [], read: [], measure: [],
+};
+
+export function normalizeBrowserAction(raw: unknown, index: number): BrowserAction {
+  const label = `Action ${index + 1}`;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid(label, 'an action object', raw);
+  const x = { ...raw } as Record<string, unknown>;
+  if (typeof x.observe === 'boolean') delete x.observe;
+
+  const explicit = typeof x.action === 'string' ? x.action : typeof x.kind === 'string' ? x.kind : undefined;
+  const v = (explicit ?? (typeof x.type === 'string' ? x.type : '')).trim().toLowerCase();
+  const known = ACTION_KEYS.includes(v);
+  if (explicit !== undefined && !known) invalid(label, `one of ${ACTION_KEYS.join(', ')}`, raw);
+  const keys = known ? browserPayloads[v] : undefined;
+  const companion = keys?.find(k => x[k] != null);
+  const tagged = explicit !== undefined || (keys && !('into' in x) &&
+    (companion !== undefined || (!keys.length && !('text' in x) && !('value' in x))));
+
+  if (v === 'type' && (explicit !== undefined || (x.type === 'type' && typeof x.text === 'string'))) {
+    const text = explicit !== undefined ? x.value ?? x.text : x.text;
+    if (typeof text !== 'string') invalid(`${label} (type)`, 'a text string', raw);
+    const into = x.into ?? x.ref ?? x.target ?? x.selector;
+    return into ? { type: text, into: String(into) } : { type: text };
+  }
+
+  let action = x;
+  if (tagged) {
+    const payload = companion === undefined ? x[v] : x[companion];
+    action = { [v]: keys?.length ? payload : true };
+    if (companion === 'x') {
+      if (v !== 'click' || typeof x.x !== 'number' || typeof x.y !== 'number')
+        invalid(`${label} (${v})`, v === 'click' ? 'a target or numeric x and y' : 'a ref or selector', raw);
+      action.click = [x.x, x.y];
+    }
+    if (action[v] == null) invalid(`${label} (${v})`, 'an action payload', raw);
+    const options = v === 'click' ? ['double', 'button', 'hold'] : v === 'select' ? ['option'] :
+      v === 'upload' ? ['files'] : v === 'stroke' ? ['ms'] : v === 'tab' ? ['url'] : [];
+    for (const k of options) if (k in x) action[k] = x[k];
+  }
+  if ('fill' in action) {
+    const value = typeof x.value === 'string' ? x.value : typeof x.text === 'string' ? x.text : undefined;
+    if (value === undefined) invalid(`${label} (fill)`, 'a string "value" (or "text")', x);
+    action.value = value;
+    delete action.text;
+  }
+  if (action.wait && typeof action.wait === 'object' && 'ms' in action.wait && typeof action.wait.ms === 'number')
+    action.wait = action.wait.ms;
+  if (action.wait === undefined && typeof x.ms === 'number' && !ACTION_KEYS.some(k => k !== 'wait' && k in action))
+    return { wait: x.ms };
+  if (!Object.keys(action).some(k => ACTION_KEYS.includes(k))) invalid(label, `one of ${ACTION_KEYS.join(', ')}`, x);
+  return action as BrowserAction;
+}
+
 /** The browser on every surface: a page used like a person would, the screenshot tool grown up. */
 function browserBinding(): ToolBinding {
   return {
     def: browserTool,
     spec: {
       name: 'browser',
-      description:
-        'url opens a file or page. Actions run in order. Target "e7", CSS or "text=Label": {click: ref or [x,y], double?, button?: "right", hold?}, {hover}, {fill: ref, value}, {type: text, into?}, {select: ref, option}, {check}/{uncheck}, {upload: ref, files}, {press: "ctrl+a"}, {wait: ms, ref or "load"}, {scroll: px or ref}, {back}, {forward}, {reload}, {tab: "new"/"close"/"list"/number, url?}, {js: expr}, {read: true}, {measure: true}. Batch {stroke: [[x,y],...], ms?} in main screenshot pixels. observe:false acknowledges clicks/strokes without a new view. {zoom: [x,y,w,h]} adds a close-up. Screenshots default to 1×, scale: 2 for detail. Pure js/measure skips screenshots. check_widths: true checks 1280×800 and 390×844 for overflow, contrast, small taps and design defects. full_page: true shows up to 4 screens. out saves a 1× width×height PNG. show: true opens a window.',
+      description: `Opens url (file or http) and runs ordered actions on targets ("e7", CSS, or "text=Label"): click (double?, button?, hold?), hover, fill, type (into?), select, check/uncheck, upload, press, wait (ms/ref/"load"), scroll, back/forward/reload, tab ("new"/"close"/"list"/idx), js, read, measure, stroke ([[x,y],...]), zoom ([x,y,w,h]). Options: width/height, scale (1|2), check_widths (1280×800 & 390×844), full_page, observe:false (run actions/js/measure/read without screenshot), out (PNG), show.`,
       parameters: obj(
         {
           url: { type: 'string' },
-          actions: { type: 'array', items: { type: 'object' } },
+          actions: { type: 'array', items: { type: 'object', description: 'One action key per item: {click:"e3"}, {fill:"e5",value:"hi"}, {type:"hi",into:"e5"}, {press:"Enter"}, {wait:250}, {scroll:400}, {js:"..."}, {measure:true}, {zoom:[x,y,w,h]}.' } },
           width: { type: 'integer' },
           height: { type: 'integer' },
           scale: { type: 'integer', enum: [1, 2] },
           check_widths: { type: 'boolean' },
+          diff_only: { type: 'boolean' },
           observe: { type: 'boolean' },
           full_page: { type: 'boolean' },
           show: { type: 'boolean' },
@@ -612,12 +854,9 @@ function browserBinding(): ToolBinding {
       ),
     },
     normalize: (a) => {
-      const actions = Array.isArray(a.actions) ? a.actions : [];
-      for (const [i, x] of actions.entries()) {
-        if (!x || typeof x !== 'object' || !Object.keys(x).some((k) => ACTION_KEYS.includes(k))) throw new ToolInputError(`Action ${i + 1} needs one of ${ACTION_KEYS.join(', ')}.`);
-      }
+      const actions = (arrayOption(a.actions, 'actions') ?? []).map(normalizeBrowserAction);
       const sc = num(a, 'scale');
-      return { url: str(a, 'url', false) ?? str(a, 'target', false), actions, width: num(a, 'width'), height: num(a, 'height'), scale: sc === 2 ? 2 : sc === 1 ? 1 : undefined, observe: a.observe === false ? false : undefined, checkWidths: bool(a, 'check_widths'), fullPage: bool(a, 'full_page'), show: bool(a, 'show'), out: str(a, 'out', false) };
+      return { url: str(a, 'url', false) ?? str(a, 'target', false), actions, width: num(a, 'width'), height: num(a, 'height'), scale: sc === 2 || sc === 1 || sc === undefined ? sc : invalid('scale', '1 or 2', a.scale), observe: bool(a, 'observe'), checkWidths: bool(a, 'check_widths'), diffOnly: bool(a, 'diff_only'), fullPage: bool(a, 'full_page'), show: bool(a, 'show'), out: str(a, 'out', false) };
     },
   };
 }
@@ -667,18 +906,20 @@ const questionSchema = {
 
 function scriptGuidance(shell: ShellInfo): string {
   const input = shell.kind === 'bash' || shell.kind === 'zsh' || shell.kind === 'sh'
-    ? "pass it on stdin with a quoted heredoc (python - <<'PY'\n...\nPY)"
+    ? "stdin heredoc (python - <<'PY'\n...\nPY)"
     : shell.kind === 'pwsh' || shell.kind === 'powershell'
-      ? "pass it on stdin with a literal here-string (@'\n...\n'@ | python -)"
-      : 'write it to a script file in the scratch folder and run that file';
-  return `For multi-line scripts or nested quotes, ${input}, or run a script file. Avoid packing them into python -c with escaped newlines.`;
+      ? "stdin here-string (@'\n...\n'@ | python -)"
+      : 'a script file in the scratch folder';
+  return `Use ${input} for one-off multi-line probes (not python -c; scratch files only for reusable scripts).`;
 }
 
-function webFetchBinding(name: string, description: string): ToolBinding {
+function webFetchBinding(name: string): ToolBinding {
+  const description = 'Read a URL, PDF or JS page. Use prompt to extract facts or start to read original text at an offset.';
   return { def: webFetchTool, spec: { name, description, parameters: obj(FETCH_PROPS, ['url']) }, normalize: fetchArgs };
 }
 
-function webSearchBinding(name: string, description: string): ToolBinding {
+function webSearchBinding(name: string, fetch: string): ToolBinding {
+  const description = `Leads are unverified. Answer from page quotes. For missing evidence, use ${fetch} or refine the query.`;
   return { def: webSearchTool, spec: { name, description, parameters: obj(SEARCH_PROPS, ['query']) }, normalize: searchArgs };
 }
 
@@ -688,6 +929,59 @@ function askBinding(name: string, description: string): ToolBinding {
     spec: { name, description, parameters: obj({ questions: questionSchema }, ['questions']) },
     normalize: (a) => ({ questions: questions(a.questions ?? a) }),
   };
+}
+
+function normalizeEditItem(raw: unknown, index: number): { old: string; new: string; all: boolean } {
+  let item: unknown = raw;
+  if (typeof item === 'string' && item.trimStart().startsWith('{')) {
+    try { item = JSON.parse(item); } catch { /* report original */ }
+  }
+  if (Array.isArray(item)) {
+    if (item[0] === 'old_string' || item[0] === 'new_string') {
+      throw new ToolInputError(`Parameter "edits[${index}]" must be an object {"old_string": "...", "new_string": "..."}, not a key-value array.`);
+    }
+    if ((item.length === 2 || item.length === 3) && typeof item[0] === 'string' && typeof item[1] === 'string') {
+      return { old: item[0], new: item[1], all: item.length === 3 ? Boolean(item[2]) : false };
+    }
+    return invalid(`edits[${index}]`, 'an object with old_string and new_string', item);
+  }
+  if (!item || typeof item !== 'object') return invalid(`edits[${index}]`, 'an object with old_string and new_string', item);
+  const o = item as Record<string, unknown>;
+  const oldVal = o.old_string ?? o.oldString ?? o.old ?? o.search ?? o.find;
+  const newVal = o.new_string ?? o.newString ?? o.new ?? o.replace ?? o.replacement ?? (o.new_string === null || o.newString === null || o.delete === true || o.remove === true ? '' : undefined);
+  if (typeof oldVal === 'string' && newVal === undefined) return invalid(`edits[${index}]`, 'new_string (pass new_string: "" to delete old_string)', Object.keys(o));
+  if (typeof oldVal !== 'string' || typeof newVal !== 'string') return invalid(`edits[${index}]`, 'old_string and new_string', Object.keys(o));
+  return { old: oldVal, new: newVal, all: (bool(o, 'replace_all') ?? bool(o, 'replaceAll')) ?? false };
+}
+
+function normalizeEditArgs(a: Record<string, unknown>, requireRead: boolean) {
+  const edits = arrayOption(a.edits, 'edits')?.map((e, i) => normalizeEditItem(e, i));
+  const oldVal = a.old_string ?? a.oldString ?? a.old ?? a.search;
+  const newVal = a.new_string ?? a.newString ?? a.new ?? a.replace ?? (a.new_string === null || a.newString === null ? '' : undefined);
+  if (!edits?.length) {
+    const knownEditKey = /^(?:path|file_path|file|filename|old_string|oldString|old|search|new_string|newString|new|replace|replace_all|replaceAll|edits)$/;
+    const hasUnknownKey = Object.keys(a).some((k) => !knownEditKey.test(k));
+    if (typeof oldVal === 'string' && newVal === undefined && !hasUnknownKey) {
+      throw new ToolInputError('Missing required parameter "new_string" (pass "" to delete old_string).');
+    }
+    if (typeof oldVal !== 'string' || typeof newVal !== 'string') return invalid('edit', 'old_string and new_string, or edits', Object.keys(a));
+  }
+  return {
+    path: targetPath(a),
+    old: typeof oldVal === 'string' ? oldVal : '',
+    new: typeof newVal === 'string' ? newVal : '',
+    all: bool(a, 'replace_all') ?? bool(a, 'replaceAll'),
+    edits: edits?.length ? edits : undefined,
+    requireRead,
+  };
+}
+
+function normalizeGlobArg(v: unknown, key: string, required = false): string | undefined {
+  if (Array.isArray(v) || (typeof v === 'string' && v.trimStart().startsWith('[') && v.trimEnd().endsWith(']'))) {
+    const list = strs(v);
+    if (list?.length) return list.length === 1 ? list[0] : `{${list.join(',')}}`;
+  }
+  return stringValue(v, key, required);
 }
 
 function taskBinding(name: string, agentType: 'subagent_type' | 'agent_type' | 'type', description: string): ToolBinding {
@@ -707,12 +1001,19 @@ function taskBinding(name: string, agentType: 'subagent_type' | 'agent_type' | '
         ['description', 'prompt'],
       ),
     },
-    normalize: (a) => ({ description: str(a, 'description'), prompt: str(a, 'prompt'), agent: str(a, agentType, false) === 'general' ? 'general' : 'explore', files: strs(a.files), ...agentChoice(a) }),
+    normalize: (a) => {
+      const rawKind = str(a, agentType, false) ?? str(a, 'type', false) ?? str(a, 'subagent_type', false) ?? str(a, 'agent_type', false) ?? str(a, 'agent', false);
+      const kind = rawKind?.trim().toLowerCase();
+      if (kind !== undefined && kind !== 'explore' && kind !== 'general') {
+        throw new ToolInputError(`Parameter "${agentType}" needs explore or general, received ${JSON.stringify(rawKind)}.`);
+      }
+      return { description: str(a, 'description'), prompt: str(a, 'prompt'), agent: kind === 'general' ? 'general' : 'explore', files: strs(a.files), ...agentChoice(a) };
+    },
   };
 }
 
 function addProjectTools(tools: ToolBinding[], pc: ProfileContext): void {
-  if (pc.screenshot) tools.push(browserBinding(), paintBinding(), musicBinding(), filmBinding());
+  if (pc.screenshot) tools.push(browserBinding(), paintBinding(pc.skills), musicBinding(pc.skills), filmBinding(pc.skills));
   if (pc.computer && pc.role === 'main') tools.push(computerBinding());
   if (pc.role === 'main' && pc.git !== false) tools.push(attemptsBinding());
   if (pc.mail?.length && pc.role === 'main') tools.push(mailBinding(pc.mail));
@@ -727,12 +1028,7 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
       def: readTool,
       spec: {
         name: 'Read',
-        description: `Reads a file. file_path may be absolute or relative to the working directory.
-- Returns up to 2000 lines from the start by default; for long files pass offset (1-based line number) and limit.
-- Output is in \`cat -n\` format: line number, a tab, then the line. The number and tab are not part of the file.${pc.vision ? '\n- Image files (png, jpg, gif, webp) are attached so you can see them.' : ''}
-- PDFs are read as text, page by page; offset and limit then count pages. Notebooks show their cells.
-- .docx, .xlsx and .pptx files are read as their text: headings, lists and tables, each sheet with its formulas and dates, each slide.
-- Reading a directory lists its entries. Read several files in one response by calling this tool several times.`,
+        description: `Reads a file (${pc.vision ? 'images attached; region [x,y,w,h] crops; ' : ''}max 2000 lines from offset, cat -n format; PDFs page-by-page; .docx/.xlsx/.pptx, notebooks, audio/MIDI .wav/.mp3/.ogg/.flac/.m4a/.mid, directories). Read several files in parallel.`,
         parameters: obj(
           {
             file_path: { type: 'string', description: 'Path of the file to read.' },
@@ -745,13 +1041,13 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
           ['file_path'],
         ),
       },
-      normalize: (a) => ({ path: str(a, 'file_path', false) ?? str(a, 'path'), offset: num(a, 'offset'), limit: num(a, 'limit'), full: bool(a, 'full'), tail: num(a, 'tail'), region: nums(a.region) }),
+      normalize: (a) => ({ path: str(a, 'file_path', false) ?? str(a, 'path'), offset: num(a, 'offset'), limit: num(a, 'limit'), full: bool(a, 'full'), tail: num(a, 'tail'), region: regionBox(a.region) }),
     },
     {
       def: writeTool,
       spec: {
         name: 'Write',
-        description: 'Writes a file, creating parent folders as needed. Use it for new files and complete rewrites; use Edit for changes to existing files. Overwriting an existing file requires reading it first in this session.',
+        description: `Creates a file or overwrites an already-read file (use Edit for targeted changes to existing files).`,
         parameters: obj({ file_path: { type: 'string' }, content: { type: 'string', description: 'The complete file content.' } }, ['file_path', 'content']),
       },
       normalize: (a) => ({ path: str(a, 'file_path', false) ?? str(a, 'path'), content: typeof a.content === 'string' ? a.content : (str(a, 'content') ?? '') }),
@@ -760,11 +1056,7 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
       def: editTool,
       spec: {
         name: 'Edit',
-        description: `Replaces text in a file. Read the file first.
-- old_string must match the file exactly, including indentation, and must be unique unless replace_all is true. Copy it from the Read output without the line-number prefix (only what follows the tab).
-- Include enough surrounding lines to make old_string unique; keep it short otherwise.
-- replace_all renames or replaces every occurrence.
-- Several edits to one file: call Edit several times, top to bottom.`,
+        description: `Replaces exact text in file_path (read first; copy old_string without line-number prefix; unique unless replace_all=true).`,
         parameters: obj(
           {
             file_path: { type: 'string' },
@@ -775,60 +1067,46 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
           ['file_path', 'old_string', 'new_string'],
         ),
       },
-      normalize: (a) => ({
-        path: str(a, 'file_path', false) ?? str(a, 'path'),
-        old: typeof a.old_string === 'string' ? a.old_string : (str(a, 'old_string') ?? ''),
-        new: typeof a.new_string === 'string' ? a.new_string : '',
-        all: bool(a, 'replace_all'),
-        requireRead: true,
-      }),
+      normalize: (a) => normalizeEditArgs(a, true),
     },
     ...(pc.notebooks ? [notebookBinding('claude')] : []),
     {
       def: shellTool,
       spec: {
         name: 'Bash',
-        description: `Runs a shell command and returns its combined output and exit code. ${shellLine} ${scriptGuidance(pc.shell)}
-- Every call starts in the working directory; chain with \`cd dir && …\` to work elsewhere. stdin is closed, so use non-interactive flags (--yes, -y, --no-input).
-- Default timeout ${Math.round(pc.timeoutMs / 1000)} s, up to 600000 ms via timeout. Start dev servers and watchers with run_in_background, then use BashOutput and KillShell.
-- Prefer Read, Grep and Glob over cat, grep and find. Use Bash for builds, tests, git, package managers and scripts.
-- Independent commands can run as separate calls in one response; dependent ones belong in one command joined with &&.
-- Long output is cut in the middle and saved to a file you can Read.`,
+        description: `${shellLine} Runs non-interactive command from cwd (stdin closed). ${scriptGuidance(pc.shell)} Default timeout ${Math.round(pc.timeoutMs / 1000)}s (max 600000 ms). Use run_in_background=true for servers/REPLs or multi-minute runs (BashOutput/KillShell). Long output is truncated to a file.`,
         parameters: obj(
           {
             command: { type: 'string' },
             timeout: { type: 'integer', description: 'Timeout in milliseconds (max 600000).' },
             description: DESCRIBE,
-            run_in_background: { type: 'boolean', description: 'Run without waiting (servers, watchers).' },
+            run_in_background: { type: 'boolean', description: 'Run without waiting (servers, watchers, or multi-minute runs).' },
+            persist: { type: 'boolean', description: 'Keep this background daemon running across reloads.' },
           },
           ['command'],
         ),
       },
-      normalize: (a) => ({ command: str(a, 'command'), timeoutMs: num(a, 'timeout'), description: str(a, 'description', false), background: bool(a, 'run_in_background'), format: 'claude' }),
+      normalize: (a) => ({ command: str(a, 'command'), timeoutMs: num(a, 'timeout'), description: str(a, 'description', false), background: bool(a, 'run_in_background'), persist: bool(a, 'persist'), format: 'claude' }),
     },
     {
       def: jobTool,
       spec: {
         name: 'BashOutput',
-        description:
-          'Returns new output from a background command started with run_in_background, and whether it is still running. filter keeps only lines matching a regex. input is sent to the command first (end lines with \\n), for programs that ask questions or REPLs: start those in the background, then answer here.',
+        description: `Returns new output from a run_in_background command (filter: regex), or sends input (end lines with \\n) before reading. Do not poll a running job whose completion wakes you.`,
         parameters: obj({ bash_id: { type: 'string' }, filter: { type: 'string' }, input: { type: 'string', description: "Text for the command's standard input." } }, ['bash_id']),
       },
       normalize: (a) => ({ id: str(a, 'bash_id', false) ?? str(a, 'id'), action: 'output', filter: str(a, 'filter', false), input: str(a, 'input', false) }),
     },
     {
       def: jobTool,
-      spec: { name: 'KillShell', description: 'Stops a background command.', parameters: obj({ shell_id: { type: 'string' } }, ['shell_id']) },
+      spec: { name: 'KillShell', description: `Stops a background command.`, parameters: obj({ shell_id: { type: 'string' } }, ['shell_id']) },
       normalize: (a) => ({ id: str(a, 'shell_id', false) ?? str(a, 'bash_id', false) ?? str(a, 'id'), action: 'kill' }),
     },
     {
       def: grepTool,
       spec: {
         name: 'Grep',
-        description: `Searches file contents with ripgrep (regex). Respects .gitignore and skips .git and node_modules.
-- output_mode: "files_with_matches" (default; newest first), "content" (matching lines with numbers; -A/-B/-C add context), "count".
-- Narrow with glob (e.g. "*.ts", "src/**/*.{ts,tsx}") or type (e.g. "py", "rust").
-- Escape regex characters for literal text (e.g. "foo\\(" ). multiline lets . and patterns span lines.`,
+        description: `Searches file contents with ripgrep (.gitignore respected). output_mode: files_with_matches (default)|content|count; filter with glob/type; multiline spans lines.`,
         parameters: obj(
           {
             pattern: { type: 'string' },
@@ -869,23 +1147,17 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
       def: globTool,
       spec: {
         name: 'Glob',
-        description: 'Finds files by name pattern, newest first, e.g. "**/*.test.ts" or "src/**/index.*". Use it to locate files; use Grep to search inside them.',
+        description: `Finds files by name pattern, newest first (e.g. "**/*.test.ts").`,
         parameters: obj({ pattern: { type: 'string' }, path: { type: 'string', description: 'Folder to search (default: working directory).' } }, ['pattern']),
       },
-      normalize: (a) => ({ pattern: str(a, 'pattern'), path: str(a, 'path', false) }),
+      normalize: (a) => ({ pattern: normalizeGlobArg(a.pattern, 'pattern', true), path: str(a, 'path', false), ignoreCase: bool(a, 'ignore_case') ?? bool(a, '-i') }),
     },
-    webFetchBinding(
-      'WebFetch',
-      "Reads a web page as markdown: its main text with absolute links, a PDF's text, GitHub files, issues and pull requests, Stack Overflow questions with their answers, package pages. Pages that need JavaScript are read through a browser. A long page comes in parts with an outline; start reads from an offset. With prompt, only what the prompt asks for comes back, which saves context.",
-    ),
+    webFetchBinding('WebFetch'),
   ];
 
   if (pc.code !== false) tools.push(checkBinding());
   if (pc.search === 'client') {
-    tools.push(webSearchBinding(
-      'WebSearch',
-      'Searches the web with several engines at once and opens the top results, quoting what each page says on the query; copy sites are left out. Use it for anything current or uncertain: facts, prices, schedules, news, documentation, error messages you do not recognise; WebFetch reads a result in full. allowed_domains keeps only those sites; blocked_domains drops them; recency keeps recent pages.',
-    ));
+    tools.push(webSearchBinding('WebSearch', 'WebFetch'));
   }
   addProjectTools(tools, pc);
 
@@ -897,7 +1169,7 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
       def: todoTool,
       spec: {
         name: 'TodoWrite',
-        description: `Creates and updates the task list for the current work. Use it for work with three or more steps or when the user lists several things: write the list before starting, keep exactly one item in_progress, and mark each item completed the moment it is done. Skip it for a single simple request.`,
+        description: `Tracks >=3-step or multi-part work: create list before starting, keep one item in_progress, mark completed immediately.`,
         parameters: obj(
           {
             todos: {
@@ -917,18 +1189,19 @@ function claudeProfile(pc: ProfileContext): ToolBinding[] {
       },
       normalize: (a) => ({ todos: todos(a.todos, 'content') }),
     },
-    taskBinding(
-      'Task', 'subagent_type',
-      `Starts a sub-agent with its own context window for a self-contained job; only its final report comes back, which keeps your context small.
-- "explore": read-only research across many files (where something is implemented, how a subsystem works, all usages of an API).
-- "general": a self-contained multi-step job that may also edit files.
-The sub-agent sees nothing of this conversation: give a complete brief with the goal, what you already know, where to look, and what the report must contain; for "general", list the files it may change. Start several in one response to run them in parallel. Its report ends with the files it changed and the commands it ran, as Favilla recorded them: look at those changes before you build on them. The user does not see the report; pass on what matters.`,
-    ),
+    ...(pc.subagents !== false
+      ? [
+          taskBinding(
+            'Task', 'subagent_type',
+            `Runs an isolated sub-agent with no conversation history and returns its final report (explore: read-only research; general: may edit listed files). Give a complete self-contained brief; multiple calls run in parallel. Report appends changed files and commands run.`,
+          ),
+        ]
+      : []),
     ...(!pc.autonomous
       ? [
           askBinding(
             'AskUserQuestion',
-            'Asks the user up to four multiple-choice questions and waits for the answers. Use it only when a choice would materially change the work and neither the request nor the files settle it, never to confirm routine steps. Offer 2-4 concrete options; the user may also write their own answer.',
+            `Asks 1–4 multiple-choice questions (2–4 options each) when a choice materially changes the work and neither the request nor the files settle it.`,
           ),
         ]
       : []),
@@ -938,7 +1211,7 @@ The sub-agent sees nothing of this conversation: give a complete brief with the 
             def: planTool,
             spec: {
               name: 'ExitPlanMode',
-              description: 'In plan mode, presents your finished implementation plan (markdown) to the user for approval. Use it only in plan mode, once the plan is complete.',
+              description: `In plan mode, submits finished markdown plan (and ordered steps) for user approval.`,
               parameters: obj({ plan: { type: 'string' }, steps: PLAN_STEPS }, ['plan']),
             },
             normalize: (a: Record<string, unknown>) => ({ plan: str(a, 'plan'), steps: strs(a.steps) }),
@@ -955,10 +1228,7 @@ function codexProfile(pc: ProfileContext): ToolBinding[] {
       def: shellTool,
       spec: {
         name: 'shell_command',
-        description: `Runs a shell command (${pc.shell.label}) and returns its output. Commands start in the working directory unless workdir is set; stdin is closed, so use non-interactive flags. ${scriptGuidance(pc.shell)}
-- Search with \`rg\` / \`rg --files\`; read file ranges with \`sed -n '120,200p' path\` or read_file.
-- timeout_ms defaults to ${pc.timeoutMs} (max 600000). Start servers and watchers with run_in_background and manage them with background_job.
-- Long output is cut in the middle and saved to a file.`,
+        description: `Runs non-interactive command (${pc.shell.label}) from cwd or workdir (stdin closed). ${scriptGuidance(pc.shell)} timeout_ms default ${pc.timeoutMs} (max 600000). Use run_in_background=true for servers/REPLs or multi-minute runs (background_job). Long output is saved to a file.`,
         parameters: obj(
           {
             command: { type: 'string' },
@@ -966,6 +1236,7 @@ function codexProfile(pc: ProfileContext): ToolBinding[] {
             workdir: { type: 'string', description: 'Directory to run in (default: working directory).' },
             timeout_ms: { type: 'integer' },
             run_in_background: { type: 'boolean' },
+            persist: { type: 'boolean', description: 'Keep this background daemon running across reloads.' },
           },
           ['command'],
         ),
@@ -973,21 +1244,21 @@ function codexProfile(pc: ProfileContext): ToolBinding[] {
       normalize: (a) => {
         const c = a.command;
         const command = Array.isArray(c) ? (c.length >= 3 && /^(bash|sh|zsh)$/.test(String(c[0])) && c[1] === '-lc' ? String(c[2]) : c.map(String).join(' ')) : str(a, 'command');
-        return { command, description: str(a, 'description', false), workdir: str(a, 'workdir', false), timeoutMs: num(a, 'timeout_ms'), background: bool(a, 'run_in_background'), format: 'codex' };
+        return { command, description: str(a, 'description', false), workdir: str(a, 'workdir', false), timeoutMs: num(a, 'timeout_ms'), background: bool(a, 'run_in_background'), persist: bool(a, 'persist'), format: 'codex' };
       },
     },
     {
       def: patchTool,
       spec: {
         name: 'apply_patch',
-        description: `Edits files. This is a FREEFORM tool: send the patch text itself, not JSON.
+        description: `Edits files. FREEFORM: send patch text, not JSON.
 *** Begin Patch
 *** Update File: path/to/file.py
 @@ def example():
 -    pass
 +    return 123
 *** End Patch
-Sections: "*** Add File: <path>" (every line prefixed with +), "*** Delete File: <path>", "*** Update File: <path>" (optionally followed by "*** Move to: <new path>") with hunks. A hunk starts with @@, optionally followed by a line from the file (a function or class header) that locates it; then lines prefixed " " (context), "-" (remove) or "+" (add). Show 3 lines of context around each change and add @@ headers when that is not unique. Paths are relative to the working directory.`,
+Sections: "*** Add File: <path>" (+ lines), "*** Delete File: <path>", "*** Update File: <path>" (optional "*** Move to: <new>"). Prefix lines " "/"-"/"+"; keep 3 context lines; "@@ <header>" when not unique; relative paths.`,
         parameters: obj({ input: { type: 'string', description: 'The full patch text.' } }, ['input']),
         freeform: { syntax: 'lark', definition: APPLY_PATCH_GRAMMAR },
       },
@@ -998,7 +1269,7 @@ Sections: "*** Add File: <path>" (every line prefixed with +), "*** Delete File:
       def: readTool,
       spec: {
         name: 'read_file',
-        description: `Reads a file with line numbers (up to 2000 lines; use offset and limit for more).${pc.vision ? ' Image files are attached so you can see them.' : ''} PDFs are read as text page by page (offset and limit count pages); .docx, .xlsx and .pptx files as their text, headings, tables, sheets with formulas, and slides; notebooks show their cells.`,
+        description: `Reads a file with line numbers (max 2000 lines; use offset and limit for more).${pc.vision ? ' Images are attached.' : ''} Handles PDFs (page offset/limit), .docx/.xlsx/.pptx, notebooks, and audio/MIDI (.wav/.mp3/.ogg/.flac/.m4a/.mid).`,
         parameters: obj({ path: { type: 'string' }, offset: { type: 'integer', description: '1-based start line.' }, limit: { type: 'integer' }, full: { type: 'boolean' }, tail: { type: 'integer', minimum: 1 } }, ['path']),
       },
       normalize: (a) => ({ path: str(a, 'path', false) ?? str(a, 'file_path'), offset: num(a, 'offset'), limit: num(a, 'limit'), full: bool(a, 'full'), tail: num(a, 'tail') }),
@@ -1007,34 +1278,27 @@ Sections: "*** Add File: <path>" (every line prefixed with +), "*** Delete File:
       def: jobTool,
       spec: {
         name: 'background_job',
-        description:
-          'Reads new output from a background command (action "output", optional regex filter), sends text to its standard input and then reads (action "input" with text; end lines with \\n), waits until its output matches the regex until or it ends (action "wait", at most timeout_ms, default 30 s), or stops it (action "kill"). Run programs that ask questions, and REPLs, in the background and answer them here.',
+        description: `Manages a run_in_background command: output (optional regex filter), input (send text ending with \\n), wait (with until regex for a server readiness line; do not wait/poll for exit when completion wakes you), kill.`,
         parameters: JOB_PARAMS,
       },
       normalize: jobArgs,
     },
-    webFetchBinding(
-      'web_fetch',
-      "Reads a web page as markdown (main text, PDFs, GitHub files and issues, Stack Overflow answers; JavaScript pages through a browser). A long page comes in parts with an outline; start reads from an offset. With prompt, only what the prompt asks for.",
-    ),
+    webFetchBinding('web_fetch'),
   ];
   if (pc.vision) {
     tools.push({
       def: readTool,
       spec: {
         name: 'view_image',
-        description: 'Attaches a local image file (by path) to the conversation so you can see it; it says the image\'s size. region [x, y, width, height] (in its pixels) shows that part enlarged, to read small text and check details.',
+        description: `Attaches a local image file by path with dimensions; region [x,y,w,h] enlarges a pixel crop.`,
         parameters: obj({ path: { type: 'string' }, region: { type: 'array', items: { type: 'number' }, description: 'For one image: [x, y, width, height] in its pixels; that part comes back enlarged.' } }, ['path']),
       },
-      normalize: (a) => ({ path: str(a, 'path'), region: nums(a.region) }),
+      normalize: (a) => ({ path: str(a, 'path', false) ?? str(a, 'file_path'), region: regionBox(a.region) }),
     });
   }
   if (pc.code !== false) tools.push(checkBinding());
   if (pc.search === 'client') {
-    tools.push(webSearchBinding(
-      'web_search',
-      'Searches the web with several engines and quotes what the top pages say on the query. For anything current or uncertain: facts, prices, schedules, news, documentation, unfamiliar errors; web_fetch reads a result in full.',
-    ));
+    tools.push(webSearchBinding('web_search', 'web_fetch'));
   }
   addProjectTools(tools, pc);
   if (pc.role === 'explore') return tools.filter((t) => ['shell_command', 'read_file', 'background_job', 'web_fetch', 'view_image', 'web_search', 'browser', 'symbols', 'watch'].includes(t.spec.name));
@@ -1044,7 +1308,7 @@ Sections: "*** Add File: <path>" (every line prefixed with +), "*** Delete File:
       def: todoTool,
       spec: {
         name: 'update_plan',
-        description: 'Updates the task plan. Provide an optional explanation and the full list of steps with their status; at most one step is in_progress at a time. Use it for work with three or more distinct steps and keep it current; skip it for small, focused changes.',
+        description: `Updates task plan (optional explanation + full step list; <=1 in_progress) for >=3-step work.`,
         parameters: obj(
           {
             explanation: { type: 'string' },
@@ -1055,15 +1319,19 @@ Sections: "*** Add File: <path>" (every line prefixed with +), "*** Delete File:
       },
       normalize: (a) => ({ todos: todos(a.plan ?? a.todos, 'step'), explanation: str(a, 'explanation', false) }),
     },
-    taskBinding(
-      'run_subagent', 'agent_type',
-      'Runs a sub-agent with its own context for a self-contained job and returns its final report. agent_type "explore" researches read-only; "general" may edit the files you list. The sub-agent sees nothing of this conversation, so the prompt must be a complete brief. Several calls in one response run in parallel. The report ends with the files it changed and the commands it ran, as recorded: look at those changes before you build on them.',
-    ),
+    ...(pc.subagents !== false
+      ? [
+          taskBinding(
+            'run_subagent', 'agent_type',
+            `Runs an isolated sub-agent with no conversation history and returns its final report (agent_type explore: read-only; general: may edit listed files). Give a complete brief; multiple calls run in parallel.`,
+          ),
+        ]
+      : []),
     ...(!pc.autonomous
       ? [
           askBinding(
             'request_user_input',
-            'Asks the user up to four multiple-choice questions and waits for the answers. Only for choices that materially change the work and cannot be settled from the request or the code.',
+            `Asks 1–4 multiple-choice questions when a choice materially changes the work and neither the request nor the code settles it.`,
           ),
         ]
       : []),
@@ -1071,7 +1339,7 @@ Sections: "*** Add File: <path>" (every line prefixed with +), "*** Delete File:
       ? [
           {
             def: planTool,
-            spec: { name: 'exit_plan_mode', description: 'In plan mode, presents the finished plan (markdown) to the user for approval.', parameters: obj({ plan: { type: 'string' }, steps: PLAN_STEPS }, ['plan']) },
+            spec: { name: 'exit_plan_mode', description: `In plan mode, submits finished markdown plan for user approval.`, parameters: obj({ plan: { type: 'string' }, steps: PLAN_STEPS }, ['plan']) },
             normalize: (a: Record<string, unknown>) => ({ plan: str(a, 'plan'), steps: strs(a.steps) }),
           },
         ]
@@ -1092,8 +1360,8 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
       def: shellTool,
       spec: {
         name: 'shell',
-        description: `Runs a non-interactive command in ${pc.shell.label} from cwd (or workdir). ${scriptGuidance(pc.shell)} timeout_ms defaults to ${pc.timeoutMs} (max 600000). background=true runs servers or interactive programs for job. before=true runs against pre-session source (keeping test edits). meets: the criteria a test or check command proves.`,
-        parameters: obj({ command: { type: 'string' }, description: DESCRIBE, workdir: { type: 'string' }, timeout_ms: { type: 'integer' }, background: { type: 'boolean' }, before: { type: 'boolean' }, meets: MEETS }, ['command']),
+        description: `Runs command in ${pc.shell.label} from cwd/workdir. ${scriptGuidance(pc.shell)} timeout_ms default ${pc.timeoutMs} (max 600000); background=true for servers or multi-minute runs (manage via job); before=true runs current test files against pre-session source (no manual repo copy needed). meets: criteria proved on exit 0.`,
+        parameters: obj({ command: { type: 'string' }, description: DESCRIBE, workdir: { type: 'string' }, timeout_ms: { type: 'integer' }, background: { type: 'boolean' }, persist: { type: 'boolean', description: 'Keep this background daemon running across reloads.' }, before: { type: 'boolean' }, meets: MEETS }, ['command']),
       },
       normalize: (a) => ({
         command: str(a, 'command'),
@@ -1101,6 +1369,7 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
         workdir: str(a, 'workdir', false),
         timeoutMs: num(a, 'timeout_ms') ?? num(a, 'timeout'),
         background: bool(a, 'background') ?? bool(a, 'run_in_background'),
+        persist: bool(a, 'persist'),
         before: bool(a, 'before'),
         format: 'favilla',
       }),
@@ -1109,8 +1378,7 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
       def: jobTool,
       spec: {
         name: 'job',
-        description:
-          'A command started with background=true. output: new output (filter: regex). input: send text to stdin (end lines with \\n), get the reply. wait: until output matches the regex until, or the job ends (timeout_ms, default 30 s). kill: stop it.',
+        description: `Manages background=true shell job: output (filter?), input (text+\\n), wait (until readiness regex, default 30s; do not poll for exit when completion wakes you), kill.`,
         parameters: JOB_PARAMS,
       },
       normalize: jobArgs,
@@ -1119,46 +1387,49 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
       def: readManyTool,
       spec: {
         name: 'read',
-        description: `Reads up to 40 files, folders or ranges ("src/app.ts:120-200", max 2000 lines) with cat -n line numbers. Unranged files over 400 lines return lines 1-80 plus definition line numbers; outline=true returns definitions only. Supports folders, notebooks, PDFs (ranges count pages) and .docx/.xlsx/.pptx.${pc.vision ? ' Attaches images with dimensions; region [x, y, width, height] enlarges a crop.' : ''}`,
-        parameters: obj({ paths: { type: 'array', items: { type: 'string', examples: ['file:-10', 'file:full'] } }, outline: { type: 'boolean' }, full: { type: 'boolean' }, tail: { type: 'integer', minimum: 1 }, ...(pc.vision ? { region: { type: 'array', items: { type: 'number' }, description: '[x, y, width, height] crop in image pixels.' } } : {}) }, ['paths']),
+        description: `Reads up to 40 files, dirs, ranges ("f:120-200", <=2000 lines), or symbols ("f#name", with 1-hop callers/tests) with line numbers. Unranged >400-line files return lines 1–80 + definitions; outline=true returns definitions only. Supports notebooks, PDFs (ranges=pages), .docx/.xlsx/.pptx, and audio/MIDI ("cue.wav:4-12", .mid).${pc.vision ? ' Attaches images; region [x,y,w,h] crops.' : ''}`,
+        parameters: obj({ paths: { type: 'array', items: { type: 'string', examples: ['file:-10', 'file:full'] } }, outline: { type: 'boolean' }, full: { type: 'boolean' }, tail: { type: 'integer', minimum: 1 }, ...(pc.vision ? { region: { type: 'array', items: { type: 'number' }, description: '[x, y, w, h] pixel crop.' } } : {}) }, ['paths']),
       },
       normalize: (a) => {
         const paths = strs(a.paths) ?? strs(a.path) ?? strs(a.file_path);
         if (!paths) throw new ToolInputError('Give paths: the files to read.');
-        return { paths, offset: num(a, 'offset'), limit: num(a, 'limit'), full: bool(a, 'full'), tail: num(a, 'tail'), outline: bool(a, 'outline'), region: nums(a.region) };
+        return { paths, offset: num(a, 'offset'), limit: num(a, 'limit'), full: bool(a, 'full'), tail: num(a, 'tail'), outline: bool(a, 'outline'), region: regionBox(a.region) };
       },
     },
     {
       def: searchTool,
       spec: {
         name: 'search',
-        description:
-          'ripgrep over the project (respects .gitignore). pattern: a regex over file contents; the matching lines come grouped under each file (mode "files": names only; "count": per file). glob: only files whose names match, e.g. "*.ts" or "src/**/*.{ts,tsx}"; alone, it lists them. context: lines around each match. limit: at most this many lines (300). query instead of pattern: what the code does in plain words ("where failed uploads are retried"); returns the definitions that match best, for when no exact word to grep is known.',
+        description: `Ripgrep search (.gitignore respected): pattern (regex; mode: content|files|count, type, multiline, context, ignore_case, limit<=300), glob (filename filter/listing), query (plain-language symbol lookup with 1-hop callers).`,
         parameters: obj(
           {
             pattern: { type: 'string' },
             query: { type: 'string' },
             glob: { type: 'string' },
             path: { type: 'string' },
+            type: { type: 'string' },
             mode: { type: 'string', enum: ['content', 'files', 'count'] },
             context: { type: 'integer' },
             ignore_case: { type: 'boolean' },
+            multiline: { type: 'boolean' },
             limit: { type: 'integer' },
           },
           [],
         ),
       },
       normalize: (a) => {
-        const m = str(a, 'mode', false);
+        const m = str(a, 'mode', false) ?? str(a, 'output_mode', false);
         return {
           pattern: str(a, 'pattern', false),
           query: str(a, 'query', false),
-          glob: str(a, 'glob', false),
+          glob: normalizeGlobArg(a.glob, 'glob', false),
           path: str(a, 'path', false),
+          type: str(a, 'type', false),
           mode: m === 'files' || m === 'files_with_matches' ? 'files' : m === 'count' ? 'count' : 'content',
-          context: num(a, 'context'),
-          ignoreCase: bool(a, 'ignore_case'),
-          limit: num(a, 'limit'),
+          context: num(a, 'context') ?? num(a, '-C'),
+          ignoreCase: bool(a, 'ignore_case') ?? bool(a, '-i'),
+          multiline: bool(a, 'multiline'),
+          limit: num(a, 'limit') ?? num(a, 'head_limit'),
         };
       },
     },
@@ -1166,8 +1437,7 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
       def: editTool,
       spec: {
         name: 'edit',
-        description:
-          'Replaces exact text in a file. old_string must match the file exactly (copy it from read output without the line-number prefix) and be unique unless replace_all; add surrounding lines to make it unique. Several changes to one file: pass edits, applied in order; the ones that match are written and one that does not is named.',
+        description: `Replaces exact text in path (no line numbers; unique unless replace_all). Pass edits array for multiple edits in one file.`,
         parameters: obj(
           {
             path: { type: 'string' },
@@ -1179,77 +1449,48 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
           ['path'],
         ),
       },
-      normalize: (a) => {
-        const edits = Array.isArray(a.edits)
-          ? a.edits.map((e, i) => {
-              const o = (e ?? {}) as Record<string, unknown>;
-              if (typeof o.old_string !== 'string' || typeof o.new_string !== 'string') throw new ToolInputError(`Edit ${i + 1} needs old_string and new_string.`);
-              return { old: o.old_string, new: o.new_string, all: o.replace_all === true };
-            })
-          : undefined;
-        if (!edits?.length && typeof a.old_string !== 'string') throw new ToolInputError('Give old_string and new_string, or edits.');
-        return {
-          path: targetPath(a),
-          old: typeof a.old_string === 'string' ? a.old_string : '',
-          new: typeof a.new_string === 'string' ? a.new_string : '',
-          all: bool(a, 'replace_all'),
-          edits: edits?.length ? edits : undefined,
-          requireRead: false,
-        };
-      },
+      normalize: (a) => normalizeEditArgs(a, false),
     },
     {
       def: writeTool,
-      spec: { name: 'write', description: 'Creates a file, or replaces the whole of one you have read.', parameters: obj({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']) },
+      spec: { name: 'write', description: `Creates or replaces a file (batch multiple writes in one response).`, parameters: obj({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']) },
       normalize: (a) => ({ path: targetPath(a), content: typeof a.content === 'string' ? a.content : (str(a, 'content') ?? '') }),
     },
     {
       def: patchTool,
       spec: {
         name: 'apply_patch',
-        description: `Changes several files in one call. FREEFORM: send the patch text, not JSON.
-*** Begin Patch
-*** Update File: src/app.py
-@@ def example():
--    pass
-+    return 123
-*** Add File: src/new.py
-+print("hi")
-*** Delete File: src/old.py
-*** End Patch
-"*** Move to: <path>" after an Update header renames the file. Hunk lines start with " ", "-" or "+"; keep 3 lines of context; "@@ <line>" locates a hunk.`,
+        description: `Multi-file patch (FREEFORM text, not JSON): "*** Begin Patch" .. "*** End Patch" with "*** Update File: <path>" ("*** Move to: <path>"?), "*** Add File: <path>", "*** Delete File: <path>"; prefix lines " "/"-"/"+", 3 context lines, "@@ <header>".`,
         parameters: obj({ input: { type: 'string' } }, ['input']),
         freeform: { syntax: 'lark', definition: APPLY_PATCH_GRAMMAR },
       },
       normalize: (a) => ({ patch: typeof a.input === 'string' ? a.input : (str(a, 'patch', false) ?? str(a, 'input')) }),
     },
     ...(pc.notebooks ? [notebookBinding('plain')] : []),
-    webFetchBinding(
-      'web_fetch',
-      "A web page as markdown: main text, PDFs, GitHub files/issues/PRs, Stack Overflow answers, package pages; JavaScript pages through a browser. Long pages come in parts with an outline (start: offset). prompt: only what it asks for.",
-    ),
+    webFetchBinding('web_fetch'),
   ];
   if (pc.code !== false) tools.push(checkBinding());
   if (pc.search === 'client') {
-    tools.push(webSearchBinding(
-      'web_search',
-      'Searches the web (several engines, copy sites left out) and quotes what the top pages say on the query. For anything current or uncertain: facts, prices, schedules, news, docs, unfamiliar errors; web_fetch reads a result in full.',
-    ));
+    tools.push(webSearchBinding('web_search', 'web_fetch'));
   }
   addProjectTools(tools, pc);
   if (pc.role === 'explore') return tools.filter((t) => ['shell', 'job', 'read', 'search', 'web_fetch', 'web_search', 'browser', 'symbols', 'watch'].includes(t.spec.name));
   if (pc.role === 'general') return tools;
   // No plan tool of its own: the criteria are the checklist, milestones on long work (one list, not two).
   tools.push(
-    taskBinding(
-      'agent', 'type',
-      'Runs an isolated sub-agent with no conversation history and returns its report. type explore is read-only; general may edit only the paths in files. Give a self-contained prompt (goal, known context, expected report); multiple calls run in parallel.',
-    ),
+    ...(pc.subagents !== false
+      ? [
+          taskBinding(
+            'agent', 'type',
+            `Isolated sub-agent (no history). type: explore (read-only) or general (edits only listed files). Self-contained prompt; parallel calls allowed.`,
+          ),
+        ]
+      : []),
     ...(!pc.autonomous
       ? [
           askBinding(
             'ask',
-            'Asks the user up to four multiple-choice questions and waits. Only for choices that change the work and that neither the request nor the files settle.',
+            `Ask user 1–4 MCQs and wait. Only when neither request nor files settle a material choice.`,
           ),
         ]
       : []),
@@ -1257,7 +1498,7 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
       ? [
           {
             def: planTool,
-            spec: { name: 'present_plan', description: 'In plan mode: shows your finished plan (markdown) to the user for approval.', parameters: obj({ plan: { type: 'string' }, steps: PLAN_STEPS }, ['plan']) },
+            spec: { name: 'present_plan', description: `Submit finished markdown plan (and ordered steps) for approval in plan mode.`, parameters: obj({ plan: { type: 'string' }, steps: PLAN_STEPS }, ['plan']) },
             normalize: (a: Record<string, unknown>) => ({ plan: str(a, 'plan'), steps: strs(a.steps) }),
           },
         ]
@@ -1268,13 +1509,62 @@ function favillaProfile(pc: ProfileContext): ToolBinding[] {
 
 export function buildTools(profile: ToolProfileName, pc: ProfileContext): ToolBinding[] {
   const built = profile === 'favilla' ? favillaProfile(pc) : profile === 'codex' ? codexProfile(pc) : claudeProfile(pc);
-  if (pc.role === 'main') built.push(goalBinding(), reviewBinding(), briefBinding(), rememberBinding(), recallBinding());
+  if (pc.role === 'main') {
+    built.push(goalBinding(), reviewBinding(), briefBinding());
+    if (!pc.autonomous) built.push(rememberBinding());
+    built.push(recallBinding());
+    if (!pc.autonomous) built.push(checkpointBinding());
+  }
   // The main agent's tools from extensions, each where it asks to be (packages/core/extensions).
   const tools = pc.role === 'main' ? withExtensionTools(built) : built;
+  const shelled = pc.noShell ? tools.filter((t) => t.def !== shellTool && t.def !== jobTool) : tools;
   // Benchmarks run offline: a task's fix sits on its project's GitHub page, one fetch away.
-  const online = process.env.FAVILLA_WEB_FETCH === 'off' ? tools.filter((t) => t.def !== webFetchTool) : tools;
+  const online = process.env.FAVILLA_WEB_FETCH === 'off' ? shelled.filter((t) => t.def !== webFetchTool) : shelled;
   // FAVILLA_GOAL=off, for benchmarks that measure what the criteria tool is worth: no criteria tool and no meets on runs.
   return process.env.FAVILLA_GOAL === 'off' ? withoutGoal(online) : online;
+}
+
+export function useCheckpoint(input: Parameters<ToolContext['checkpoints']['model']['use']>[0], ctx: ToolContext) {
+  if (!ctx.checkpoints.canRestore) throw Error('Checkpoints are disabled.');
+  ctx.checkpoints.flushMark();
+  return ctx.checkpoints.model.use(input, {
+    cwd: ctx.cwd, turn: ctx.turn, signal: ctx.signal,
+    message: turn => ctx.history?.().find(m => m.turn === turn && m.origin === 'user')?.id ?? null,
+    blocked: file => ctx.mayChange?.(file) ?? null, others: since => ctx.checkpoints.otherWrites(since),
+    capture: file => ctx.checkpoints.capture(ctx.turn, file), forget: file => ctx.files.afterRestore(file),
+  });
+}
+
+function checkpointBinding(): ToolBinding {
+  return {
+    spec: { name: 'checkpoint', description: 'Session file undo: list, create before risky edits, diff, or restore (omit paths for all; pass paths + force: true to overwrite unverified changes). Git remains authoritative.',
+      parameters: obj({ action: { type: 'string', enum: ['list', 'create', 'diff', 'restore'] }, point: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } }, force: { type: 'boolean' } }, ['action']) },
+    normalize(a) {
+      for (const k of Object.keys(a)) if (!['action', 'point', 'paths', 'force'].includes(k)) throw new ToolInputError(`Unknown checkpoint parameter "${k}".`);
+      const action = str(a, 'action');
+      if (!['create', 'diff', 'list', 'restore'].includes(action!)) return invalid('action', 'list, create, diff or restore', action);
+      const targeted = action === 'diff' || action === 'restore';
+      const point = str(a, 'point', targeted), paths = arrayOption(a.paths, 'paths');
+      if (!targeted && (point || paths) || a.force !== undefined && (action !== 'restore' || typeof a.force !== 'boolean')) throw new ToolInputError('Unexpected checkpoint arguments for this action.');
+      if (paths && (!paths.length || !paths.every(p => typeof p === 'string' && p))) return invalid('paths', 'a nonempty list of relative file names', paths);
+      if (a.force && !paths) throw new ToolInputError('Name the paths to overwrite.');
+      return { action, point, paths, force: a.force };
+    },
+    def: { kind: 'edit', readOnly: false, title: i => `Checkpoint: ${i.action}`, async execute(input, ctx) {
+      if (input.action === 'restore' && ctx.config.guard?.mode !== 'off') {
+        if (ctx.config.guard?.mode === 'block' || !ctx.confirm) throw Error('Restore was not approved.');
+        const decision = await ctx.confirm({
+          title: 'Restore files', detail: `${input.point}: ${input.paths?.join(', ') ?? 'all changed files'}`,
+          reason: input.force ? 'Overwrite the selected changes, including other writers.' : 'Restore verified session writes.',
+          rule: input.force ? 'checkpoint:force' : 'checkpoint:restore',
+        });
+        if (decision !== 'allow' && decision !== 'allow_session') throw Error('Restore was not approved.');
+      }
+      const result = await useCheckpoint(input, ctx);
+      return { content: JSON.stringify(result), ...(result.changes && { display: { kind: 'diff' as const, files: result.changes } }),
+        ...(result.undoPoint && { restore: { point: result.point, pointAt: result.pointAt, undoPoint: result.undoPoint, restored: result.restored, skipped: result.skipped } }) };
+    } },
+  };
 }
 
 function withoutGoal(tools: ToolBinding[]): ToolBinding[] {

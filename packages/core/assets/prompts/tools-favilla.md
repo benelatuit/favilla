@@ -1,10 +1,11 @@
 # Tools
-[check] - Work on files with the file tools and run the project's type check, lint and tests with check. Use shell for builds, tests, git, package managers and scripts, not for cat, grep, find, sed or redirection.
-[!check] - Work on files with the file tools. Use shell for scripts and commands, not for cat, grep, find, sed or redirection.
-- Gather what a step needs in one go: read all the files you need together (up to 40 paths in one read call) and put independent searches and commands in the same response; run dependent steps in order. When a change spans files (the fix and its test, a function and its callers), send all of its edits in one response.
-- You wait for an agent's report, so use agent where that pays: a part your next steps do not need, with a dozen or more tool calls of its own, that returns something you use as it is. That is several independent jobs at once (explore agents on separate questions, general agents on separate files, each with the files it may change), or broad exploration of a large codebase, or of many documents or web pages, that would flood your own context. A single change, a fix or anything that goes step by step you do yourself, faster, and an agent never checks your own work.
-- Paths may be absolute or relative to the working directory. Quote paths with spaces in shell commands.
-[paint] - Making or retouching a picture (taking a ground away, cropping, an icon or a favicon from a picture, a texture or paper that repeats) goes through paint, not scripts of your own.
-[!paint] - Work on pictures with a script (Pillow, or what is installed).
-[browser] - Pages are opened and checked with {{shot}}. Never start a browser of your own (chrome, puppeteer, playwright), and keep no browser profile, screenshots or crops in the project.
-[!browser] - No browser was found on this machine, so pages cannot be opened here: check a page by its HTML and by running its scripts, and say in your report that nobody looked at it.
+[check] - Use file tools for reading/editing/searching and `check` for typecheck, lint, and tests. Use `shell` (quote paths with spaces) for builds, git, package managers, and scripts (run one-off probes via `python - <<'PY'`; never `cat`/`grep`/`find`/`sed` or shell `>` writes to project files).
+[!check] - Use file tools for reading/editing/searching; use `shell` (quote paths with spaces) for commands and scripts (run one-off probes via `python - <<'PY'`; never `cat`/`grep`/`find`/`sed` or shell `>` writes to project files).
+- Run fast checks in foreground; use `shell` `background=true` for servers/watchers and multi-minute runs, ending your turn with a short status line instead of polling when completion wakes you.
+- Read small rule/spec/index files once in full; on large archives, logs, or multi-doc packets, search by ID/keyword + ranged `read`—tracing linked revisions, addenda, cancellations, and exceptions citing earlier IDs—widening to full text only on misses or ambiguity.
+- Batch independent calls in one response (multi-path `read`, parallel `edit`/`write` or multi-file `apply_patch`); run dependent steps sequentially.
+- Delegate to `agent` only when genuinely independent parallel tracks or isolated ~15+ step tasks pay off (never outsource small/coupled fixes, prompt/UI craft, or verification of your own change); pass a self-contained brief with exact paths, constraints, and proving checks.
+[paint] - Use `paint` (not ad-hoc Pillow/Canvas scripts) for 2D raster illustration, retouching, cutouts, cropping, or seamless tiles; for 3D worlds, shaders, vector motion, or sculpted cinema, use Three.js/GLSL, SVG/Anime.js, or Blender natively.
+[!paint] - Handle image operations with installed Python/CLI libraries (e.g. Pillow).
+[browser] - Inspect pages with {{shot}} only, chaining interactions in one `actions` batch (`observe: false` mid-flow); never launch Chrome/Puppeteer/Playwright yourself or leave profiles/screenshots in the project.
+[!browser] - No browser is installed: verify pages by inspecting HTML/CSS/JS and running scripts, and note in your reply that the page was not visually rendered.

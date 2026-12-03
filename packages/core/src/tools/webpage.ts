@@ -50,6 +50,24 @@ export class PageError extends Error {
   }
 }
 
+export class PageRefusal extends PageError {
+  constructor(readonly address: string, status: number, bytes: number, readonly waitSec?: number, readonly challenge = false) {
+    const host = new URL(address).hostname;
+    super(status === 429
+      ? `Host ${host} is temporarily rate-limited (HTTP 429); wait ~${waitSec}s before retrying this host, or read from another source meanwhile.`
+      : `Request to this URL (${address}) was refused (HTTP ${status}); do not retry this exact URL. Other pages on ${host} or public catalogs may still be readable.`, status, bytes);
+  }
+}
+
+function refusalError(res: Response, address: string, bytes: number, challenge = false) {
+  if (res.status === 429) {
+    const retry = res.headers.get('retry-after') ?? '';
+    const sec = /^\d+$/.test(retry) ? Number(retry) : Math.ceil((Date.parse(retry) - Date.now()) / 1000);
+    return new PageRefusal(address, 429, bytes, Math.max(60, Number.isFinite(sec) ? sec : 0));
+  }
+  if ([403, 412].includes(res.status)) return new PageRefusal(address, res.status, bytes, undefined, challenge);
+}
+
 export interface ReadOptions {
   signal: AbortSignal;
   proxy: string | false;
@@ -57,6 +75,10 @@ export interface ReadOptions {
   browser?: () => BrowserSession | null;
   /** Per request. */
   timeoutMs?: number;
+  /** Automatic directory traversal reads the linked document itself, without redirects or API fallbacks. */
+  linkedDocument?: boolean;
+  /** Catalog evidence must stay public, without credentials or browser fallback. */
+  publicCatalog?: boolean;
 }
 
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
@@ -74,8 +96,20 @@ export async function readPage(address: string, o: ReadOptions): Promise<Page> {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new PageError(`Only http and https pages can be read: ${address}`);
   if (url.protocol === 'http:' && !isLocal(url.hostname)) url.protocol = 'https:';
+  if (o.publicCatalog) {
+    const prior = recall(`public:${url.href}`);
+    if (prior) return prior;
+    const run = github(url);
+    if (run) {
+      const page = await run(o);
+      if (page) return keep(`public:${url.href}`, page);
+      throw new PageError('No public repository document');
+    }
+    return keep(`public:${url.href}`, await readDocument(url, { ...o, linkedDocument: true, browser: undefined }));
+  }
   const hit = recall(url.href);
-  if (hit) return hit;
+  if (hit && (!o.linkedDocument || hit.url === url.href)) return hit;
+  if (o.linkedDocument) return keep(url.href, await readDocument(url, o));
   for (const site of SITES) {
     const run = site(url);
     if (!run) continue;
@@ -84,6 +118,7 @@ export async function readPage(address: string, o: ReadOptions): Promise<Page> {
       if (page) return keep(url.href, page);
     } catch (e) {
       if (o.signal.aborted) throw e;
+      if (e instanceof PageRefusal && e.status === 429 && new URL(e.address).hostname === url.hostname) throw e;
       // The API refused (rate limit, unknown id): the page itself below.
     }
   }
@@ -114,6 +149,11 @@ function keep(asked: string, page: Page): Page {
   return page;
 }
 
+/** A lookup that returned the actual text should not fetch the same manual again to quote it. */
+export function rememberCatalogText(url: string, markdown: string, bytes: number) {
+  keep(`public:${url}`, { url, markdown, bytes, via: 'text', status: 200 });
+}
+
 /** Forget kept pages (tests). */
 export function forgetPages(): void {
   kept.clear();
@@ -121,7 +161,7 @@ export function forgetPages(): void {
 
 // ── the page itself ─────────────────────────────────────────────────────────
 
-async function readBody(res: Response, max: number): Promise<Buffer> {
+export async function readBody(res: Response, max: number): Promise<Buffer> {
   if (!res.body) return Buffer.alloc(0);
   const reader = res.body.getReader();
   const chunks: Buffer[] = [];
@@ -157,8 +197,9 @@ async function readDocument(url: URL, o: ReadOptions): Promise<Page> {
   try {
     ({ res, buf } = await once(async () => {
       const r = await http(url.href, {
+        redirect: o.linkedDocument ? 'error' : undefined,
         headers: {
-          'User-Agent': BROWSER_UA,
+          'User-Agent': o.publicCatalog ? 'Favilla/1.0 (public source lookup)' : BROWSER_UA,
           // Markdown first: sites that serve it to agents (Cloudflare's markdown for agents, docs sites) send it.
           Accept: 'text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.9, text/plain;q=0.8, application/pdf;q=0.7, */*;q=0.5',
           'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
@@ -177,6 +218,9 @@ async function readDocument(url: URL, o: ReadOptions): Promise<Page> {
   }
   const type = (res.headers.get('content-type') ?? '').toLowerCase();
   const final = res.url || url.href;
+  const refusal = refusalError(res, final, buf.length, res.status === 403 && botCheck(200, buf.subarray(0, 40000).toString()));
+  if (refusal && (o.publicCatalog || res.status !== 403 || !o.browser || !type.includes('html'))) throw refusal;
+  if (o.publicCatalog && !res.ok) throw new PageError(`HTTP ${res.status} from ${final}`, res.status, buf.length);
   if (type.includes('application/pdf') || buf.subarray(0, 5).toString('latin1') === '%PDF-') return pdfPage(buf, final, res.status);
   if (/^(image|audio|video|font)\/|octet-stream|zip|x-tar|x-7z/.test(type)) {
     throw new PageError(`${final} is ${type || 'binary data'} (${buf.length} bytes); only pages, text and PDFs can be read.`, res.status, buf.length);
@@ -193,6 +237,7 @@ async function readDocument(url: URL, o: ReadOptions): Promise<Page> {
     if (shown && shown.markdown.length > (page?.markdown.length ?? 0)) return shown;
   }
   if (page) return thin ? { ...page, partial: true } : page;
+  if (refusal) throw refusal;
   throw new PageError(
     `${final} answered ${res.status} with a bot check${o.browser ? ', and the browser could not get past it either' : ''}. Open it with the browser tool, or find the same content elsewhere.`,
     res.status,
@@ -281,6 +326,7 @@ async function pdfPage(buf: Buffer, url: string, status: number): Promise<Page> 
 interface El {
   nodeName: string;
   getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
   parentNode: El | null;
   children: ArrayLike<El>;
   innerHTML: string;
@@ -295,6 +341,17 @@ interface El {
 const CHROME = 'nav, aside, footer, dialog, form, button, [role=navigation], [role=complementary], [role=search], [role=contentinfo], [aria-hidden=true]';
 
 const textLength = (s?: string | null) => (s ?? '').replace(/\s+/g, ' ').trim().length;
+
+/** Readability treats small headerless tables with links as navigation. Repeated label/value rows are data. */
+function markFieldTables(document: El): void {
+  for (const table of Array.from(document.querySelectorAll('table:not([summary])'))) {
+    const rows = Array.from(table.querySelectorAll('tr'));
+    if (rows.length < 2 || rows.length > 5) continue;
+    if (rows.every(r => r.children.length === 2 && /^.{1,60}[:：]$/u.test(r.children[0].textContent?.trim() ?? '') && textLength(r.children[1].textContent) > 0)) {
+      table.setAttribute('summary', 'Fields and values');
+    }
+  }
+}
 
 /** The page's main element (the largest when there are several) without its navigation, and how much text it holds. */
 function mainPart(document: El): { html: string; length: number } | undefined {
@@ -320,6 +377,7 @@ export function fromHtml(html: string, url: string, status = 200, bytes = html.l
   for (const el of Array.from((document as unknown as El).querySelectorAll('script, style, noscript, template'))) el.remove();
   // Measured before Readability, which takes the document apart as it reads.
   const main = mainPart(document as unknown as El);
+  if (/<table\b/i.test(html)) markFieldTables(document as unknown as El);
   let article: ReturnType<Readability['parse']> = null;
   try {
     article = new Readability(document as unknown as ConstructorParameters<typeof Readability>[0], { charThreshold: 400, keepClasses: true }).parse();
@@ -642,7 +700,10 @@ export function pageText(page: Page, opts: { start?: number; maxChars: number })
   const md = page.markdown;
   const total = md.length;
   let from = Math.max(0, Math.min(total, Math.floor(opts.start ?? 0)));
-  if (from > 0) from = md.lastIndexOf('\n', from - 1) + 1;
+  if (from > 0 && from < total) {
+    const line = md.lastIndexOf('\n', from - 1) + 1;
+    if (from - line < opts.maxChars * 0.5) from = line;
+  }
   let to = Math.min(total, from + opts.maxChars);
   if (to < total) {
     const cut = md.lastIndexOf('\n\n', to);
@@ -666,13 +727,13 @@ type Site = (u: URL) => ((o: ReadOptions) => Promise<Page | null>) | null;
 
 async function apiText(url: string, o: ReadOptions, accept = 'application/json'): Promise<string> {
   const headers: Record<string, string> = { 'User-Agent': 'Favilla', Accept: accept };
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  const token = !o.publicCatalog && (process.env.GITHUB_TOKEN || process.env.GH_TOKEN);
   // A GitHub token from the environment goes to GitHub's API only: more requests per hour, private repos.
   if (token && new URL(url).hostname === 'api.github.com') headers.Authorization = `Bearer ${token}`;
   return once(async () => {
-    const res = await http(url, { headers, signal: AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs ?? 20_000)]), proxy: o.proxy });
+    const res = await http(url, { headers, signal: AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs ?? 20_000)]), proxy: o.proxy, redirect: o.publicCatalog ? 'error' : undefined });
     const text = (await readBody(res, MAX_BYTES)).toString('utf8');
-    if (!res.ok) throw new PageError(`HTTP ${res.status} from ${url}`, res.status);
+    if (!res.ok) throw refusalError(res, res.url || url, Buffer.byteLength(text)) ?? new PageError(`HTTP ${res.status} from ${url}`, res.status);
     return text;
   }, o.signal);
 }

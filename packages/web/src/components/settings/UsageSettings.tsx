@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api';
 import { count, fill, resolveLang, useT } from '../../lib/i18n';
 import { actions, setUi, useStore } from '../../lib/store';
-import { folderName } from '../../lib/format';
+import { errorText, folderName } from '../../lib/format';
 import {
   add,
   bucketKeys,
@@ -121,7 +121,7 @@ export function UsageSettings() {
     const tz = zone();
     api<TokenStats>(`/usage?from=0${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`)
       .then(setStats)
-      .catch((e) => setError((e as Error).message))
+      .catch((e) => setError(errorText(e)))
       .finally(() => setLoading(false));
   }, []);
   useEffect(load, [load]);

@@ -88,6 +88,11 @@ describe('background commands in an open session', () => {
     const woke = s.messages.find((m) => m.origin === 'harness' && textOf(m).includes('ended with exit code 0'));
     expect(woke && textOf(woke)).toContain('built ok');
     expect(textOf(s.messages.at(-1)!)).toBe('The build printed built ok.');
+    const [job] = s.liveState().shellJobs;
+    expect(job).toMatchObject({ command: build, state: 'ended', exitCode: 0 });
+    rt.close(s.id);
+    const reopened = await rt.get(s.id);
+    expect(reopened.liveState().shellJobs[0]).toMatchObject({ callId: job.callId, command: build, state: 'previous', lastLine: 'built ok' });
   }, 30_000);
 
   it('keeps a job running at stop from waking the session, but keeps its report', async () => {
@@ -160,6 +165,8 @@ describe('background commands in an open session', () => {
     await new Promise((r) => setTimeout(r, 2500));
     expect(requests).toBe(before);
     expect(s.messages.some((m) => m.origin === 'harness' && textOf(m).includes('ended with exit code'))).toBe(false);
+    expect(s.messages.some((m) => m.origin === 'harness' && textOf(m).includes('Take it into account before you finish'))).toBe(false);
+    expect(s.messages.some((m) => m.parts.some((p) => p.type === 'text' && p.synthetic && !p.text.trim()))).toBe(false);
   }, 30_000);
 
   it('a wait in the foreground is turned away, with the way to wait instead', async () => {
@@ -170,8 +177,44 @@ describe('background commands in an open session', () => {
     expect(Date.now() - t0).toBeLessThan(15_000);
     const result = s.messages.flatMap((m) => m.parts).find((p) => p.type === 'tool_result' && p.name === 'shell') as { content: string; isError?: boolean };
     expect(result.isError).toBe(true);
-    expect(result.content).toMatch(/Not run: this command would wait 30 s in the foreground/);
+    expect(result.content).toMatch(/Not run: command sleeps\/loops >=10s in foreground/);
     expect(result.content).toMatch(/background: true/);
+  }, 30_000);
+
+  it('caps unkeyed job wait in an open session, refuses same-turn re-waiting immediately, and lets the turn pause without stall nudges', async () => {
+    const gate = 'finish-no-spin-job';
+    fs.rmSync(path.join(project, gate), { force: true });
+    const slowCmd = `node -e "const fs = require('node:fs'); for (let i = 1; i <= 50; i++) console.log('line ' + i); const timer = setInterval(() => { if (fs.existsSync('${gate}')) { clearInterval(timer); console.log('FINAL_SUM=42'); } }, 30);"`;
+    plan = [
+      { call: { name: 'shell', args: { command: slowCmd, background: true } } },
+      { call: { name: 'job', args: { id: 'job_1', action: 'wait', timeout_ms: 60_000 } } },
+      { call: { name: 'job', args: { id: 'job_1', action: 'wait', timeout_ms: 60_000 } } },
+      { text: '评测已在后台运行（job_1），完成后我接着读取结果汇总。' },
+    ];
+    const s = await rt.start({ cwd: project, interactive: true });
+    const t0 = Date.now();
+    await s.send('跑一下评测并汇总结果。');
+    // 1.5s initial shell peek + 2s capped first wait + 0ms second wait << 15s (not 120s).
+    expect(Date.now() - t0).toBeLessThan(12_000);
+    const jobResults = s.messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_result' && p.name === 'job') as { content: string; durationMs?: number }[];
+    expect(jobResults).toHaveLength(2);
+    expect(jobResults[0].content).toMatch(/still running after 2 s.*do not wait or poll again/);
+    expect(jobResults[1].content).toMatch(/already waited in this turn/);
+    expect(jobResults[1].durationMs ?? 0).toBeLessThan(500);
+    // Pausing with "完成后我接着..." while job_1 runs must NOT trigger stallNudged.
+    expect(s.messages.some((m) => m.origin === 'harness' && textOf(m).includes('Do the next step yourself now'))).toBe(false);
+
+    // Now finish the background job: wakeup includes full output log note (>40 lines) and wakes for completion turn.
+    plan = [{ text: '评测完成，FINAL_SUM=42。要不要我顺便把结果归档？' }];
+    fs.writeFileSync(path.join(project, gate), '1');
+    await until(() => s.messages.some((m) => m.role === 'assistant' && textOf(m).includes('FINAL_SUM=42')));
+    const woke = s.messages.find((m) => m.origin === 'harness' && textOf(m).includes('ended with exit code 0'));
+    expect(woke && textOf(woke)).toContain('full output log:');
+    expect(woke && textOf(woke)).toContain('FINAL_SUM=42');
+    // Wake turn finished cleanly without inheriting previous turn's tool calls or sending extra continue nudges.
+    expect(s.messages.some((m) => m.origin === 'harness' && textOf(m).includes('Do the next step yourself now'))).toBe(false);
+    expect(s.messages.some((m) => m.origin === 'harness' && textOf(m).includes('Take it into account before you finish'))).toBe(false);
+    fs.rmSync(path.join(project, gate), { force: true });
   }, 30_000);
 });
 
@@ -228,6 +271,22 @@ describe('background commands in a headless run', () => {
 });
 
 describe('what counts as a wait in the foreground', () => {
+  it('ignores literal scripts and comments, and counts a pause only in its enclosing loop', () => {
+    const node = "node <<'JS'\nfor (const x of xs) { while (x.next()) log(x) }\nfor await (const x of xs) log(x)\nJS";
+    expect(foregroundWait(`${node}\nsleep 1`, 'bash')).toBe(1);
+    expect(foregroundWait('echo "while true; do sleep 1; done" # sleep 50', 'bash')).toBe(0);
+    expect(foregroundWait('while ! curl localhost; do sleep 2; done', 'bash')).toBe(Infinity);
+    expect(foregroundWait('for i in 1 2 3; do sleep 5; done', 'bash')).toBe(Infinity);
+    expect(foregroundWait('sleep 3; while ready; do true; done; sleep 1', 'sh')).toBe(4);
+    expect(foregroundWait('sleep 4; sleep 4; sleep 4', 'bash')).toBe(12);
+    expect(foregroundWait('while ($true) { Start-Sleep 1 }', 'powershell')).toBe(Infinity);
+    expect(foregroundWait('foreach ($x in $xs) { if ($x) { Write-Output $x } }; Start-Sleep 1', 'pwsh')).toBe(1);
+    expect(foregroundWait('do { Start-Sleep 2 } while ($true)', 'pwsh')).toBe(Infinity);
+    expect(foregroundWait('for /l %i in (1,1,3) do (echo %i & timeout /t 2)', 'cmd')).toBe(Infinity);
+    expect(foregroundWait('for /l %i in (1,1,3) do echo %i & timeout /t 1', 'cmd')).toBe(1);
+    expect(foregroundWait('node <<EOF\nwhile (x) sleep 2', 'bash')).toBe(Infinity);
+    expect(foregroundWait('bash -c \"sleep 12\"', 'bash')).toBe(12);
+  });
   it('adds up the pauses of the shells it knows, and a pause in a loop is a wait of unknown length', () => {
     expect(foregroundWait('sleep 30')).toBe(30);
     expect(foregroundWait('npm start & sleep 2 && curl localhost:3000')).toBe(2);

@@ -22,13 +22,14 @@ export class AnthropicAdapter implements ProviderAdapter {
     const cacheKey = JSON.stringify([id, key, baseUrl, proxy, headers]);
     let c = this.clients.get(cacheKey);
     if (!c) {
+      const oauth = key?.startsWith('sk-ant-oat');
       c = new Anthropic({
-        ...(key ? { apiKey: key } : {}),
+        ...(key ? (oauth ? { authToken: key, apiKey: null } : { apiKey: key }) : {}),
         baseURL: call.provider.baseUrl || undefined,
         fetch: proxiedFetch(call.provider.proxy),
         maxRetries: 0,
         timeout: 20 * 60_000,
-        defaultHeaders: call.provider.headers,
+        defaultHeaders: { ...call.provider.headers, ...(oauth ? { 'anthropic-beta': 'oauth-2025-04-20' } : {}) },
       });
       this.clients.set(cacheKey, c);
     }
@@ -50,11 +51,12 @@ export class AnthropicAdapter implements ProviderAdapter {
   private async run(call: ProviderCall, emit: (e: StreamEvent) => void, stripThinking: boolean): Promise<ProviderResult> {
     const { model } = call;
     const key = call.provider.keys[0];
-    const client = await this.client(call, key);
+    const cached = await this.client(call, key);
+    const client = call.onRequestSent ? cached.withOptions({ fetch: proxiedFetch(call.provider.proxy, call.onRequestSent) }) : cached;
     const betas: string[] = [];
     const body: Record<string, unknown> = {
       model: model.id,
-      max_tokens: call.maxOutputTokens,
+      max_tokens: call.maxOutputTokens ?? model.maxOutput,
       system: [{ type: 'text', text: call.system, ...(call.system ? { cache_control: { type: 'ephemeral' } } : {}) }],
       messages: toAnthropicMessages(call.messages, call.provider.id, stripThinking, model.vision),
       cache_control: { type: 'ephemeral' },
@@ -195,15 +197,18 @@ export function thinksAt(model: ProviderCall['model'], effort: ProviderCall['eff
   return effort !== 'off' || ((model.quirks.anthropicThinking ?? 'adaptive') !== 'budget' && !model.efforts.includes('off'));
 }
 
+export function manualThinkingBudget(effort: ProviderCall['effort']): number {
+  return { minimal: 2048, low: 4096, medium: 10_000, high: 24_000, xhigh: 32_000, max: 48_000, ultra: 48_000, off: 0 }[effort];
+}
+
 function applyThinking(body: Record<string, unknown>, call: ProviderCall): void {
   const { model, effort } = call;
   const style = model.quirks.anthropicThinking ?? 'adaptive';
   if (style === 'budget') {
-    if (effort === 'off') return;
-    const budget = { minimal: 2048, low: 4096, medium: 10_000, high: 24_000, xhigh: 32_000, max: 48_000, ultra: 48_000, off: 0 }[effort];
-    const maxTokens = Math.max(call.maxOutputTokens, budget + 8192);
-    body.max_tokens = Math.min(maxTokens, model.maxOutput);
-    body.thinking = { type: 'enabled', budget_tokens: Math.min(budget, (body.max_tokens as number) - 4096) };
+    const maxTokens = body.max_tokens as number;
+    if (effort === 'off' || maxTokens <= 1024) return;
+    const budget = manualThinkingBudget(effort);
+    body.thinking = { type: 'enabled', budget_tokens: Math.min(budget, Math.max(1024, maxTokens - 4096)) };
     return;
   }
   if (effort === 'off' && model.efforts.includes('off')) {

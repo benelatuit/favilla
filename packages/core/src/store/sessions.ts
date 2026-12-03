@@ -13,9 +13,12 @@ import { debug } from '../util/log';
 import type { ActivePreset } from '../prompt/preset';
 import { BlobStore, blobIds } from './blobs';
 import { SessionLocks } from './locks';
-import { blobRefs, forDisk, fromDisk, release, repack, withImages } from './pack';
-import { KeyStoreUnavailable, openLines, seal, SealError, sealLine, sealLines, unseal } from './seal';
+import { blobRefs, forDisk, fromDisk, release, repack, withImages, withImagesAsync } from './pack';
+import { rawLines } from './jsonl';
+import { KeyStoreUnavailable, openLines as unsealLinesFast, seal, SealError, sealLine, sealLines, unseal } from './seal';
 import { timedSync } from '../util/slow';
+import { messageSnippet } from './session-search';
+import { branchLineageChanges } from './branch-lineage';
 
 /** How long a write of the index waits its turn, and how old a lock has to be to count as left behind. */
 const LOCK_WAIT_MS = 1500;
@@ -68,10 +71,26 @@ export interface IndexEntry {
 }
 
 type Index = Record<string, IndexEntry>;
+type Delta = { op: 'put'; id: string } & IndexEntry | { op: 'del'; id: string };
+
+/** Only newline-terminated journal records have been published. */
+function replay(index: Index, journal: Buffer): Index {
+  const end = journal.lastIndexOf(10) + 1;
+  for (const line of rawLines(unsealLinesFast(journal.toString('utf8', 0, end)))) {
+    if (!line) continue;
+    const d: Delta = JSON.parse(line);
+    if (typeof d?.id !== 'string') throw new Error('Invalid session index delta');
+    if (d.op === 'del') delete index[d.id];
+    else if (d.op === 'put' && typeof d.slug === 'string' && d.meta?.id === d.id && typeof d.meta.cwd === 'string')
+      index[d.id] = { slug: d.slug, meta: sessionMeta(d.meta) };
+    else throw new Error('Invalid session index delta');
+  }
+  return index;
+}
 
 function recoverMeta(text: string | null, id: string): SessionMeta | undefined {
   let meta: SessionMeta | undefined;
-  for (const raw of text?.split('\n') ?? []) {
+  for (const raw of rawLines(text ?? '')) {
     if (!raw.startsWith('{"t":"session"') && !raw.startsWith('{"t":"meta"')) continue;
     const line = parseLine(raw);
     if (line?.t !== 'session' && line?.t !== 'meta') continue;
@@ -101,11 +120,23 @@ function parseLine(raw: string): Line | null {
 
 /** The session a branch's file reads its history from, if it is a branch (the `base` line, near its top). */
 function baseOf(text: string): string | undefined {
-  const at = text.indexOf('\n{"t":"base"');
-  if (at < 0) return undefined;
-  const end = text.indexOf('\n', at + 1);
-  const line = parseLine(text.slice(at + 1, end < 0 ? undefined : end));
+  const marker = '{"t":"base"';
+  const offset = text.startsWith(marker) ? -1 : text.indexOf('\n' + marker);
+  if (offset < 0 && !text.startsWith(marker)) return undefined;
+  const at = offset + 1;
+  const end = text.indexOf('\n', at);
+  const line = parseLine(text.slice(at, end < 0 ? undefined : end));
   return line?.t === 'base' ? line.id : undefined;
+}
+
+async function baseSources(text: string, read: (id: string) => Promise<string | null>) {
+  const sources = new Map<string, string | null>();
+  for (let id = baseOf(text); id && !sources.has(id) && sources.size < 16;) {
+    const source = await read(id);
+    sources.set(id, source);
+    id = source ? baseOf(source) : undefined;
+  }
+  return (id: string) => sources.get(id) ?? null;
 }
 
 const brotli = promisify(zlib.brotliCompress);
@@ -164,7 +195,13 @@ export class SessionStore {
   private index: Index | null = null;
   private indexTimer: NodeJS.Timeout | null = null;
   /** The index file this process read, even if the clock gives its replacement the same timestamp. */
-  private indexStamp = '';
+  private indexStamp?: string;
+  private lastStatCheck = -Infinity;
+  private viewsVersion = 0;
+  private views?: ReturnType<SessionStore['buildViews']>;
+  private ensuredDirs = new Set<string>();
+  private hotReady = new Map<string, string>();
+  private journalSize?: { stamp: string; bytes: number; count: number };
   /** Entries this process changed or removed since its last write, merged into whatever is on disk. */
   private dirty = new Set<string>();
   private removed = new Set<string>();
@@ -175,9 +212,9 @@ export class SessionStore {
   readonly locks: SessionLocks;
 
   /** `blobs` for a store of another Favilla folder, whose blobs sit beside its sessions rather than in them. */
-  constructor(readonly root = appPath('sessions'), blobs?: BlobStore) {
+  constructor(readonly root = appPath('sessions'), blobs?: BlobStore, private readonly onBranchChange?: (meta: SessionMeta) => void) {
     this.blobs = blobs ?? new BlobStore(root === appPath('sessions') ? appPath('blobs') : path.join(root, 'blobs'));
-    this.locks = new SessionLocks(root);
+    this.locks = new SessionLocks(root, id => this.hotReady.delete(id));
   }
 
   private indexFile(): string {
@@ -185,7 +222,7 @@ export class SessionStore {
   }
 
   /** Raw bytes for malformed JSON. An I/O error or a missing key must never count as corruption. */
-  private readIndexFile(): Index | Buffer | null {
+  private readSnapshot(): Index | Buffer | null {
     for (let tries = 0; ; tries++) {
       let raw: Buffer;
       let text: string;
@@ -196,7 +233,7 @@ export class SessionStore {
         text = plain.toString('utf8');
       } catch (e) {
         if (e instanceof KeyStoreUnavailable) throw e;
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return Object.create(null);
         if (e instanceof SealError || tries >= 5) return null;
         pauseSync(20);
         continue;
@@ -206,11 +243,43 @@ export class SessionStore {
         if (!index || typeof index !== 'object' || Array.isArray(index)) return raw;
         const entries = Object.entries(index);
         if (entries.some(([id, entry]) => typeof entry?.slug !== 'string' || entry.meta?.id !== id || typeof entry.meta.cwd !== 'string')) return raw;
-        return Object.fromEntries(entries.map(([id, { slug, meta }]) => [id, { slug, meta: sessionMeta(meta) }]));
+        const result: Index = Object.create(null);
+        for (const [id, { slug, meta }] of entries) result[id] = { slug, meta: sessionMeta(meta) };
+        return result;
       } catch {
         return raw;
       }
     }
+  }
+
+  private journalFile(): string {
+    return path.join(this.root, 'index.journal.jsonl');
+  }
+
+  private readJournal(): Buffer {
+    try {
+      return fs.readFileSync(this.journalFile());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Buffer.alloc(0);
+      throw error;
+    }
+  }
+
+  private readIndexFile(): Index | Buffer | null {
+    // A compactor may replace the snapshot and retire its journal between the two reads.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const stamp = this.indexFileStamp();
+      const snapshot = this.readSnapshot();
+      if (!snapshot || Buffer.isBuffer(snapshot)) return snapshot;
+      try {
+        const result = replay(snapshot, this.readJournal());
+        if (stamp === this.indexFileStamp()) return result;
+      } catch (error) {
+        if (error instanceof KeyStoreUnavailable) throw error;
+        return null;
+      }
+    }
+    return null;
   }
 
   /** A healthy index is read directly. Only a writer holding its lock can put back a damaged one. */
@@ -221,8 +290,8 @@ export class SessionStore {
         try {
           const disk = this.readIndexFile();
           if (!Buffer.isBuffer(disk)) return disk;
-          const index = this.rebuildIndex(disk);
-          this.putIndex(index);
+          const index = replay(this.rebuildIndex(disk), this.readJournal());
+          this.foldJournal(index);
           return index;
         } catch (e) {
           debug('store', 'index not rebuilt', String(e));
@@ -257,6 +326,11 @@ export class SessionStore {
     writeFileAtomic(this.indexFile(), seal(Buffer.from(JSON.stringify(index), 'utf8')));
   }
 
+  private foldJournal(index: Index): void {
+    this.putIndex(index);
+    fs.rmSync(this.journalFile(), { force: true });
+  }
+
   /** One process at a time reads, merges and writes the index: two doing it together lose each other's sessions. */
   private tryIndexLock(): (() => void) | undefined {
     const lock = `${this.indexFile()}.lock`;
@@ -274,26 +348,32 @@ export class SessionStore {
   }
 
   private indexFileStamp(): string {
-    try {
-      const s = fs.statSync(this.indexFile(), { bigint: true });
-      return `${s.ino}:${s.mtimeNs}:${s.size}`;
-    } catch {
-      return '';
-    }
+    const stamp = (file: string) => {
+      const s = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+      return s ? `${s.ino}:${s.mtimeNs}:${s.size}` : '';
+    };
+    return `${stamp(this.indexFile())}/${stamp(this.journalFile())}`;
   }
 
   /** The index; re-read when another process (the CLI, another window) has written it, keeping this process's changes. */
   private loadIndex(): Record<string, IndexEntry> {
+    const now = performance.now();
+    if (this.index && now - this.lastStatCheck < 150) return this.index;
+    this.lastStatCheck = now;
     const stamp = this.indexFileStamp();
     if (this.index && stamp === this.indexStamp) return this.index;
     const read = this.readIndexFile();
     const disk = Buffer.isBuffer(read) ? this.repairIndex() : read;
-    if (!disk) return (this.index ??= {});
+    if (!disk) {
+      this.indexStamp = undefined;
+      return (this.index ??= Object.create(null) as Index);
+    }
     if (this.index) {
       for (const id of this.dirty) if (this.index[id]) disk[id] = this.index[id];
       for (const id of this.removed) delete disk[id];
     }
     this.index = disk;
+    this.viewsVersion++;
     this.indexStamp = stamp;
     return disk;
   }
@@ -317,6 +397,7 @@ export class SessionStore {
   }
 
   private *indexWrites(again: boolean): Generator<void> {
+    this.lastStatCheck = -Infinity;
     if (again) this.loadIndex();
     if (!this.index || (!again && !this.dirty.size && !this.removed.size)) return;
     ensureDir(this.root);
@@ -334,15 +415,41 @@ export class SessionStore {
   private writeIndex(again: boolean, unlock: () => void): void {
     try {
       if (!this.index || (!again && !this.dirty.size && !this.removed.size)) return;
-      // Merge into what is on disk now, so sessions other processes added survive this write.
-      const read = this.readIndexFile();
-      if (!read) throw new Error('index unreadable');
-      const disk = Buffer.isBuffer(read) ? this.rebuildIndex(read) : read;
-      for (const id of this.dirty) if (this.index[id]) disk[id] = this.index[id];
-      for (const id of this.removed) delete disk[id];
-      this.putIndex(disk);
+      const stamp = this.indexFileStamp();
+      const known = this.journalSize;
+      const journal = !again && known?.stamp === stamp ? undefined : this.readJournal();
+      let disk = this.index;
+      let compact = again;
+      if (stamp !== this.indexStamp || again) {
+        const read = this.readSnapshot();
+        if (!read) throw new Error('Session index unreadable');
+        if (Buffer.isBuffer(read)) compact = true;
+        disk = replay(Buffer.isBuffer(read) ? this.rebuildIndex(read) : read, journal ?? this.readJournal());
+      }
+      const changes: Delta[] = [];
+      for (const id of this.dirty) if (this.index[id]) {
+        disk[id] = this.index[id];
+        changes.push({ op: 'put', id, ...disk[id] });
+      }
+      for (const id of this.removed) {
+        delete disk[id];
+        changes.push({ op: 'del', id });
+      }
+      const payload = changes.map(d => sealLine(JSON.stringify(d)) + '\n').join('');
+      const end = journal ? journal.lastIndexOf(10) + 1 : known!.bytes;
+      if (journal && end < journal.length) fs.truncateSync(this.journalFile(), end);
+      if (stamp.startsWith('/')) this.putIndex(Object.create(null));
+      if (payload) fs.appendFileSync(this.journalFile(), payload, { mode: 0o600 });
+      let count = changes.length + (journal ? 0 : known!.count);
+      if (journal) for (let at = journal.indexOf(10); at >= 0 && count < 64; at = journal.indexOf(10, at + 1)) count++;
+      const bytes = end + Buffer.byteLength(payload);
+      compact ||= count >= 64 || bytes > 64 * 1024;
+      if (compact) this.foldJournal(disk);
+      if (disk !== this.index) this.viewsVersion++;
       this.index = disk;
       this.indexStamp = this.indexFileStamp();
+      this.journalSize = { stamp: this.indexStamp, bytes: compact ? 0 : bytes, count: compact ? 0 : count };
+      this.lastStatCheck = -Infinity;
       this.dirty.clear();
       this.removed.clear();
     } catch (e) {
@@ -376,25 +483,27 @@ export class SessionStore {
 
   private appendHeld(meta: SessionMeta, line: Line): void {
     const f = this.file(meta);
-    ensureDir(path.dirname(f));
-    timedSync('session thawed', () => this.thaw(f));
+    const dir = path.dirname(f);
     try {
-      this.mendTail(f);
+      if (!this.ensuredDirs.has(dir)) {
+        ensureDir(dir);
+        this.ensuredDirs.add(dir);
+      }
+      if (this.hotReady.get(meta.id) !== f) {
+        timedSync('session thawed', () => this.thaw(f));
+        this.mendTail(f);
+      }
       fs.appendFileSync(f, `${sealLine(JSON.stringify(line))}\n`);
+      if (this.locks.owns(meta.id)) this.hotReady.set(meta.id, f);
     } catch (error) {
-      // A failed write can leave half a line even when this process is still running.
-      this.mended.delete(f);
+      this.ensuredDirs.delete(dir);
+      this.hotReady.delete(meta.id);
       throw error;
     }
   }
 
-  /** Files whose end this process has checked before writing to them. */
-  private mended = new Set<string>();
-
   /** A crash mid-write leaves a line without its end; the next line must not run into it and be lost with it. */
   private mendTail(f: string): void {
-    if (this.mended.has(f)) return;
-    this.mended.add(f);
     let last = 0x0a;
     try {
       const fd = fs.openSync(f, 'r');
@@ -405,8 +514,9 @@ export class SessionStore {
       } finally {
         fs.closeSync(fd);
       }
-    } catch {
-      return; // a new file
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
     }
     if (last !== 0x0a) fs.appendFileSync(f, '\n');
   }
@@ -437,7 +547,7 @@ export class SessionStore {
       }
     }
     try {
-      return openLines(text);
+      return unsealLinesFast(text);
     } catch (e) {
       if (e instanceof KeyStoreUnavailable) throw e;
       return null;
@@ -461,7 +571,7 @@ export class SessionStore {
       }
     }
     try {
-      return openLines(text);
+      return unsealLinesFast(text);
     } catch (e) {
       if (e instanceof KeyStoreUnavailable) throw e;
       return null;
@@ -477,7 +587,7 @@ export class SessionStore {
   /**
    * Compress a session file that is not being written: first repacked (see `repack`: what only an old
    * provider replay needed goes, and old long outputs are kept once, in the blob store), then Brotli with a
-   * 16 MB window, so repeats across the whole conversation shrink too. Compression runs on the thread pool;
+   * 4 MiB window to compress repeats across messages. Compression runs on the thread pool and
    * a file that grew meanwhile stays plain. Only publication holds the gate used by a new writer.
    */
   async freeze(id: string): Promise<boolean> {
@@ -488,15 +598,14 @@ export class SessionStore {
     let text: string;
     try {
       raw = await fsp.readFile(hot);
-      text = openLines(raw.toString('utf8'));
+      text = unsealLinesFast(raw.toString('utf8'));
     } catch {
       return false;
     }
     const lines = Buffer.from(await repack(text, this.blobs), 'utf8');
-    // The slowest setting packs about 7% tighter; worth it while a file takes at most a few seconds.
-    const quality = lines.length <= 4 * 1024 * 1024 ? 11 : 9;
+    const quality = lines.length <= 4 * 1024 * 1024 ? 6 : 5;
     const packed = await brotli(lines, {
-      params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality, [zlib.constants.BROTLI_PARAM_LGWIN]: 24, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: lines.length },
+      params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality, [zlib.constants.BROTLI_PARAM_LGWIN]: 22, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: lines.length },
     });
     const cold = this.coldFile(hot);
     // Two engines may prepare a pack of the same session, each from a different point in its history.
@@ -508,7 +617,7 @@ export class SessionStore {
           if (fs.statSync(hot).size !== raw.length) return false;
           fs.renameSync(tmp, cold);
           fs.rmSync(hot, { force: true });
-          this.mended.delete(hot);
+          this.hotReady.delete(id);
           return true;
         });
       } catch {
@@ -524,7 +633,6 @@ export class SessionStore {
    * or an older version's index race), so no conversation goes missing from the list.
    */
   async recoverOrphans(): Promise<number> {
-    const index = this.loadIndex();
     let n = 0;
     let slugs: string[];
     try {
@@ -540,16 +648,18 @@ export class SessionStore {
         continue;
       }
       for (const name of names) {
+        const index = this.loadIndex();
         const id = name.replace(/\.jsonl(\.br)?$/, '');
         if (id === name || index[id]) continue;
         const meta = recoverMeta(this.readSessionText(path.join(this.root, slug, `${id}.jsonl`)), id);
         if (!meta) continue;
         index[id] = { slug, meta };
         this.dirty.add(id);
+        this.viewsVersion++;
         n++;
       }
     }
-    if (n) this.flushIndex();
+    if (n) this.flushIndex(true);
     return n;
   }
 
@@ -583,7 +693,9 @@ export class SessionStore {
     }
     const live = new Set<string>();
     let logs = { removed: 0, freed: 0 };
+    this.lastStatCheck = -Infinity;
     const slugs = new Set(Object.values(this.loadIndex()).map((e) => e.slug));
+    if (this.indexStamp === undefined) return none;
     for (const slug of slugs) {
       const dir = path.join(this.root, slug);
       let names: string[];
@@ -596,8 +708,8 @@ export class SessionStore {
         const f = path.join(dir, name);
         try {
           // Sealed lines are opened first: the names of the blobs they keep are inside.
-          if (name.endsWith('.jsonl')) blobIds(openLines(await fsp.readFile(f, 'utf8'))).forEach((b) => live.add(b));
-          else if (name.endsWith('.jsonl.br')) blobIds(openLines((await unbrotli(unseal(await fsp.readFile(f)))).toString('utf8'))).forEach((b) => live.add(b));
+          if (name.endsWith('.jsonl')) blobIds(unsealLinesFast(await fsp.readFile(f, 'utf8'))).forEach((b) => live.add(b));
+          else if (name.endsWith('.jsonl.br')) blobIds(unsealLinesFast((await unbrotli(unseal(await fsp.readFile(f)))).toString('utf8'))).forEach((b) => live.add(b));
           else if (!name.includes('.')) {
             const index = path.join(f, 'checkpoints', 'index.jsonl');
             if (fs.existsSync(index)) blobIds(await fsp.readFile(index, 'utf8')).forEach((b) => live.add(b));
@@ -621,6 +733,7 @@ export class SessionStore {
   private saveEntry(meta: SessionMeta, line: Line): void {
     this.append(meta, line);
     this.loadIndex()[meta.id] = { slug: projectSlug(meta.cwd), meta };
+    this.viewsVersion++;
     this.dirty.add(meta.id);
     this.removed.delete(meta.id);
     this.saveIndexSoon();
@@ -648,10 +761,11 @@ export class SessionStore {
 
   /** A failed append can still have left a complete line (the newline or close was what failed). */
   messageSaved(meta: SessionMeta, id: string): boolean {
-    return this.readSessionText(this.file(meta))?.split('\n').some((raw) => {
+    for (const raw of rawLines(this.readSessionText(this.file(meta)) ?? '')) {
       const line = parseLine(raw);
-      return line?.t === 'msg' && line.m.id === id;
-    }) ?? false;
+      if (line?.t === 'msg' && line.m.id === id) return true;
+    }
+    return false;
   }
 
   saveCompaction(meta: SessionMeta, start: number): void {
@@ -665,9 +779,7 @@ export class SessionStore {
 
   /** Sessions that read this one's file as the history before their branch point. */
   private readers(id: string): string[] {
-    return Object.entries(this.loadIndex())
-      .filter(([, e]) => e.meta.base?.id === id)
-      .map(([rid]) => rid);
+    return this.indexViews().readersByBase.get(id) ?? [];
   }
 
   /** How many files reading this session's history goes through beyond its own (0 for a session that is no branch). */
@@ -697,6 +809,8 @@ export class SessionStore {
     const entry = this.loadIndex()[meta.id];
     if (entry) {
       entry.meta = meta;
+      this.dirty.add(meta.id);
+      this.viewsVersion++;
       this.saveIndexSoon();
     }
   }
@@ -720,6 +834,7 @@ export class SessionStore {
    * Null when it cannot be read here (torn, or sealed under a key that is not here).
    */
   peekIndex(): Record<string, IndexEntry> | null {
+    this.lastStatCheck = -Infinity;
     const read = this.readIndexFile();
     return read && !Buffer.isBuffer(read) ? read : null;
   }
@@ -742,7 +857,7 @@ export class SessionStore {
     /** Bytes of the plain file read so far, up to the end of its last whole line; -1 while it is put away. */
     let offset = 0;
     const takeIn = (text: string): void => {
-      for (const line of this.lines(openLines(text), sourceText)) this.take(into, line);
+      for (const line of this.lines(unsealLinesFast(text), sourceText)) this.take(into, line);
       // Light compaction as `load` replays it; the stubs stand in for the output.
       if (into.prunes.size)
         for (const m of into.rec.messages)
@@ -828,23 +943,20 @@ export class SessionStore {
     if (!entry) return null;
     const text = await this.readSessionTextAsync(path.join(this.root, entry.slug, `${id}.jsonl`));
     if (text === null) return null;
-    const sources = new Map<string, string | null>();
-    for (let source = baseOf(text); source && !sources.has(source) && sources.size < 16; ) {
+    const sources = await baseSources(text, async source => {
       const entry = this.loadIndex()[source];
-      const t = entry ? await this.readSessionTextAsync(path.join(this.root, entry.slug, `${source}.jsonl`)) : null;
-      sources.set(source, t);
-      source = t ? baseOf(t) : undefined;
-    }
+      return entry ? this.readSessionTextAsync(path.join(this.root, entry.slug, `${source}.jsonl`)) : null;
+    });
     const into = this.reading(entry);
     let since = performance.now();
-    for (const line of this.lines(text, (source) => sources.get(source) ?? null)) {
+    for (const line of this.lines(text, sources)) {
       this.take(into, line);
       if (performance.now() - since > 30) {
         await new Promise((r) => setImmediate(r));
         since = performance.now();
       }
     }
-    return this.finishRecord(into, text);
+    return this.finishRecordAsync(into, text);
   }
 
   private reading(entry: IndexEntry): Reading {
@@ -853,7 +965,7 @@ export class SessionStore {
 
   /** A session file's lines, a branch's `base` line after the message lines it stands for. */
   private *lines(text: string, read: (id: string) => string | null): Generator<Line> {
-    for (const raw of text.split('\n')) {
+    for (const raw of rawLines(text)) {
       const line = parseLine(raw);
       if (!line) continue;
       if (line.t === 'base') yield* this.baseMessages(line, read, 0);
@@ -870,7 +982,7 @@ export class SessionStore {
     const text = depth < 16 ? read(base.id) : null;
     if (!text) return;
     let n = 0;
-    for (const raw of text.split('\n')) {
+    for (const raw of rawLines(text)) {
       if (n >= base.messages) return;
       if (!raw.startsWith('{"t":"msg"') && !raw.startsWith('{"t":"base"')) continue;
       const line = parseLine(raw);
@@ -921,8 +1033,8 @@ export class SessionStore {
     }
   }
 
-  /** The record once all its lines are read: prunes replayed, images back where the model sees them. */
-  private finishRecord(into: Reading, text: string): SessionRecord {
+  /** Replay consumed queue entries and prunes before hydrating active images. */
+  private applyPrunes(into: Reading): void {
     const { rec, prunes, consumed } = into;
     if (consumed && rec.meta.queued) {
       const queued = rec.meta.queued.filter((q) => !q.id || !consumed.has(q.id));
@@ -941,9 +1053,27 @@ export class SessionStore {
         }
       }
     }
-    // The model sees only messages after the latest compaction: those get their images back. Older ones
-    // stay light in memory (their long outputs and images are on disk) and the UI shows them as previews.
+  }
+
+  private finishRecord(into: Reading, text: string): SessionRecord {
+    this.applyPrunes(into);
+    const { rec } = into;
     rec.messages.forEach((m, i) => (i >= rec.activeStart ? withImages(m, this.blobs) : release(m, this.blobs)));
+    return this.recordReleases(into, text);
+  }
+
+  private async finishRecordAsync(into: Reading, text: string): Promise<SessionRecord> {
+    this.applyPrunes(into);
+    const { rec } = into;
+    for (const [i, m] of rec.messages.entries()) {
+      if (i >= rec.activeStart) await withImagesAsync(m, this.blobs);
+      else release(m, this.blobs);
+    }
+    return this.recordReleases(into, text);
+  }
+
+  private recordReleases(into: Reading, text: string): SessionRecord {
+    const { rec } = into;
     // Sessions compacted before releases were recorded: record them now, once. A branch's history from its source
     // is that file's to record.
     const refs = rec.messages.slice(into.based, rec.activeStart).flatMap(blobRefs);
@@ -963,17 +1093,133 @@ export class SessionStore {
 
   /** The current session for a window still holding an id from before a replacement. */
   replacementOf(id: string): SessionMeta | undefined {
-    return Object.values(this.loadIndex()).map((e) => e.meta).find((m) => !m.hidden && m.replaces?.includes(id));
+    return this.indexViews().replacementByOld.get(id);
   }
 
   list(opts: { cwd?: string; limit?: number; children?: boolean } = {}): SessionMeta[] {
-    const all = Object.values(this.loadIndex())
-      .map((e) => e.meta)
-      .filter((m) => !m.hidden)
-      .filter((m) => (opts.children ? true : !m.parentId))
-      .filter((m) => !opts.cwd || path.resolve(m.cwd).toLowerCase() === path.resolve(opts.cwd).toLowerCase())
-      .sort((a, b) => b.updated - a.updated);
-    return opts.limit ? all.slice(0, opts.limit) : all;
+    const views = this.indexViews();
+    const group = opts.cwd ? views.byCwd.get(views.cwdKey(opts.cwd)) : views;
+    const rows = opts.children ? group?.visible : group?.visibleTop;
+    return rows?.slice(0, opts.limit || undefined) ?? [];
+  }
+
+  private indexViews() {
+    const index = this.loadIndex();
+    if (this.views?.version !== this.viewsVersion) this.views = this.buildViews(index);
+    return this.views;
+  }
+
+  private buildViews(index: Index) {
+    const keys = new Map<string, string>();
+    const cwdKey = (cwd: string) => {
+      let key = keys.get(cwd);
+      if (key === undefined) keys.set(cwd, key = path.resolve(cwd).toLowerCase());
+      return key;
+    };
+    const visible: SessionMeta[] = [], visibleTop: SessionMeta[] = [];
+    const byCwd = new Map<string, { visible: SessionMeta[]; visibleTop: SessionMeta[] }>();
+    const readersByBase = new Map<string, string[]>(), replacementByOld = new Map<string, SessionMeta>();
+    for (const { meta } of Object.values(index)) {
+      if (meta.base) {
+        const readers = readersByBase.get(meta.base.id) ?? [];
+        readers.push(meta.id);
+        readersByBase.set(meta.base.id, readers);
+      }
+      if (meta.hidden) continue;
+      visible.push(meta);
+      for (const id of meta.replaces ?? []) if (!replacementByOld.has(id)) replacementByOld.set(id, meta);
+    }
+    visible.sort((a, b) => b.updated - a.updated);
+    for (const m of visible) {
+      const key = cwdKey(m.cwd);
+      const group = byCwd.get(key) ?? { visible: [], visibleTop: [] };
+      byCwd.set(key, group);
+      group.visible.push(m);
+      if (!m.parentId) {
+        visibleTop.push(m);
+        group.visibleTop.push(m);
+      }
+    }
+    return { version: this.viewsVersion, visible, visibleTop, byCwd, cwdKey, readersByBase, replacementByOld };
+  }
+
+  // Repeated sidebar keystrokes should not reopen hundreds of files. Only message lines are cached,
+  // under a bounded budget; the on-disk fingerprint also catches writes by another Favilla process.
+  private readonly searchFiles = new Map<string, { stamp: string; raw: string; lower: string }>();
+  private searchChars = 0;
+
+  private async searchFile(file: string) {
+    let stat = await fsp.stat(file, { bigint: true }).catch(() => undefined);
+    const cold = !stat;
+    stat ??= await fsp.stat(this.coldFile(file), { bigint: true }).catch(() => undefined);
+    if (!stat) return;
+    const stamp = `${cold}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+    const cached = this.searchFiles.get(file);
+    if (cached?.stamp === stamp) return cached;
+    const text = await this.readSessionTextAsync(file);
+    if (!text) return;
+    const kept: string[] = [];
+    for (const line of rawLines(text)) if (line.includes('"msg"') || line.includes('"base"')) kept.push(line);
+    const raw = kept.join('\n');
+    const entry = { stamp, raw, lower: raw.toLowerCase() };
+    const prior = this.searchFiles.get(file);
+    if (prior) { this.searchChars -= prior.raw.length; this.searchFiles.delete(file); }
+    if (raw.length <= 1_000_000) {
+      this.searchFiles.set(file, entry);
+      this.searchChars += raw.length;
+      while (this.searchChars > 8_000_000 || this.searchFiles.size > 2000) {
+        const oldest = this.searchFiles.entries().next().value!;
+        this.searchFiles.delete(oldest[0]);
+        this.searchChars -= oldest[1].raw.length;
+      }
+    }
+    return entry;
+  }
+
+  /** Sidebar search does not open sessions, acquire leases or reconstruct their tool state. */
+  async search(query: string, limit = 100, live?: ReadonlyMap<string, { messages: Message[] }>) {
+    const ids: string[] = [], snippets: Record<string, string> = Object.create(null);
+    const needle = query.trim().toLowerCase();
+    if (!needle || limit <= 0) return { ids, snippets };
+    const escaped = JSON.stringify(needle).slice(1, -1);
+    const index = this.loadIndex();
+    const candidate = (lower: string) => lower.includes(escaped) || lower.includes('"textblob":') || lower.includes('"saidblob":');
+    const match = async (m: SessionMeta) => {
+      if (m.title.toLowerCase().includes(needle) || m.cwd.toLowerCase().includes(needle)) return '';
+      const active = live?.get(m.id);
+      if (active) {
+        for (const msg of active.messages) {
+          const snippet = await messageSnippet(msg, needle, this.blobs);
+          if (snippet !== undefined) return snippet;
+        }
+        return;
+      }
+      const file = await this.searchFile(path.join(this.root, index[m.id].slug, `${m.id}.jsonl`));
+      if (!file || (!candidate(file.lower) && !m.base)) return;
+      // A branch inherits only its base prefix. Ordinary files decode only candidate message lines.
+      const sources = m.base ? await baseSources(file.raw, async id => index[id]
+        ? (await this.searchFile(path.join(this.root, index[id].slug, `${id}.jsonl`)))?.raw ?? null : null) : undefined;
+      function* candidates() {
+        for (const line of rawLines(file!.raw)) if (candidate(line.toLowerCase())) yield parseLine(line);
+      }
+      const lines = sources ? this.lines(file.raw, sources) : candidates();
+      for (const line of lines) if (line?.t === 'msg') {
+        const snippet = await messageSnippet(line.m, needle, this.blobs);
+        if (snippet !== undefined) return snippet;
+      }
+    };
+    const metas = this.list();
+    for (let i = 0; i < metas.length; i += 32) {
+      const batch = metas.slice(i, i + 32), hits = await Promise.all(batch.map(match));
+      for (const [j, snippet] of hits.entries()) {
+        if (snippet === undefined) continue;
+        const id = batch[j].id;
+        ids.push(id);
+        if (snippet) snippets[id] = snippet;
+        if (ids.length >= Math.min(limit, 200)) return { ids, snippets };
+      }
+    }
+    return { ids, snippets };
   }
 
   /** Every session on disk: sub-agents' and the hidden sources of branches too. */
@@ -997,7 +1243,7 @@ export class SessionStore {
     }
     if (text === null) return null;
     const replies = new Map<string, { at: number; provider?: string; model?: string; usage: Usage }>();
-    for (const raw of text.split('\n')) {
+    for (const raw of rawLines(text)) {
       if (!raw.startsWith('{"t":"msg"')) continue;
       const m = (parseLine(raw) as { t: 'msg'; m: Message } | null)?.m;
       if (m?.role !== 'assistant' || !m.usage || typeof m.id !== 'string') continue;
@@ -1011,6 +1257,46 @@ export class SessionStore {
    * every list, and goes with the last of them; a hidden source no branch reads any more goes with it.
    */
   delete(id: string): void {
+    this.deleteMany([id]);
+  }
+
+  deleteMany(ids: readonly string[], onDeleted?: (id: string) => void): void {
+    if (!ids.length) return;
+    this.lastStatCheck = -Infinity;
+    const ancestors = this.everyMeta();
+    const children = new Map<string, string[]>();
+    for (const m of ancestors) {
+      if (!m.parentId) continue;
+      if (!children.has(m.parentId)) children.set(m.parentId, []);
+      children.get(m.parentId)!.push(m.id);
+    }
+    const seen = new Set<string>();
+    const drop = (key: string) => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      for (const child of children.get(key) ?? []) drop(child);
+      this.deleteRecord(key);
+    };
+    try {
+      for (const id of ids) {
+        drop(id);
+        onDeleted?.(id);
+      }
+    } finally {
+      this.reconcileBranches(ancestors);
+    }
+  }
+
+  private reconcileBranches(ancestors: SessionMeta[]): void {
+    const changes = branchLineageChanges(ancestors, this.everyMeta());
+    for (const meta of changes) {
+      this.saveMeta(meta);
+      this.onBranchChange?.(meta);
+    }
+    if (changes.length) this.flushIndex();
+  }
+
+  private deleteRecord(id: string): void {
     const entry = this.loadIndex()[id];
     if (!entry) return;
     if (this.readers(id).length) {
@@ -1021,14 +1307,15 @@ export class SessionStore {
     }
     const hot = path.join(this.root, entry.slug, `${id}.jsonl`);
     fs.rmSync(hot, { force: true });
-    this.mended.delete(hot);
+    this.hotReady.delete(id);
     fs.rmSync(this.coldFile(hot), { force: true });
     fs.rmSync(path.join(this.root, entry.slug, id), { recursive: true, force: true });
     delete this.loadIndex()[id];
+    this.viewsVersion++;
     this.dirty.delete(id);
     this.removed.add(id);
     this.flushIndex();
     const base = entry.meta.base?.id;
-    if (base && this.loadIndex()[base]?.meta.hidden && !this.readers(base).length) this.delete(base);
+    if (base && this.loadIndex()[base]?.meta.hidden && !this.readers(base).length) this.deleteRecord(base);
   }
 }

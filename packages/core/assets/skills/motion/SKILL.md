@@ -1,116 +1,46 @@
 ---
 name: motion
-description: Making moving pictures that are animated, flow, and look designed by one hand: animated shorts, music videos, 手书 and other drawn videos, kinetic type and motion graphics, title sequences, explainers, motion posters and trailers. Never a slideshow. The idea and the look first, the medium that suits them, how to build the film as an animation page with one timeline (the film tool renders it), how things move and change shape, how scenes flow into each other, smoothness, sound, and checking with the watch tool. Read it before making any video or animation.
+description: Directing, animating, rendering, and critiquing cinema, product launches, trailers, MVs, kinetic typography, 2D/2.5D multiplane shorts, and 3D/shader worlds with film and watch. Read before building any animation or video; open refs/cinema-kit.md for @favilla/cel, @favilla/npr, Three.js/Anime.js vendor imports, MotionKit, and Foley SFX.
 ---
 
-# Motion
+# Cinema & Motion Direction (`film` & `watch`)
 
-A moving piece is judged like a film: is there one idea behind it, does it flow, does everything in it move with
-intent, does every frame look designed by one hand, does the sound carry it. The most common failure is a slideshow,
-and it is the first thing a viewer sees.
+Work like a film director and technical artist: choose the aesthetic and native engine that fit the subject without locking into any house style, keep geometry honest to the chosen medium, decouple simulation/timing from rendering, inspect full-resolution `stills` and `0.1s` `strip` sheets before full renders, and verify final continuity with `watch`.
 
-## The idea and the look
+## 1. Pick any aesthetic freely — keep geometry honest to the medium
 
-- **One idea** that ties the subject to its world, said in a sentence before anything is made. Every section, every line
-  of the words, is that idea seen from a new side: a lyric becomes a picture nobody would have guessed, not its literal
-  illustration. Something the eye did not expect arrives every few seconds.
-- **One design system** from the first frame to the last: two or three colours with one accent, one or two typefaces,
-  one device that recurs (a cursor, a frame, a counter, a line). Restraint reads as taste; a new style per scene reads
-  as a reel of samples.
-- **Type is an image.** Words set large, set as carefully as a poster and moved with the music.
-- **The medium follows the idea.** What is made of type, interfaces, diagrams, maths, data, particles, light or
-  geometry is drawn in code: that is its own medium, and drawn with a motion designer's craft (a grid, spacing,
-  easing, restraint) it is as finished as anything painted. What should look made by hand (手书, ink, watercolour,
-  paper, painted people and places) is painted with the paint tool. Neither imitates another: clay, felt, filmed
-  footage or 3D renders cannot be faked in paint or code, so a direction that needs them is the wrong direction.
+`film` serves your workspace locally and **auto-injects an offline `<script type="importmap">`** for `"three"`, `"three/addons/"`, `"@favilla/npr"`, `"@favilla/cel"`, `"animejs"`, and `"@favilla/transitions"` (plus `/__favilla/motion.js` and `/__favilla/paint.js`):
 
-## Never a slideshow
+- **Medium-form honesty (zero primitive-mesh snowmen or plastic defaults)**: Never assemble organic humans, birds, animals, hands, drapery, or clouds out of bare `SphereGeometry` / `ConeGeometry` / `CylinderGeometry` primitives — they immediately look like rough CG toys regardless of lighting. For organic subjects without sculpted 3D meshes, use continuous 2D Bezier/ribbon silhouettes, IK, and multiplane plates (`@favilla/cel` + `PaintStudio` or `createPaintedCard`); for 3D architecture, machinery, products, landscapes, and abstract worlds, pair beveled/displaced geometry with `createSkyEnv` + coupled procedural `surfaceMaterial` (`normal + roughness + anisotropy`) + HDR `createComposer`.
+- **3D Worlds, Product Reels & Custom Shaders (`Three.js` + GLSL + `@favilla/npr`)**: Attach procedural IBL via `createSkyEnv(renderer, { scene, ... })`, build physical micro-surfaces via `surfaceMaterial((u, v) => ({ h, rough, ax, ay }))` (or `machinedMaterial`), add real planar reflections via `createPlanarMirror`, and render through `createComposer(renderer, scene, camera, { preset: 'cinematic' | 'anime' | 'watercolor' })`.
+- **Kinetic Typography, UI Showcases & Vector Motion (`HTML/SVG + Anime.js`)**: Import `{ createTimeline, animate, stagger, spring, svg }` from `'animejs'` on a paused timeline (`autoplay: false`, `window.seek = (t) => tl.seek(t * 1000)`), pairing crisp `1920×1080` layouts with `@favilla/transitions`.
+- **2D / 2.5D Multiplane Illustration & Character Cinema (`@favilla/cel` + `PaintStudio` + `MotionKit`)**: Stage parallax planes with `createStage2D(1920, 1080)` (`stage.camera`), variable-width Frenet curves (`ribbonPath`, `taperStroke`, `capsuleSegment`), analytical `solveIK` & `verletChain` follow-through, `warpQuad` curved surfaces, and silhouette `rimLight` / `halo` / `castShadow` (or mount 2D canvases onto `createPaintedCard` in 3D space).
+- **Blender CLI & Pixel Art**: Use headless `blender -b -P scene.py` when installed and sculpted/raytraced 3D pays off, or `pixel: true, scale: 4` (`<skills>/pixel/SKILL.md`) for integer-grid pixel motion.
 
-- **A still picture under a camera move is a slide**, however well it is painted. So is a cut-out slid across a
-  background, and so are stills joined by cuts or cross-fades. A film made of these reads as PPT.
-- **Something changes shape in every shot:** lines draw themselves, shapes grow, fold, bend or turn into the next
-  shape, a character changes drawings, parts move against each other, particles, light and type move. The camera
-  moves on top of that, never instead of it.
-- **Flow: one continuous take where the piece allows it.** Scenes change by motion: the camera travels into the next
-  scene; an object grows, unfolds or turns into the next picture; a line becomes a horizon, a horizon a fold; a match
-  on shape or colour; something in the world wipes the frame. A cut lands on a beat, between two moving shots, never
-  between two stills; nothing fades to a blank page.
+## 2. Rhythm, spatial staging & deterministic architecture
 
-## Build it as an animation page
+1. **Pacing & musical structure**: Read `m.audio(t)` (`bpm`, `beat`, `pulse`, `bass`, `mid`, `high`, `onset`, `isOnset`) when scoring to audio; lock cut points, camera impulses, and primary motion accents in `cuts.yaml` to real phrasing (`WIDE -> MEDIUM -> CLOSE` with motion overlap or match-cuts rather than static slides).
+2. **Spatial hierarchy & restraint**: Separate foreground parallax, clear focal subject, and calm background with deliberate negative space; never stamp unrequested left-pinned title/subtitle blocks onto scenes.
+3. **Decoupled ES modules & pure `window.seek(t)`**: Split complex pieces cleanly (`index.html`, `cuts.yaml`, `sim/`, `scene/`, `shots/`, `events.js`); pre-bake expensive static textures/plates once at startup and compute every frame purely from `t` and a seeded PRNG (zero cross-frame `pos += vel` drift, `Math.random()`, or `Date.now()`).
 
-The film is one page with one timeline, and the film tool renders it frame by frame:
+## 3. Fast 3-stage director loop
+
+1. **Timeline & audio spine (`cuts.yaml` + `sound` + `sfx`)**: Lock shot boundaries and accents in `cuts.yaml`, pair with `music` or external `sound`, and emit `window.filmEvents` (`whoosh`, `impact`, `sub-drop`, `riser`, `click`, `shimmer`, `boom`, `footstep`) where Foley sharpens edits.
+2. **Pass 1 & 2 — Full-res `stills` + `0.1s` `strip` (`0` encode cost)**: Inspect `film(page, stills: [t1, t2, t3, t4])` at native `1920×1080` (plus `crop` on focal details and `strip: { from, to, step: 0.1 }` across fast cuts). Fix geometry, lighting, or layout defects *before* video encoding.
+3. **Pass 3 — Cached parallel render & `watch`**: Render `.mp4` (`film` caches ~2s segments and instant-remuxes audio-only changes), then run `watch(path, cuts: "cuts.yaml")` once to confirm zero freezes, clipping, or sync drift.
+
+## 4. Minimal Deterministic Entry Contract (`index.html`)
 
 ```html
-<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
-<body><canvas id="c" width="1920" height="1080"></canvas><script>
-const g = document.getElementById('c').getContext('2d');
-const ease = (x) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
-const clamp = (x) => Math.max(0, Math.min(1, x));
-const at = (t, a, b) => clamp((t - a) / (b - a));            // 0..1 over [a, b]
-const pics = {};                                              // painted layers from the paint tool
-window.ready = Promise.all(['sky.png', 'walker-1.png', 'walker-2.png', 'walker-3.png'].map((n) =>
-  new Promise((r) => { const i = new Image(); i.onload = () => r((pics[n] = i)); i.src = 'art/' + n; })));
-window.duration = 30;
+<!doctype html><meta charset="utf-8"><style>html,body,canvas{margin:0;width:100%;height:100%;overflow:hidden;background:#101216;display:block}</style>
+<script src="/__favilla/motion.js"></script>
+<script type="module">
+// Import whichever engine fits your chosen direction: 'three', '@favilla/npr', '@favilla/cel', 'animejs', '@favilla/transitions'
+const m = MotionKit({ seed: 11 });
+window.duration = 12;
+window.filmEvents = [{ at: 0.2, type: 'riser', duration: 1.2 }, { at: 1.4, type: 'impact', gain: 0.8 }];
 window.seek = (t) => {
-  // Every value comes from t: nothing reads the clock, randomness is seeded.
-  const cam = ease(at(t, 0, 30));                             // one camera move across the whole film
-  g.setTransform(1 + 0.15 * cam, 0, 0, 1 + 0.15 * cam, -300 * cam, 0);
-  g.drawImage(pics['sky.png'], 0, 0);                         // far plane, moves least
-  // A line that draws itself on the beat, boiling on twos (three seeded variants).
-  // A walker in three drawings, changed every two frames; feet planted, body bobbing.
-  const drawing = ['walker-1.png', 'walker-2.png', 'walker-3.png'][Math.floor(t * 12) % 3];
-  g.drawImage(pics[drawing], 600 + 180 * t, 520 + 6 * Math.sin(t * Math.PI * 4));
+  const a = m.audio(t); // deterministic render at timestamp t (seconds)
 };
-</script></body></html>
+</script>
 ```
-
-- **Canvas, SVG or the DOM**, whatever draws it best: SVG paths draw themselves with `stroke-dasharray` and
-  `stroke-dashoffset`; shapes morph by interpolating their points; CSS animations are paused and set from `t`
-  (`el.getAnimations().forEach((a) => (a.currentTime = t * 1000))`).
-- **A hand-made look is painted:** its characters, plates, props and textures are painted with the paint tool on clear
-  grounds (`paper: {show: false}` keeps the paper's tooth) and become layers in the page. Paint a character in several
-  drawings (key poses, a walk or a turn in 3-8 drawings) and change them on twos. Code draws motion, lines that draw
-  on, particles, light and type; in such a film it never stands in for drawing a face, a hand or a tree. A look made
-  of code draws everything in code, with the same care.
-- **Time it to the music:** read the music tool's beats file (bar times and frames) in the page; moves start and land
-  on beats, accents on the hits.
-- Size the canvas to the film (1920x1080 unless the brief says otherwise) and fill it edge to edge.
-
-## The pipeline
-
-1. **Treatment and cut list.** One sentence of story; the look; real works of the genre asked for (a 手书 is drawings
-   cut to a song: many drawings, bold poses, the lyrics drawn on with the beat); the length. A `cuts.yaml` beside the
-   page that the music and the watch tool read: `fps`, `size`, `shots` (start times), `hits` ({at, what}), `holds`.
-2. **The music's timing.** Write the score with the music tool (read the music skill) and run it with `plan: true`
-   first: its beats file gives every bar's time.
-3. **Style frames.** Make two or three key frames at full size (painted, or drawn in code for a look made of code) and set them beside the references. Only when they
-   hold up does the rest begin.
-4. **A moving animatic.** The page with rough shapes doing the real moves, timed to the beats: render it with the
-   film tool and watch it. If it reads as a slideshow now, the final will too.
-5. **The final.** The page with the painted layers, every shot animated, the camera carrying one scene into the next.
-   Use `preview: true` to see twelve frames on a sheet while working, and render parts (`from`, `to`) to watch them
-   move. Render the whole with the score (`sound`) and `blur: 2` or more if things move fast.
-6. **Check.** `watch` the film with the cut list and look at its frames at full size, the twelve in a row above all:
-   if they are one picture shifted or scaled, the shot is a slide; animate it.
-
-## Moving well
-
-- Ease every move in and out; arrivals overshoot a little and settle; anticipation before a big move; overlap between
-  the parts of one move (a 2-4 frame delay per part); arcs, not straight lines; hold still frames on purpose and list
-  them as holds.
-- 24 fps for drawn looks: drawings change on twos (12 a second) with a boil, while the camera, light and particles move
-  on every frame. Positions are fractional, never rounded to whole pixels.
-- A pan faster than about a 160th of the width a frame strobes: slow it or blur it (`blur`).
-- Boil on purpose: two or three seeded variants of a drawing, cycled every two or three frames, 1-2 px; never
-  re-randomised every frame.
-- Depth: near layers move faster than far ones; each step back lighter, cooler and lower in contrast; one light;
-  things stand on the ground (bases planted, contact shadows at the base); a sway bends from the base.
-- For drawn and 手书-style work: big expressive poses, smears on fast moves, impact frames on the hits (a few frames
-  of bold flat colour or inverted line), a short eased shake on accents, the lyrics or title drawn on in sync.
-
-## Finish
-
-- One colour grade over everything (in the page, over the frame); for a hand-made look, moving grain or paper texture.
-- Titles in the audience's language, in a face that belongs to the film's world (a brush or Kai face for ink and paper
-  looks, a sharp grotesque or a monospace for interfaces and code, never the system UI face), set as carefully as a poster and animated with the music.
-- End on an image that answers the opening; the last shot moves too, or is a listed hold.

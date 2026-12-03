@@ -1,0 +1,1188 @@
+/* Each tool's own pieces: commands on a line, plans, prompts, web results, the goal, checks, pictures, sub-agents, mail. */
+
+/* ── plan ──────────────────────────────────────────────────────────────── */
+
+.todos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+}
+
+.todo-box {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2.5px;
+  border-radius: 3px;
+  border: 1.5px solid var(--ink-4);
+  background: var(--sheet);
+}
+
+.todo.is-completed .todo-box {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.todo.is-completed .todo-box::after {
+  content: '';
+  position: absolute;
+  left: 3.5px;
+  top: 0.5px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-ink);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.todo.is-in_progress .todo-box {
+  border-color: var(--accent);
+}
+
+.todo.is-in_progress .todo-box::after {
+  content: '';
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.todo.is-completed .todo-text {
+  color: var(--ink-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--ink-4);
+}
+
+.todo.is-in_progress .todo-text {
+  font-weight: 500;
+}
+
+/* ── prompts waiting for the user ─────────────────────────────────────── */
+
+.prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 2px 0 4px var(--rail-x);
+  padding: 4px 0 4px 16px;
+  /* What waits for the user hangs on the step's rail, where the step's own body would open: the step it is about is
+     the row right above it, and its mark says what kind of wait it is. It had been a raised, shadowed plate round a
+     second plate, with a filled button: three layers for one question (2026-11-17). */
+  border-left: 1px solid var(--rule-strong);
+  animation: enter var(--slow) var(--ease);
+}
+
+.prompt header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--fs-ui);
+}
+
+.prompt header svg {
+  color: var(--accent);
+}
+
+.prompt.is-warn header svg {
+  color: var(--warn);
+}
+
+.prompt-reason {
+  color: var(--ink-2);
+}
+
+.prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The choices are buttons of one weight: the expected one is told by its ink, not filled. A filled one pushed the
+   yes for a command that waits because it may destroy something. */
+.prompt-actions .btn {
+  height: 28px;
+  padding: 0 10px;
+  box-shadow: none;
+}
+
+.prompt-actions .btn-primary {
+  border-color: var(--accent-line);
+  background: var(--sheet);
+  color: var(--accent);
+}
+
+.prompt-actions .btn-primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.prompt .plate.plain {
+  max-height: 200px;
+}
+
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.option {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: start;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  text-align: left;
+  transition:
+    border-color var(--fast) var(--ease),
+    background var(--fast) var(--ease);
+}
+
+.option:hover {
+  border-color: var(--rule-strong);
+}
+
+.option.is-chosen {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.option-mark {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: var(--r-xs);
+  border: 1.5px solid var(--ink-4);
+  color: var(--accent-ink);
+}
+
+.option.is-chosen .option-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.option-label {
+  font-weight: 500;
+}
+
+.option-desc {
+  grid-column: 2;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* An answer being written in: the option's edge in the accent line, as a field's. */
+.option.other:focus-within {
+  border-color: var(--accent-line);
+}
+
+.option.other input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+}
+
+.plan-body {
+  max-height: 440px;
+  overflow: auto;
+  padding: 2px;
+  font-size: var(--fs-ui);
+}
+
+.feedback {
+  width: 100%;
+  height: auto;
+  min-height: 72px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.qa {
+  margin: 0;
+}
+
+.qa > div {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+}
+
+.qa > div + div {
+  border-top: 1px solid var(--rule);
+}
+
+.qa dt {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.qa dd {
+  margin: 0;
+}
+
+/* ── web search results and screenshots ───────────────────────────────── */
+
+.links {
+  margin: 0;
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  background: var(--sheet);
+}
+
+.links li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: var(--fs-ui);
+}
+
+.links a {
+  font-weight: 500;
+}
+
+.links-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.links-snippet {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.shots {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.shots img {
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow-1);
+  object-fit: contain;
+}
+
+.shots figcaption {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+/* ── the goal: a work order pinned above the sheet ─────────────────────── */
+
+/* Pinned, it steps aside for the find bar, which takes the same place. */
+.goal-card {
+  position: sticky;
+  top: 10px;
+  z-index: 3;
+  width: calc(min(var(--column), 100%) - 48px);
+  margin: 12px auto -6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  background: var(--sheet);
+  box-shadow: var(--highlight), var(--shadow-1);
+  transition: opacity var(--fast) var(--ease);
+}
+
+body.is-finding .goal-card {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Above the pinned card the conversation is cut off at the card's top edge, instead of showing in the gap over it. */
+.scroll:has(> .goal-card) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 9px, #000 11px);
+  mask-image: linear-gradient(to bottom, transparent 9px, #000 11px);
+}
+
+.goal-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 12px;
+  text-align: left;
+  border-radius: inherit;
+}
+
+.goal-head:hover .goal-objective {
+  color: var(--ink);
+}
+
+.goal-flag {
+  flex: none;
+  color: var(--accent);
+}
+
+.goal-objective {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+/* One graduation mark per criterion, inked when it is met: the ruler of the app's own mark. */
+.goal-ticks {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 12px;
+}
+
+.goal-ticks i {
+  width: 2px;
+  height: 7px;
+  border-radius: 1px;
+  background: var(--rule-strong);
+}
+
+.goal-ticks i.is-done {
+  height: 12px;
+  background: var(--accent);
+}
+
+/* The milestone being worked on: a taller mark in outline, before it is inked. */
+.goal-ticks i.is-active {
+  height: 12px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.goal-count {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+
+.goal-caret {
+  flex: none;
+  color: var(--ink-4);
+  transition: transform var(--fast) var(--ease);
+}
+
+.goal-card.is-open .goal-caret {
+  transform: rotate(90deg);
+}
+
+.goal-card.is-complete .goal-objective {
+  color: var(--ink-3);
+}
+
+.goal-body {
+  padding: 2px 14px 12px 35px;
+  border-top: 1px solid var(--rule);
+}
+
+.goal-empty {
+  margin: 10px 0 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.goal-criteria {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.goal-criteria li {
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  column-gap: 9px;
+  align-items: start;
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+}
+
+.goal-criteria li > svg {
+  margin-top: 2.5px;
+  color: var(--ink-4);
+}
+
+.goal-criteria li.is-done > svg {
+  color: var(--add);
+}
+
+.goal-criteria li.is-done .goal-text {
+  color: var(--ink-3);
+}
+
+.goal-criteria li.is-active > svg,
+.goal-criteria li.is-active > .pen {
+  color: var(--accent);
+}
+
+/* On the first line of the criterion, as the marks beside the others are. */
+.goal-criteria li > .pen {
+  margin-top: 3px;
+}
+
+.goal-criteria li.is-active .goal-text {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.goal-evidence {
+  grid-column: 2;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.goal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.goal-card.is-editing {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.goal-card.is-editing textarea {
+  resize: vertical;
+}
+
+/* Inside a step, the criteria sit on the plate without the card's indent. */
+.step-body > .goal-criteria {
+  margin: 4px 0 2px;
+}
+
+/* ── checks: the project's own type check, lint and tests ──────────────── */
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.check-row + .check-row {
+  border-top: 1px solid var(--rule);
+}
+
+.check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 12px;
+}
+
+.check-row.is-ok .check-head > svg {
+  color: var(--add);
+}
+
+.check-row.is-failed .check-head > svg {
+  color: var(--fault);
+}
+
+.check-name {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.check-cmd {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.check-time {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.check-summary {
+  padding: 0 12px 6px 34px;
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+}
+
+.check-problems {
+  list-style: none;
+  margin: 0;
+  padding: 6px 12px 8px 34px;
+  background: var(--fault-wash);
+  box-shadow: inset 2px 0 0 var(--fault-line);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.check-problems li {
+  overflow-wrap: anywhere;
+}
+
+.check-problems li[data-ctx='file'] {
+  cursor: context-menu;
+}
+
+@media (max-width: 640px) {
+  .goal-card {
+    width: calc(100% - 24px);
+  }
+
+  .check-cmd {
+    display: none;
+  }
+}
+
+/* What a sub-agent was allowed to change and what it did change, as Favilla recorded it, above its report. */
+.task-facts {
+  margin: 0 0 8px;
+}
+
+.task-facts > div {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: var(--fs-sm);
+}
+
+.task-facts > div + div {
+  border-top: 1px solid var(--rule);
+}
+
+.task-facts dt {
+  color: var(--ink-3);
+}
+
+.task-facts dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-change .add {
+  color: var(--add);
+}
+
+.task-change .del {
+  color: var(--del);
+}
+
+.shot-open {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+/* Parallel attempts: one ruled line each, the kept one marked like a chosen drawing. */
+.attempts {
+  padding: 4px 0;
+}
+
+.attempt-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto 56px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: var(--fs-sm);
+}
+
+.attempt-row + .attempt-row {
+  border-top: 1px dashed var(--rule);
+}
+
+.attempt-row.is-chosen {
+  background: var(--accent-wash);
+}
+
+.attempt-n {
+  color: var(--ink-3);
+}
+
+.attempt-kept {
+  text-align: right;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.attempt-reason {
+  margin: 4px 12px 6px;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+/* ── commands, matches, sources, sub-agents ───────────────────────────── */
+
+/* A command on each line that names one (a step's, a sub-agent's step, a background job's): what it does in words,
+   then the command by name, quieter. One run of text that a short line cuts from its end, so the command gives way
+   first. A step's line in ink; a sub-agent's a size down in its own grey, as its other targets are. */
+.cmd-said {
+  margin-right: 8px;
+}
+
+.cmd-text {
+  font-family: var(--font-mono);
+}
+
+/* On a step's line the two give way in turn as the line gets short: the command first, all the way, then the words
+   it is for, each cut at its own end, so neither runs under the figures on the right (390 px, 2026-11-25). */
+.step-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.step-cmd .cmd-said,
+.step-cmd .cmd-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-cmd .cmd-said {
+  /* Whole until the command has given way all the way: shrinking with it, by even a fraction of a pixel, cut the
+     words short beside a command that still showed. */
+  flex: none;
+  max-width: 100%;
+  margin-right: 0;
+  color: var(--ink);
+}
+
+.step-cmd .cmd-text {
+  flex: 0 999 auto;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.step-cmd .cmd-text.is-quiet,
+.child-target .cmd-text.is-quiet {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.step-head:hover:not(:disabled) .step-cmd .cmd-text.is-quiet {
+  color: var(--ink-2);
+}
+
+.child-target .cmd-text {
+  font-size: var(--fs-xs);
+}
+
+.cmd-more {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.cmd-script {
+  font-family: var(--font-sans);
+}
+
+/* Web searches: which engines answered, and what the opened pages say on the query. */
+.links {
+  gap: 6px;
+}
+
+.links ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.links-about {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.links-quote {
+  margin-top: 4px;
+  padding: 1px 0 1px 10px;
+  border-left: 2px solid var(--accent-line);
+  font-size: var(--fs-ui);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.links-quote p,
+.links-quote pre,
+.links-quote ul,
+.links-quote ol {
+  margin: 0 0 6px;
+}
+
+.clamp-body {
+  max-height: 7.8em;
+  overflow: hidden;
+}
+
+.clamp.is-open .clamp-body {
+  max-height: none;
+}
+
+.clamp-toggle {
+  margin-top: 2px;
+  font-size: var(--fs-sm);
+}
+
+.web-note a {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.web-text.clamp-body {
+  max-height: 11em;
+}
+
+/* A sub-agent at work: its steps under its own line on a thin rail of their own, smaller than the parent's. */
+.child-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 0 6px var(--step-indent);
+  padding-left: 10px;
+  border-left: 1px solid var(--rule);
+}
+
+.step-body .child-progress {
+  margin-left: 0;
+}
+
+.child-progress.is-folded {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  padding-left: 0;
+  border-left: 0;
+}
+
+.child-step {
+  display: grid;
+  grid-template-columns: 16px auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 6px;
+  min-height: 22px;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.child-icon {
+  display: grid;
+  place-items: center;
+  color: var(--ink-4);
+}
+
+.child-step.is-running .child-icon {
+  color: var(--accent);
+}
+
+.child-step.is-error .child-icon,
+.child-step.is-error .child-verb {
+  color: var(--fault);
+}
+
+.child-verb {
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.child-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.child-target.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.child-target.is-thought {
+  font-style: italic;
+  color: var(--ink-3);
+}
+
+.child-time,
+.child-more {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.child-more {
+  padding: 1px 0 1px 22px;
+}
+
+.child-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.child-open {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: var(--fs-sm);
+}
+
+.child-name .child-open {
+  margin-top: 0;
+}
+
+.child-links {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 16px;
+}
+
+/* Quiet until it is meant: stopping is the user's call, not something to catch the eye. */
+.child-stop {
+  color: var(--ink-3);
+}
+
+.child-stop:hover:not(:disabled) {
+  color: var(--del);
+}
+
+.childsheet-head .child-stop {
+  align-self: center;
+  margin-top: 0;
+}
+
+/* A sub-agent's whole conversation, in a sheet over the right of the window. */
+.childsheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: flex;
+  justify-content: flex-end;
+  background: var(--scrim);
+  animation: fade var(--fast) var(--ease);
+}
+
+.childsheet {
+  display: flex;
+  flex-direction: column;
+  width: min(780px, 94vw);
+  height: 100%;
+  border-left: 1px solid var(--rule-strong);
+  background: var(--paper) var(--paper-texture);
+  background-size: var(--texture-size);
+  box-shadow: var(--shadow-2);
+  animation: childsheet-in var(--slow) var(--ease);
+}
+
+.childsheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--board);
+  color: var(--ink-2);
+}
+
+.childsheet-kind {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.childsheet-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.childsheet-live {
+  font-size: var(--fs-sm);
+  color: var(--accent);
+}
+
+.childsheet-meta {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.childsheet {
+  position: relative;
+}
+
+.childsheet-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 18px 24px 48px;
+}
+
+/* What the sub-agent is doing this moment, under its last step: the same line the timeline's step shows. */
+.childsheet-now {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--accent-line);
+  background: var(--accent-wash);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+/* The way back to the sub-agent's newest step is the conversation's own button, centred over the sheet's foot by
+   its row. Moved back half its width by a transform, the sheet's old button slid in sideways: its entrance eased
+   from a transform without that shift. */
+.childsheet-latest {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 16px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.childsheet-empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--ink-3);
+}
+
+@keyframes childsheet-in {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .childsheet,
+  .childsheet-scrim {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .childsheet {
+    width: 100vw;
+  }
+
+  .childsheet-body {
+    padding: 14px 16px 40px;
+  }
+}
+
+/* ── mail ─────────────────────────────────────────────────────────────── */
+
+/* An email laid out as one: the headers in a narrow column, then its text. */
+.mail-sheet {
+  background: var(--sheet);
+}
+
+.mail-head {
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-sm);
+}
+
+.mail-head > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 1px 0;
+}
+
+.mail-head dt {
+  color: var(--ink-3);
+}
+
+.mail-head dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+.mail-body {
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui);
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.mail-body.md {
+  white-space: normal;
+}
+
+.prompt.is-mail .mail-body {
+  max-height: 46vh;
+}
+
+/* Messages as rows: who, what, when; unread ones carry a cobalt mark and darker ink. */
+.mail-list {
+  background: var(--sheet);
+  padding: 4px 0;
+}
+
+.mail-about {
+  padding: 4px 12px 6px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.mail-row {
+  display: grid;
+  grid-template-columns: 10px minmax(80px, 170px) minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--rule);
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+}
+
+.mail-dot {
+  width: 6px;
+  height: 6px;
+  align-self: center;
+  border-radius: 2px;
+}
+
+.mail-row.is-unread .mail-dot {
+  background: var(--accent);
+}
+
+.mail-from,
+.mail-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-row.is-unread .mail-from,
+.mail-row.is-unread .mail-subject {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mail-snippet {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.mail-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.mail-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.mail-files li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mail-saved {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+@media (max-width: 640px) {
+  .mail-row {
+    grid-template-columns: 10px minmax(0, 1fr) auto;
+  }
+
+  .mail-subject {
+    grid-column: 2 / -1;
+  }
+}

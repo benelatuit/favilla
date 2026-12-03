@@ -57,7 +57,7 @@ favilla mcp                             # verify configured MCP servers and list
 - **Syntax-checked edits.** `edit` applies multiple replacements in one call, falls back from exact match to whitespace- and drift-tolerant matching, rejects ambiguous targets with line numbers, runs syntax checks on TypeScript, JavaScript, Python, JSON, and YAML, queries language servers when installed, and preserves file encodings such as GBK and CRLF.
 - **Commands and project checks.** `shell` runs one-shot commands, `job` manages background servers and interactive processes, and `check` runs detected `types`, `lint`, `test`, and `build` tasks. When `beforeTests` is enabled, modified test files are also run against the pre-change code to confirm they fail without the fix.
 - **Cross-family shadow tests.** Setting `shadowTests.model` to a model from a second family runs an independent test writer in a project copy from the user prompt alone (`23 / 52` vs `20 / 52` Go bug-fix tasks passed, `0` fixes broken).
-- **Browser inspection and painting.** `browser` drives headless Chrome or Edge via numbered element refs (`[e7] button "Save"`), handles tabs, dialogs, and downloads, can attach to an open Chrome or Edge session, and checks desktop (`1280×800`) and mobile (`390×844`) widths in one pass for console errors, horizontal overflow, WCAG AA contrast failures, undersized tap targets, and broken images. `paint` renders layered canvas scenes to PNG.
+- **Browser inspection, canvas, music, and motion.** `browser` drives headless Chrome or Edge via numbered element refs (`[e7] button "Save"`), handles tabs, dialogs, and downloads, can attach to an open Chrome or Edge session, and checks desktop (`1280×800`) and mobile (`390×844`) widths in one pass for console errors, horizontal overflow, WCAG AA contrast failures, undersized tap targets, and broken images. `paint` renders layered 2D scenes and materials to PNG, `music` synthesizes multi-track scores to WAV, `film` renders keyframed HTML, Canvas, and WebGL scenes to MP4 with audio, and `watch` extracts contact sheets and audio spectrograms from video files.
 - **Web search and fetch.** OpenAI Responses models can use native provider search; all other models use built-in DuckDuckGo and Bing search (plus Brave and SearXNG when configured). `web_fetch` decodes page charsets and reads GitHub, Stack Overflow, and package registries via their APIs.
 
 ### Context Management
@@ -72,7 +72,7 @@ favilla mcp                             # verify configured MCP servers and list
 - **Mid-session model switching.** All models share Favilla's default tool set, so switching providers mid-session does not force compaction. Setting `"tools": "auto"` switches to model-family-specific schemas (`shell_command` + `apply_patch` on GPT models, `Read` / `Edit` / `Bash` / `Grep` on Anthropic models).
 - **Reasoning replay.** Preserves Anthropic thinking signatures, OpenAI encrypted reasoning items, Gemini thought signatures, and compatible `reasoning_content` or `<think>` blocks across tool loops. Effort levels adapt per model (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) and step down automatically if an endpoint rejects a level.
 - **File-scoped Sub-agents.** Write-capable Sub-agents can modify only their assigned paths; overlapping assignments run sequentially. Each Sub-agent report appends Favilla's verified diff counts, command list, and exit codes.
-- **Per-turn snapshots and branches.** Workspace snapshots record both agent edits and shell command file changes per turn (`/undo` or UI restore points put them back). Any earlier message can be edited or forked into a new branch, and interrupted tool calls recover cleanly on reopen.
+- **Per-turn snapshots and branches.** Workspace snapshots record both agent edits and shell command file changes per turn (`/undo` or UI restore points put them back). Any earlier message can be edited or forked into a new branch, and interrupted tool calls recover cleanly on reopen. Branches can also fork cleanly before or after a background job's wake turn, the sidebar tracks live branch lineage, and multiple sessions can be drag-selected into collapsible groups.
 
 ### Extensions, Mail, and Remote Access
 
@@ -137,7 +137,7 @@ Global settings live in `~/.favilla/config.json` (JSON with comments). Standing 
 
 - **Destructive-command guard.** Recursive deletes outside or across workspace roots, discarding uncommitted Git work, force pushes, history rewrites, disk/boot/power commands, killing processes by name, package publishing, and database drops pause for confirmation (or fail closed in headless mode). Runaway child processes that exhaust system RAM are terminated automatically (`memoryGuard`).
 - **Workspace trust boundary.** A repository's `.favilla/config.json` can set models, effort, context, instructions, skills, and tool profiles, and cannot override `providers`, API keys, `proxy`, `mcpServers`, `shell`, `browser`, `computer`, `remote`, or `guard`.
-- **Local storage.** Images, large outputs, and snapshots are deduplicated in a Brotli blob store, idle sessions are repacked and compressed, and session data is encrypted at rest under the OS account key store (`storage.encrypt`, enabled by default).
+- **Local storage.** Images, large outputs, and snapshots are deduplicated in a Brotli blob store, session index updates append to a compact journal (`index.journal.jsonl`), and idle sessions are repacked and compressed. New sessions are stored unencrypted by default for fast local I/O (`storage.encrypt: false`). Setting `storage.encrypt: true` encrypts new data at rest under the OS account key store while keeping existing files readable.
 
 ## Interfaces
 
@@ -159,7 +159,7 @@ Built-in commands: `/model`, `/effort`, `/plan`, `/rewind`, `/fork`, `/diff`, `/
 
 ### Desktop App and Browser UI (`fav web`)
 
-Runs the agent engine in a separate utility process behind a random loopback token so heavy steps do not block the UI. Includes an expandable step timeline, per-turn file diffs and restore points, a scaled context-window breakdown, local-only token/cost/speed charts (`Settings > Usage`), Simple and Full mobile layouts, 10 UI languages, and 11 themes in `Settings > Appearance` (`Drafting`, `Night shift`, `Kiln`, `Kiln at night`, `Clear sky`, `Night flight`, `Daylight`, `Porcelain`, `Plain`, `Gesso`, `Lampblack`).
+Runs the agent engine in a separate utility process behind a random loopback token so heavy steps do not block the UI. Includes an expandable step timeline, per-turn file diffs and restore points, a scaled context-window breakdown, local-only token/cost/speed charts (`Settings > Usage`), Simple and Full mobile layouts, 10 UI languages, and 11 themes in `Settings > Appearance` (`Drafting`, `Night shift`, `Kiln`, `Kiln at night`, `Clear sky`, `Night flight`, `Daylight`, `Porcelain`, `Plain`, `Gesso`, `Lampblack`). Every step shows a pixel tool icon drawn on the same `17×17` grid as the app mark, each tool has its own micro-animation, and replies stream to the phone with low latency.
 
 | Shortcut | Action |
 |---|---|

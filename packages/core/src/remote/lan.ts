@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo, Socket } from 'node:net';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
+import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { debug } from '../util/log';
 import type { RemoteLink } from './link';
@@ -34,6 +36,94 @@ const HELLOS_PER_MINUTE = 30;
 const MAX_MESSAGE = 8 * 1024 * 1024;
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const PAGE_META = '<meta name="favilla-remote" content="1">';
+const META_TAG = crypto.createHash('sha256').update(PAGE_META).digest('hex').slice(0, 16);
+const TEXT = new Set(['.js', '.css', '.html', '.svg', '.json', '.webmanifest', '.txt']);
+const CACHE_BYTES = 8 * 1024 * 1024;
+const brotli = promisify(zlib.brotliCompress);
+const gzip = promisify(zlib.gzip);
+
+function encoding(header = ''): 'br' | 'gzip' | undefined {
+  const weights = new Map<string, number>();
+  for (const token of header.toLowerCase().split(',')) {
+    const match = /^\s*(br|gzip|\*)\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/.exec(token);
+    if (match) weights.set(match[1], Number(match[2] ?? 1));
+  }
+  const br = weights.get('br') ?? weights.get('*') ?? 0;
+  const gzip = weights.get('gzip') ?? weights.get('*') ?? 0;
+  return br > 0 && br >= gzip ? 'br' : gzip > 0 ? 'gzip' : undefined;
+}
+
+/** Shared representation handling; each listener still resolves and authorizes its own paths. */
+export class StaticAssets {
+  private cache = new Map<string, Buffer>();
+  private loading = new Map<string, Promise<Buffer>>();
+  private bytes = 0;
+
+  async serve(req: http.IncomingMessage, res: http.ServerResponse, file: string, stat: fs.Stats, headers: Record<string, string>, markPage = false): Promise<void> {
+    const ext = path.extname(file);
+    const marked = markPage && ext === '.html';
+    // A weak validator identifies the same resource across lossless content codings.
+    const tag = `"${stat.size.toString(16)}-${stat.mtimeMs.toString(16)}${marked ? `-${META_TAG}` : ''}"`;
+    headers.ETag = `W/${tag}`;
+    const text = TEXT.has(ext);
+    if (text) headers.Vary = 'Accept-Encoding';
+    const size = stat.size + (marked ? Buffer.byteLength(PAGE_META) : 0);
+    const coding = text && size >= 1024 ? encoding(req.headers['accept-encoding']) : undefined;
+    if (coding) headers['Content-Encoding'] = coding;
+    const readOnly = req.method === 'GET' || req.method === 'HEAD';
+    if (readOnly && req.headers['if-none-match']?.split(',').some(v => v.trim() === '*' || v.trim().replace(/^W\//, '') === tag)) {
+      res.writeHead(304, headers).end();
+      return;
+    }
+    if (req.method === 'HEAD') {
+      res.writeHead(200, headers).end();
+      return;
+    }
+    if (!marked && !coding) {
+      res.writeHead(200, headers);
+      fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+      return;
+    }
+    const key = `${file}:${tag}:${coding ?? 'identity'}`;
+    let data = this.cache.get(key);
+    if (!data) {
+      let pending = this.loading.get(key);
+      if (!pending) {
+        pending = this.load(key, file, marked, coding).finally(() => this.loading.delete(key));
+        this.loading.set(key, pending);
+      }
+      try {
+        data = await pending;
+      } catch (error) {
+        // The file may disappear after stat. Do not cache a failure or label it as a compressed response.
+        const { ETag, 'Content-Encoding': unused, ...rest } = headers;
+        res.writeHead((error as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 500, { ...rest, 'Cache-Control': 'no-store' }).end();
+        return;
+      }
+    }
+    res.writeHead(200, headers).end(data);
+  }
+
+  private async load(key: string, file: string, marked: boolean, coding?: 'br' | 'gzip'): Promise<Buffer> {
+    let data: Buffer = await fs.promises.readFile(file);
+    if (marked) {
+      const at = Math.max(0, data.indexOf('</head>'));
+      data = Buffer.concat([data.subarray(0, at), Buffer.from(PAGE_META), data.subarray(at)]);
+    }
+    if (coding === 'br') data = await brotli(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
+    if (coding === 'gzip') data = await gzip(data);
+    if (data.length <= CACHE_BYTES) {
+      while (this.cache.size >= 64 || this.bytes + data.length > CACHE_BYTES) {
+        const first = this.cache.keys().next().value!;
+        this.bytes -= this.cache.get(first)!.length;
+        this.cache.delete(first);
+      }
+      this.cache.set(key, data);
+      this.bytes += data.length;
+    }
+    return data;
+  }
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -109,7 +199,7 @@ function headersFor(host: string | undefined): Record<string, string> {
  * The server's end of one phone's WebSocket (RFC 6455), as much as the page needs: text messages, in fragments or
  * whole, pings both ways, and a close. No extensions are offered, so frames come uncompressed.
  */
-class PhoneSocket {
+export class PhoneSocket {
   closed = false;
   private buf: Buffer = Buffer.alloc(0);
   private fragments: Buffer[] = [];
@@ -182,7 +272,13 @@ class PhoneSocket {
       head[1] = 127;
       head.writeBigUInt64BE(BigInt(len), 2);
     }
-    this.socket.write(Buffer.concat([head, payload]));
+    this.socket.cork?.();
+    try {
+      this.socket.write(head);
+      if (len) this.socket.write(payload);
+    } finally {
+      this.socket.uncork?.();
+    }
   }
 
   private onData(d: Buffer): void {
@@ -210,8 +306,11 @@ class PhoneSocket {
       if (this.fragmentBytes + len > MAX_MESSAGE) return this.close(1009, 'message too big');
       if (this.buf.length < off + 4 + len) return;
       const mask = this.buf.subarray(off, off + 4);
-      const payload = Buffer.from(this.buf.subarray(off + 4, off + 4 + len));
-      for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+      const payload = this.buf.subarray(off + 4, off + 4 + len);
+      const word = mask.readUInt32LE(0);
+      let i = 0;
+      for (; i + 4 <= len; i += 4) payload.writeUInt32LE((payload.readUInt32LE(i) ^ word) >>> 0, i);
+      for (; i < len; i++) payload[i] ^= mask[i & 3];
       this.buf = this.buf.subarray(off + 4 + len);
       this.onFrame((b0 & 0x80) !== 0, b0 & 0x0f, payload);
     }
@@ -236,7 +335,7 @@ class PhoneSocket {
     this.fragments.push(payload);
     this.fragmentBytes += payload.length;
     if (!fin) return;
-    const whole = Buffer.concat(this.fragments);
+    const whole = this.fragments.length === 1 ? payload : Buffer.concat(this.fragments);
     this.fragments = [];
     this.fragmentBytes = 0;
     let text: string;
@@ -245,7 +344,8 @@ class PhoneSocket {
     } catch {
       return this.close(1007, 'not UTF-8');
     }
-    this.onText(text);
+    if (text === '{"t":"ping"}') this.send('{"t":"pong"}');
+    else this.onText(text);
   }
 }
 
@@ -287,7 +387,7 @@ export class LanDoor {
   private server: http.Server | null = null;
   private phones = new Set<PhoneSocket>();
   private hellos: number[] = [];
-  private page: { file: string; mtime: number; html: string } | null = null;
+  private assets = new StaticAssets();
 
   constructor(private readonly o: LanDoorOptions) {}
 
@@ -299,6 +399,7 @@ export class LanDoor {
   async start(): Promise<void> {
     if (this.server) return;
     const server = http.createServer((req, res) => this.serve(req, res));
+    server.on('connection', s => s.setNoDelay?.(true));
     server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void this.upgrade(req, socket, head).catch(() => socket.destroy()));
     server.on('clientError', (_e, socket: Duplex) => socket.destroy());
     server.headersTimeout = 10_000;
@@ -349,7 +450,7 @@ export class LanDoor {
     this.o.onState?.();
   }
 
-  private serve(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async serve(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const plain = (status: number, text: string) => {
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', ...headersFor(undefined) });
       res.end(text);
@@ -369,7 +470,7 @@ export class LanDoor {
     if (file !== root && !file.startsWith(root + path.sep)) return plain(404, 'Not here.');
     let stat: fs.Stats | null = null;
     try {
-      stat = fs.statSync(file);
+      stat = await fs.promises.stat(file);
     } catch {
       stat = null;
     }
@@ -377,37 +478,18 @@ export class LanDoor {
       // A missing file is missing; a route of the page (no extension) is the page.
       if (path.extname(pathname)) return plain(404, 'Not here.');
       file = path.join(root, 'index.html');
+      try { stat = await fs.promises.stat(file); } catch { return plain(404, 'The Favilla page is not built on this computer.'); }
     }
+    if (!stat.isFile()) return plain(404, 'Not here.');
     const ext = path.extname(file);
     const headers: Record<string, string> = { 'Content-Type': MIME[ext] ?? 'application/octet-stream', ...headersFor(req.headers.host) };
-    if (ext === '.html') {
-      let html: string;
-      try {
-        html = this.pageOf(file);
-      } catch {
-        return plain(404, 'The Favilla page is not built on this computer.');
-      }
-      headers['Cache-Control'] = 'no-store';
-      res.writeHead(200, headers);
-      res.end(req.method === 'HEAD' ? undefined : html);
-      return;
+    headers['Cache-Control'] = ext === '.html' ? 'no-store' : file.startsWith(path.join(root, 'assets') + path.sep) ? 'public, max-age=31536000, immutable' : 'no-cache';
+    try {
+      await this.assets.serve(req, res, file, stat, headers, true);
+    } catch {
+      if (!res.headersSent) plain(404, 'Not here.');
+      else res.destroy();
     }
-    headers['Cache-Control'] = file.startsWith(path.join(root, 'assets') + path.sep) ? 'public, max-age=31536000, immutable' : 'no-cache';
-    res.writeHead(200, headers);
-    if (req.method === 'HEAD') return void res.end();
-    fs.createReadStream(file)
-      .on('error', () => res.destroy())
-      .pipe(res);
-  }
-
-  /** The page as the relay serves it: marked so it knows it runs on a phone. */
-  private pageOf(file: string): string {
-    const mtime = fs.statSync(file).mtimeMs;
-    if (this.page?.file === file && this.page.mtime === mtime) return this.page.html;
-    const raw = fs.readFileSync(file, 'utf8');
-    const html = raw.includes('</head>') ? raw.replace('</head>', `${PAGE_META}</head>`) : PAGE_META + raw;
-    this.page = { file, mtime, html };
-    return html;
   }
 
   private async upgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -430,13 +512,11 @@ export class LanDoor {
     this.hellos.push(now);
     const accept = crypto.createHash('sha1').update(key + GUID).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    (socket as Socket).setNoDelay?.(true);
     let peer: ReturnType<RemoteLink['attachLocal']> | null = null;
     const ws = new PhoneSocket(
       socket,
       (text) => {
         // The same frames the relay speaks with a phone, so the page cannot tell the two apart.
-        if (text === '{"t":"ping"}') return ws.send('{"t":"pong"}');
         let f: { t?: string; d?: unknown };
         try {
           f = JSON.parse(text);

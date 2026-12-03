@@ -1,10 +1,8 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { readStyles } from './styles';
 
-const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/styles');
-const css = Object.fromEntries(fs.readdirSync(dir).filter((f) => f.endsWith('.css')).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')]));
+// Every sheet, those in folders as well (timeline/*.css), without their comments.
+const css = readStyles({ comments: false });
 
 /** Splits on the commas outside brackets. */
 function split(list: string): string[] {
@@ -35,6 +33,13 @@ const COLOUR = /^(all|background(-color)?|color|border(-\w+)?(-color)?|box-shado
 describe('the repaint rule of a theme switch', () => {
   const repaint = /\.is-repainting\s*:is\(([^{]*)\)\s*\{/.exec(css['base.css']);
   const listed = new Set(split(repaint?.[1] ?? ''));
+
+  it('reads the sheets split into folders as well as those at the top', () => {
+    expect(Object.keys(css)).toContain('base.css');
+    expect(Object.keys(css).filter((f) => f.startsWith('timeline/')).length).toBeGreaterThanOrEqual(5);
+    // The timeline's own sheet only gathers its parts, so a rule cannot hide in it outside the scan.
+    expect(css['timeline.css'].replace(/@import '[^']+';/g, '').trim()).toBe('');
+  });
 
   it('names every control that eases a colour', () => {
     expect(repaint).not.toBeNull();

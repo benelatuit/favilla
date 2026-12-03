@@ -1,5 +1,6 @@
 import type { ServerEvent } from './api';
 import { desktop } from './desktop';
+import { errorText } from './format';
 import { fill, resolveLang, translate } from './i18n';
 import type { SessionListItem } from './types';
 
@@ -18,7 +19,7 @@ export function notifyAway(e: ServerEvent, sessions: SessionListItem[], language
   let body = '';
   if (e.type === 'turn.end') {
     if (e.reason === 'done') body = tr('Finished');
-    else if (e.reason === 'error') body = fill(tr('Stopped: {n}'), (e.error ?? '').slice(0, 120));
+    else if (e.reason === 'error') body = fill(tr('Stopped: {n}'), errorText(e.error ?? '').slice(0, 120));
     else if (e.reason === 'max_steps') body = tr('Stopped at the step limit');
   } else if (e.type === 'permission.request') body = fill(tr('Waiting for your approval: {n}'), e.request.title.slice(0, 120));
   else if (e.type === 'question.request') body = tr('Waiting for your answer');

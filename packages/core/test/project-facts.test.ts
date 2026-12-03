@@ -4,12 +4,12 @@ import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { projectFacts } from '../src/prompt/env';
 import { toForward } from '../src/util/paths';
-import { capture } from '../src/util/proc';
+import * as proc from '../src/util/proc';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'favilla-project-facts-'));
 const project = path.join(home, 'project');
 const elsewhere = path.join(home, 'elsewhere');
-const git = (cwd: string, ...args: string[]) => capture('git', args, { cwd, timeoutMs: 6000 });
+const git = (cwd: string, ...args: string[]) => proc.capture('git', args, { cwd, timeoutMs: 6000 });
 
 beforeAll(() => {
   vi.stubEnv('FAVILLA_HOME', home);
@@ -52,6 +52,29 @@ async function check(cwd: string) {
   const note = await projectFacts({ cwd });
   expect(note.split('\nTop-level entries:')[0]).toBe(want.join('\n'));
 }
+
+it('skips Git in a plain folder and notices a repository created there on the next call', async () => {
+  const cwd = fs.mkdtempSync(path.join(home, 'new-repo-'));
+  const probe = vi.spyOn(proc, 'capture');
+  try {
+    expect(await projectFacts({ cwd })).toContain('Git: not a repository');
+    expect(probe.mock.calls.filter(([cmd]) => cmd === 'git')).toHaveLength(0);
+    expect((await git(cwd, 'init', '--quiet')).code).toBe(0);
+    await check(cwd);
+    const sub = path.join(cwd, 'nested');
+    const alias = path.join(home, 'alias');
+    fs.mkdirSync(sub);
+    fs.symlinkSync(sub, alias, 'junction');
+    await check(alias);
+    vi.stubEnv('GIT_DIR', path.join(cwd, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', elsewhere);
+    await check(elsewhere);
+  } finally {
+    delete process.env.GIT_DIR;
+    delete process.env.GIT_WORK_TREE;
+    probe.mockRestore();
+  }
+});
 
 it('keeps the Git note byte-for-byte for an unborn branch, tracking branches, staged paths, and a detached worktree', async () => {
   await check(elsewhere);

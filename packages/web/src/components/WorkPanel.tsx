@@ -1,6 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
-import { actions, confirmDialog, setUi, settingSaveError, toast, useStore } from '../lib/store';
+import { closeDoc, shownDoc, showDoc } from '../lib/docs';
+import { fileName, runsWhenOpened } from '../lib/fileRefs';
+import { useLeaving } from '../lib/glide';
+import { useMedia, useSimple, WIDE_PANEL } from '../lib/layout';
+import { actions, confirmDialog, setUi, settingSaveError, toast, useStore, type PanelDoc } from '../lib/store';
 import { fill, useT } from '../lib/i18n';
 import { diffOp, fmtTokens, plainTitle, shortPath } from '../lib/format';
 import { resetIn, windowName } from '../lib/plan';
@@ -8,10 +12,14 @@ import { absolutePath, desktop } from '../lib/desktop';
 import type { ContextReport, SessionUsage, TurnChanges } from '../lib/types';
 import { BinarySize, DiffView } from './tools/DiffTool';
 import { Popover, anchorOf, type Anchor } from './ui/Popover';
-import { ArrowCounterClockwise, ArrowSquareOut, ArrowsInLineVertical, CaretRight, GitDiff, ListNumbers, X } from './icons';
+import { ArrowCounterClockwise, ArrowSquareOut, ArrowsInLineHorizontal, ArrowsInLineVertical, ArrowsOutLineHorizontal, CaretRight, FileCode, GitDiff, ListNumbers, X } from './icons';
 import { Pen } from './Pen';
 import { PreviewTab } from './Preview';
+import { FileView } from './FileView';
+import { mediaIcon, MediaPanel } from './media-open';
+import { ChangesView } from './ChangesView';
 import { showBlock } from '../lib/find';
+import { moreAround, scrollToShow, tabFromKey } from '../lib/tabStrip';
 import { userTurns, userWords } from '../lib/messages';
 import { turnFace } from '../lib/turns';
 import { openViewer } from './ui/Viewer';
@@ -325,15 +333,47 @@ export function ContextTab() {
 /** Restore points a tape shows before it is asked for the rest. */
 const NEWEST = 8;
 
+/**
+ * The restore points last read for each session, by session, its turns and whether it was at work, so going back to a
+ * session shows its tape at once and asks again only when a turn came since. Closing the panel drops a session's.
+ */
+const CHANGES_KEPT = 24;
+const keptChanges = new Map<string, TurnChanges[]>();
+
+function keepChanges(key: string, list: TurnChanges[]): void {
+  keptChanges.delete(key);
+  keptChanges.set(key, list);
+  while (keptChanges.size > CHANGES_KEPT) {
+    const oldest = keptChanges.keys().next().value;
+    if (oldest === undefined) break;
+    keptChanges.delete(oldest);
+  }
+}
+
+function forgetChanges(id: string): void {
+  for (const key of [...keptChanges.keys()]) if (key.startsWith(`${id}:`)) keptChanges.delete(key);
+}
+
+/**
+ * How long the restore points of a session just opened wait before they are asked for: the session's own view goes
+ * first, uncontested, on a server that answers one request at a time.
+ */
+const CHANGES_DELAY_MS = 90;
+
 function ChangesTab({ visible }: { visible: boolean }) {
   const t = useT();
   const id = useStore((s) => s.session?.meta.id);
   const cwd = useStore((s) => s.session?.meta.cwd ?? '');
-  const turns = useStore((s) => visible ? (s.session?.turns.length ?? 0) : 0);
+  const turns = useStore((s) => visible ? `${s.session?.turns.length ?? 0}:${s.session?.turns.at(-1) ?? ''}` : '');
   const status = useStore((s) => visible ? s.session?.status : undefined);
+  const viewLoading = useStore((s) => !!s.session?.sessionLoading);
   const messages = useStore((s) => visible ? s.session?.messages : undefined);
   const results = useStore((s) => visible ? s.results : undefined);
-  const [changes, setChanges] = useState<TurnChanges[] | null>(null);
+  const key = id ? `${id}:${turns}:${status === 'idle' ? 'idle' : 'live'}` : '';
+  // A session switched to shows the tape kept for it, or none: never the last session's (the tab is keyed by session).
+  const [changes, setChanges] = useState<TurnChanges[] | null>(() => (visible && key && keptChanges.get(key)) || null);
+  /** The first ask after the tab came (a session opened, the panel opened) waits; later ones go at once. */
+  const asked = useRef(false);
   const [openFile, setOpenFile] = useState<string | null>(null);
   /** Restore points opened to their files. */
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -341,17 +381,40 @@ function ChangesTab({ visible }: { visible: boolean }) {
   const [all, setAll] = useState(false);
 
   useLayoutEffect(() => {
-    if (!visible) setChanges(null);
-  }, [visible]);
+    if (visible) return;
+    setChanges(null);
+    // Opened again, the panel reads the tape afresh.
+    if (id) forgetChanges(id);
+    asked.current = false;
+  }, [visible, id]);
 
   useEffect(() => {
-    if (!visible || !id) return;
+    if (!visible || !id || viewLoading) return;
+    const kept = keptChanges.get(key);
+    if (kept) {
+      setChanges(kept);
+      // A session at rest has the tape it had; one at work can have changed files since, and is asked again.
+      if (status === 'idle') return;
+    }
     const controller = new AbortController();
-    api<TurnChanges[]>(`/sessions/${id}/changes`, { signal: controller.signal })
-      .then((c) => !controller.signal.aborted && setChanges(c.filter((x) => x.files.length).reverse()))
-      .catch(() => !controller.signal.aborted && setChanges([]));
-    return () => controller.abort();
-  }, [visible, id, turns, status]);
+    const ask = () =>
+      api<TurnChanges[]>(`/sessions/${id}/changes`, { signal: controller.signal })
+        .then((c) => {
+          if (controller.signal.aborted) return;
+          const list = c.filter((x) => x.files.length).reverse();
+          keepChanges(key, list);
+          setChanges(list);
+        })
+        .catch(() => !controller.signal.aborted && setChanges([]));
+    const first = !asked.current;
+    asked.current = true;
+    const timer = first ? setTimeout(ask, CHANGES_DELAY_MS) : undefined;
+    if (!first) void ask();
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      controller.abort();
+    };
+  }, [visible, id, key, status, viewLoading]);
 
   if (!visible || !results) return null;
 
@@ -377,6 +440,7 @@ function ChangesTab({ visible }: { visible: boolean }) {
     if (!ok) return;
     try {
       await api(`/sessions/${id}/undo`, { body: { turn } });
+      if (id) forgetChanges(id);
       setChanges(null);
       await actions.refreshSession();
     } catch (e) {
@@ -464,13 +528,13 @@ function ChangesTab({ visible }: { visible: boolean }) {
                         {f.binary ? <BinarySize bytes={f.binary} /> : <><span className="add">+{f.added}</span> <span className="del">−{f.removed}</span></>}
                       </span>
                     </Row>
-                    {desktop && f.op !== 'delete' && (
+                    {desktop && f.op !== 'delete' && !runsWhenOpened(abs) && (
                       <button
                         type="button"
                         className="icon-btn is-small"
                         aria-label={t('Open file')}
                         data-tip={t('Open file')}
-                        onClick={() => desktop!.openPath(abs).then((err) => err && toast(err, 'error'))}
+                        onClick={() => desktop!.openPath(abs).then((err) => err && toast(t(err), 'error'))}
                       >
                         <ArrowSquareOut size={14} />
                       </button>
@@ -565,7 +629,7 @@ function OutlineTab() {
               onClick={() => {
                 showBlock(m.id);
                 // A drawer over the conversation steps aside for it.
-                if (!window.matchMedia('(min-width: 1180px)').matches) setUi({ panel: false });
+                if (!window.matchMedia(WIDE_PANEL).matches) setUi({ panel: false });
               }}
             >
               <span className="outline-n num">{m.n}</span>
@@ -591,31 +655,197 @@ const TABS = [
   { id: 'outline', label: 'Outline' },
 ] as const;
 
+/** A file's tab is named by the file, and by its folder too when another tab has the same name. */
+function docNames(docs: PanelDoc[], untitled: string): Map<string, { name: string; folder: string }> {
+  const names = new Map<string, { name: string; folder: string }>();
+  const seen = new Map<string, number>();
+  for (const d of docs) if (d.kind !== 'changes') seen.set(fileName(d.path), (seen.get(fileName(d.path)) ?? 0) + 1);
+  for (const d of docs) {
+    if (d.kind === 'changes') {
+      names.set(d.id, { name: d.title || untitled, folder: '' });
+      continue;
+    }
+    const name = fileName(d.path);
+    const parts = d.path.split(/[\\/]/).filter(Boolean);
+    names.set(d.id, { name, folder: (seen.get(name) ?? 0) > 1 && parts.length > 1 ? parts[parts.length - 2] : '' });
+  }
+  return names;
+}
+
+/**
+ * A file or a turn's changes open in the panel: its name to show it, a cross, a middle click or Delete while it has
+ * the keys to close it.
+ */
+function DocTab({ doc, name, folder, on }: { doc: PanelDoc; name: string; folder: string; on: boolean }) {
+  const t = useT();
+  const Icon = doc.kind === 'file' ? FileCode : doc.kind === 'media' ? mediaIcon(doc.path) : GitDiff;
+  return (
+    <span
+      className={`panel-tab ${on ? 'is-on' : ''}`}
+      role="presentation"
+      // A file's tab has the file's own menu on a right click: open it in the editor, show it in its folder, copy its path.
+      {...(doc.kind !== 'changes' && { 'data-ctx': 'file', 'data-file': doc.path, 'data-session': doc.session })}
+      onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+      onAuxClick={(e) => e.button === 1 && closeDoc(doc.id)}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={on}
+        tabIndex={on ? 0 : -1}
+        className="panel-tab-name"
+        data-tip={doc.kind === 'changes' ? name : doc.path}
+        onClick={() => showDoc(doc.id)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Delete') return;
+          e.preventDefault();
+          closeDoc(doc.id);
+        }}
+      >
+        <Icon size={14} />
+        <span className={doc.kind === 'changes' ? 'panel-tab-text' : 'panel-tab-text mono'}>{name}</span>
+        {folder && <span className="panel-tab-folder mono">{folder}</span>}
+      </button>
+      <button type="button" className="tab-close" tabIndex={-1} aria-label={fill(t('Close {n}'), name)} onClick={() => closeDoc(doc.id)}>
+        <X size={12} />
+      </button>
+    </span>
+  );
+}
+
+/**
+ * The panel beside the conversation: its own tabs (what the session changed, the page it serves, the outline), and
+ * after them a tab for each file and each turn's changes opened from the conversation, as an editor opens them beside
+ * it. A document shown covers the panel's own tab, which keeps its place and state underneath; closing the document
+ * goes back to what the panel showed before it. On a phone, and under a sheet over the window, a document opens over
+ * the page instead (DocSheet).
+ */
 export function WorkPanel() {
   const t = useT();
-  const open = useStore((s) => s.ui.panel);
+  // Shut, it goes on showing what it showed while it eases out (lib/glide.ts).
+  const leaving = useLeaving();
+  const open = useStore((s) => s.ui.panel) || leaving;
   const id = useStore((s) => s.session?.meta.id);
   // A tab saved by an older version (the plan, now in the goal card above the conversation; the context, now over the
   // composer) opens on the changes.
   const saved = useStore((s) => s.ui.panelTab);
   const tab = saved === 'outline' || saved === 'preview' ? saved : 'changes';
-  // A page is easier to point at wider than the panel: the preview can take half the window.
-  const [wide, setWide] = useState(false);
+  const all = useStore((s) => s.ui.docs);
+  const owner = useStore((s) => s.activeId);
+  const docs = useMemo(() => all.filter((d) => d.owner === owner), [all, owner]);
+  const simple = useSimple();
+  // In the simple layout the panel is a drawer, and a document opens over the page (DocSheet) with the drawer under it.
+  const docShown = useStore(shownDoc);
+  const shown = simple ? null : docShown;
+  const covered = useStore((s) => !!s.ui.sheet);
+  const max = useStore((s) => s.ui.panelMax);
+  const docked = useMedia(WIDE_PANEL);
+  const untitled = t('Continued on its own');
+  const names = useMemo(() => docNames(docs, untitled), [docs, untitled]);
+  const strip = useRef<HTMLDivElement>(null);
+
+  // Tabs out of view to either side of the strip: an edge of it says so.
+  const [more, setMore] = useState({ before: false, after: false });
+  const measure = () => {
+    const el = strip.current;
+    if (!el) return;
+    const m = moreAround(el.scrollLeft, el.clientWidth, el.scrollWidth);
+    setMore((was) => (was.before === m.before && was.after === m.after ? was : m));
+  };
+
+  // The tab shown is in view in the strip, however many are open, with a little of the next one beside it. Measured
+  // as the frame is drawn, which lays the page out anyway: measured as the tab changed, it laid the page out once more
+  // when a file widened the panel.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const el = strip.current;
+      const on = el?.querySelector<HTMLElement>('.panel-tab.is-on, [role=tab].is-on');
+      if (!el || !on) return measure();
+      const to = scrollToShow(on.offsetLeft, on.offsetWidth, el.scrollLeft, el.clientWidth, el.scrollWidth);
+      // At once: the strip is read as it is drawn, and a smooth scroll left the tab half out for its first frames.
+      if (to !== null) el.scrollLeft = to;
+      measure();
+    });
+    return () => cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `measure` reads the strip.
+  }, [shown?.id, docs.length, tab]);
+
+  useEffect(() => {
+    const el = strip.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const o = new ResizeObserver(() => measure());
+    o.observe(el);
+    return () => o.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `measure` reads the strip.
+  }, []);
+
+  // Arrows, Home and End move along the tabs, as in any tab strip; the tab moved to is shown.
+  const arrows = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')];
+    const at = tabs.indexOf(document.activeElement as HTMLElement);
+    const to = at < 0 ? null : tabFromKey(e.key, at, tabs.length);
+    if (to === null) return;
+    e.preventDefault();
+    tabs[to].focus();
+    tabs[to].click();
+  };
+
   return (
-    <aside className={`workpanel ${tab === 'preview' && wide ? 'is-wide' : ''}`} aria-label={t('Side panel')}>
-      <div className="tabs" role="tablist">
-        {TABS.map(({ id, label }) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'is-on' : ''} onClick={() => setUi({ panelTab: id })}>
-            {t(label)}
+    <aside id="side-panel" className="workpanel" aria-label={t('Side panel')}>
+      <div className={`tabs${more.before ? ' is-more-before' : ''}${more.after ? ' is-more-after' : ''}`}>
+        <div
+          className="tab-list"
+          role="tablist"
+          aria-label={t('Side panel')}
+          ref={strip}
+          onWheel={(e) => {
+            // A wheel that turns only up and down moves along the tabs.
+            if (e.deltaY && !e.deltaX) e.currentTarget.scrollLeft += e.deltaY;
+          }}
+          onScroll={measure}
+          onKeyDown={arrows}
+        >
+          {TABS.map(({ id, label }) => (
+            <button key={id} type="button" role="tab" aria-selected={!shown && tab === id} tabIndex={!shown && tab === id ? 0 : -1} className={!shown && tab === id ? 'is-on' : ''} onClick={() => setUi({ panelTab: id })}>
+              {t(label)}
+            </button>
+          ))}
+          {docs.length > 0 && <span className="tabs-rule" aria-hidden />}
+          {docs.map((d) => {
+            const n = names.get(d.id)!;
+            return <DocTab key={d.id} doc={d} name={n.name} folder={n.folder} on={shown?.id === d.id} />;
+          })}
+        </div>
+        {docked && (
+          <button type="button" className="icon-btn is-small panel-max" aria-label={t(max ? 'Restore panel' : 'Maximize panel')} data-tip={t(max ? 'Restore panel' : 'Maximize panel')} onClick={() => setUi({ panelMax: !max })}>
+            {max ? <ArrowsInLineHorizontal size={14} /> : <ArrowsOutLineHorizontal size={14} />}
           </button>
-        ))}
+        )}
         <button type="button" className="icon-btn is-small panel-close" aria-label={t('Close panel')} onClick={() => setUi({ panel: false })}>
           <X size={14} />
         </button>
       </div>
-      {tab === 'preview' && <PreviewTab open={open} wide={wide} onWide={setWide} />}
-      {tab === 'changes' && <ChangesTab key={id} visible={open} />}
-      {open && tab === 'outline' && <OutlineTab key={id} />}
+      {/* Under a document the tab keeps its state, its scroll and a page loaded in the preview, and asks for nothing. */}
+      <Activity mode={shown ? 'hidden' : 'visible'}>
+        {tab === 'preview' && <PreviewTab open={open} />}
+        {tab === 'changes' && <ChangesTab key={id} visible={open} />}
+        {open && tab === 'outline' && <OutlineTab key={id} />}
+      </Activity>
+      {shown && !covered && (
+        <div className="panel-doc" key={shown.id}>
+          {shown.kind === 'file' ? <FileView doc={shown} inline /> : shown.kind === 'media' ? <MediaPanel doc={shown} inline /> : <ChangesView view={shown} inline />}
+        </div>
+      )}
     </aside>
   );
+}
+
+/** On a phone, and over a sheet that covers the panel, the document shown opens over the page. */
+export function DocSheet() {
+  const doc = useStore(shownDoc);
+  const simple = useSimple();
+  const covered = useStore((s) => !!s.ui.sheet);
+  if (!doc || !(simple || covered)) return null;
+  if (doc.kind === 'media') return <MediaPanel key={doc.id} doc={doc} />;
+  return doc.kind === 'file' ? <FileView key={doc.id} doc={doc} /> : <ChangesView key={doc.id} view={doc} />;
 }

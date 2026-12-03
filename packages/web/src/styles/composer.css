@@ -1,11 +1,13 @@
-/* The composer: a raised plate on the vellum with the session's controls along its lower edge. */
+/* The composer: a sheet resting on the paper, the session's controls along its lower edge. It rests as the open
+   session in the sidebar and the sent message do; only what opens from it (menus, the model list) floats. With the
+   lift of a menu it had merged with the model list laid over it. */
 
 .composer {
   position: relative;
   border-radius: var(--r-lg);
   border: 1px solid var(--rule-strong);
   background: var(--sheet);
-  box-shadow: var(--highlight), var(--shadow-2);
+  box-shadow: var(--highlight), var(--shadow-1);
   transition:
     border-color var(--fast) var(--ease),
     background var(--fast) var(--ease);
@@ -31,10 +33,12 @@
   margin-bottom: 16px;
 }
 
-.composer textarea {
+.composer > textarea {
   display: block;
   width: 100%;
   max-height: 300px;
+  /* The box grows with its text where the browser can size it (Composer.tsx, SIZES_ITSELF). */
+  field-sizing: content;
   padding: 14px 16px 6px;
   border: 0;
   background: transparent;
@@ -45,17 +49,21 @@
   outline: none;
 }
 
-.composer.is-hero textarea {
+/* Three lines when empty, as rows="3" gives it where the script sizes the box; 16 px type under a finger. */
+.composer.is-hero > textarea {
   min-height: 92px;
+  min-height: calc(3lh + 22px);
+  max-height: 320px;
   padding-top: 16px;
 }
 
+/* The first glyph of the bar stands on the text's left edge, 16px in, as the attachments and waiting messages do. */
 .composer-bar {
   display: flex;
   align-items: center;
   gap: 2px;
   min-width: 0;
-  padding: 4px 8px 8px 6px;
+  padding: 4px 8px 8px 10px;
 }
 
 .composer-bar > .icon-btn {
@@ -68,6 +76,7 @@
 @media (pointer: coarse) {
   .composer-bar {
     gap: 6px;
+    padding-left: 6px;
   }
 
   .composer-bar > .icon-btn {
@@ -81,6 +90,8 @@
   min-width: 4px;
 }
 
+/* The model's name is the one word on the row that can be cut, and only once the parts below have given way
+   (composerFit.ts): the picker alone may shrink, the other controls keep their size. */
 .model-select {
   flex-shrink: 1;
 }
@@ -89,8 +100,149 @@
   max-width: 180px;
 }
 
-.effort-select {
+/* The reasoning effort (EffortControl.tsx): the ember, drawn in lamps on a canvas in the ink, and the level's name. */
+.effort {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--r-md);
+  color: var(--ink-2);
+  font: 500 var(--fs-sm) / 1 var(--font-mono);
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.effort.is-slider,
+.effort.is-toggle {
+  cursor: pointer;
+}
+
+/* A press that moves sideways drags the level, so the browser takes no gesture from it. */
+.effort.is-slider {
+  touch-action: none;
+}
+
+.effort.is-slider:hover,
+.effort.is-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.effort.is-open {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.effort.is-fixed {
+  color: var(--ink-3);
+}
+
+/* The picture's window: one frame of its sheet (lib/ember.ts). The transform moves the sheet and nothing scrolls it,
+   so it clips without being a scroll container. */
+.effort-frame {
+  display: block;
+  flex: none;
+  overflow: clip;
+}
+
+.effort-pic {
+  display: block;
+  color: var(--ink);
+}
+
+.effort.is-fixed .effort-pic {
+  color: var(--ink-2);
+}
+
+/* While the model works the ember burns: the sheet's 24 frames (SHEET) step by every 125 ms, the browser's own
+   animation, so it moves whenever the control is shown and costs no script. Its first frame is the flame at rest,
+   which is what shows with less motion asked for. */
+@media (prefers-reduced-motion: no-preference) {
+  .effort-pic[data-burning] {
+    animation: effort-burn 3s steps(24) infinite;
+  }
+}
+
+@keyframes effort-burn {
+  to {
+    transform: translateY(-100%);
+  }
+}
+
+/* The opened control: the model's levels along a bed of charcoal, the flame dragged along it. It opens over the
+   composer's text as the composer's menus do; opened by a drag it is there at once, with no opening movement under the
+   pointer. */
+.popover.effort-strip {
+  min-width: 0;
+  max-width: none;
+  padding: 6px 6px 4px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* With less motion every change is a 0.01 ms transition (base.css), which would hold the plate at its hidden place
+     for a frame after it is placed; the strip is placed at once, so a drag reads where it really is. */
+  transition: none;
+}
+
+.popover.effort-strip.is-instant {
+  animation: none;
+}
+
+/* Centred over the control, it grows from the control's middle, not from a corner. */
+.popover.effort-strip[data-side='top'] {
+  transform-origin: bottom center;
+}
+
+.popover.effort-strip[data-side='bottom'] {
+  transform-origin: top center;
+}
+
+.effort-track[data-drag] {
+  cursor: grabbing;
+}
+
+.effort-field {
+  display: block;
+  color: var(--ink);
+}
+
+.effort-stops {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 51px;
+}
+
+.effort-stop {
+  font: 400 11px / 16px var(--font-mono);
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.effort-stop[data-on] {
+  color: var(--ink);
+}
+
+/* What the row lets go of when it has no room for every word, in the order composerFit.ts takes the steps: the menus'
+   carets, the context reading, the plan word, the permission word, the effort's level name beside
+   its ember, the context ruler. A part that has given way leaves the row and is not drawn, but keeps its size, so the row can tell when there
+   is room for it again. It is held to the end of the box it is placed in, so it never reaches past an edge. */
+.composer-bar[data-give~='caret'] :is(.mode-select, .guard-select) > .select-caret,
+.composer-bar[data-give~='reading'] .gauge-value,
+.composer-bar[data-give~='mode'] .mode-select > .select-value,
+.composer-bar[data-give~='guard'] .guard-select > .select-value,
+.composer-bar[data-give~='effort'] .effort > .effort-name,
+.composer-bar[data-give~='gauge'] .gauge {
+  position: absolute;
+  inset-inline-end: 0;
+  visibility: hidden;
 }
 
 /* The mode and the permissions: what is not the default reads at a glance, plan in the accent ink,
@@ -119,6 +271,7 @@
   color: var(--warn);
 }
 
+/* Flat as every other control in the bar: the one filled square is the action, a shadow under it added nothing. */
 .send {
   flex: none;
   display: grid;
@@ -129,7 +282,6 @@
   border-radius: var(--r-md);
   background: var(--accent);
   color: var(--accent-ink);
-  box-shadow: var(--shadow-1);
   transition:
     background var(--fast) var(--ease),
     transform var(--fast) var(--ease);
@@ -141,13 +293,11 @@
 
 .send:active:not(:disabled) {
   transform: translateY(1px);
-  box-shadow: none;
 }
 
 .send:disabled {
   background: var(--sheet-3);
   color: var(--ink-4);
-  box-shadow: none;
 }
 
 .send.is-stop {
@@ -155,8 +305,88 @@
   color: var(--paper);
 }
 
+/* While the agent works with a message in the box, Stop stays in reach beside the two ways the message goes in: a
+   quiet square outlined as the bar's controls are, so the filled square is still the bar's one action. */
+.send.is-stop.is-paired {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--rule-strong);
+  background: transparent;
+  color: var(--ink-2);
+  transition:
+    background var(--fast) var(--ease),
+    border-color var(--fast) var(--ease),
+    color var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+
+.send.is-stop.is-paired:hover:not(:disabled) {
+  border-color: var(--ink-4);
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.send.is-stop.is-paired:active:not(:disabled) {
+  background: var(--press);
+}
+
+.send.is-stop.is-paired:disabled {
+  color: var(--ink-4);
+}
+
+/* Steer now: the message goes in at once, stopping the step under way. Its name is written, since it does what the
+   filled square beside it does with one more consequence; an outline in the controls' line, not a second fill. */
+.steer-now-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  margin-left: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    border-color var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+
+.steer-now-btn:hover:not(:disabled) {
+  border-color: var(--ink-4);
+  background: var(--hover);
+}
+
+.steer-now-btn:active:not(:disabled) {
+  background: var(--press);
+  transform: translateY(1px);
+}
+
+.steer-now-btn:disabled {
+  color: var(--ink-4);
+}
+
+/* Under a finger the three take a touch a little beyond their drawn edges, up to the middle of the gap between them. */
+@media (pointer: coarse) {
+  .send.is-paired,
+  .steer-now-btn {
+    position: relative;
+  }
+
+  .send.is-paired::after,
+  .steer-now-btn::after {
+    content: '';
+    position: absolute;
+    inset: -8px -3px;
+  }
+}
+
 /* Context use as a small ruler: ticks at every tenth, the compaction mark, the fill. */
 .gauge {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -260,28 +490,93 @@
   white-space: nowrap;
 }
 
-/* Messages sent while the agent works, pinned to the top of the box until it reads them: notes waiting their turn. */
+/* Messages sent while the agent works, at the top of the box until it reads them: plain rows above a hairline, apart
+   from the text being written below. Each had a dashed frame, and a stack of frames read as more fields to fill. */
+.queued-list {
+  border-bottom: 1px solid var(--rule);
+}
+
 .queued {
   display: flex;
   flex-direction: column;
-  gap: 4px;
   margin: 0;
-  padding: 10px 10px 0;
+  padding: 6px 8px;
   list-style: none;
+}
+
+/* Two or more waiting: one quiet line over the rows, how many on the left and Clear all on the right, ruled off by a
+   hairline. A line, not a box: the rows below are the queue. */
+.queued-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  margin: 0 8px;
+  padding: 0 4px 0 8px;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.queued-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queued-clear {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.queued-clear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.queued-clear:active {
+  background: var(--press);
+}
+
+.queued-clear:disabled {
+  color: var(--ink-4);
+  background: transparent;
+}
+
+/* Under a finger Clear all takes the whole height of its line. */
+@media (pointer: coarse) {
+  .queued-clear {
+    height: 32px;
+  }
 }
 
 .queued-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 3px 4px 3px 10px;
-  border-radius: var(--r-md);
-  border: 1px dashed var(--rule-strong);
+  min-height: 30px;
+  padding: 2px 4px 2px 8px;
+  border-radius: var(--r-sm);
   font-size: var(--fs-sm);
   color: var(--ink-2);
   --pop-y: 4px;
   animation: pop var(--fast) var(--ease);
+}
+
+.queued-item:hover,
+.queued-item:focus-within {
+  background: var(--hover);
 }
 
 .queued-icon {
@@ -308,10 +603,50 @@
   font-size: var(--fs-sm);
 }
 
+/* A waiting message's pictures, no taller than a line of its words, so they leave the row's height as it was; each
+   opens the viewer. */
+.queued-thumbs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.queued-thumbs img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--rule);
+}
+
+.queued-more {
+  padding: 0 2px;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+/* Steer now, edit and take back show on the row under the pointer or the keys, and always under a finger and on a
+   narrow screen, where nothing hovers. */
 .queued-actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: 2px;
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.queued-item:hover .queued-actions,
+.queued-item:focus-within .queued-actions {
+  opacity: 1;
+}
+
+@media (hover: none), (max-width: 640px) {
+  .queued-actions {
+    opacity: 1;
+  }
 }
 
 .queued-actions .icon-btn {
@@ -322,11 +657,125 @@
   color: var(--ink);
 }
 
-.thumbs {
+/* Steer now in a waiting row: its name in the controls' outline, as tall as the row's icon buttons. */
+.queued-steer {
+  flex: none;
+  height: 24px;
+  margin-right: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--fast) var(--ease),
+    border-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.queued-steer:hover {
+  border-color: var(--ink-4);
+  color: var(--ink);
+}
+
+.queued-steer:active {
+  background: var(--press);
+}
+
+/* Under a finger each of the row's actions takes a touch taller than it is drawn. */
+@media (pointer: coarse) {
+  .queued-actions > button {
+    position: relative;
+  }
+
+  .queued-actions > button::after {
+    content: '';
+    position: absolute;
+    inset: -6px -1px;
+  }
+}
+
+/* A waiting message opened for its words, in its own place in the queue: a pressed-in field and the two answers.
+   Narrow, the answers go under the field. */
+.queued-item.is-editing {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  background: transparent;
+}
+
+.queued-item.is-editing > .queued-icon {
+  margin-top: 7px;
+}
+
+.queued-item.is-editing > .queued-thumbs,
+.queued-item.is-editing > .queued-images {
+  margin-top: 2px;
+}
+
+.queued-edit {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 28px;
+  max-height: calc(1.4em * 6 + 10px);
+  field-sizing: content;
+  padding: 4px 8px;
+  resize: none;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  background: var(--sheet);
+  box-shadow: var(--inset);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  transition: border-color var(--fast) var(--ease);
+}
+
+.queued-edit:focus-visible {
+  outline: none;
+  border-color: var(--accent-line);
+}
+
+.queued-edit-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* What goes with the message: pictures, long pastes and elements pointed at, in one row of one height on the
+   text's left edge. They had stood in two rows of two sizes, the pictures' remove marks hanging off their corners. */
+.attachments {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 12px 14px 0;
+  gap: 8px;
+  padding: 12px 16px 0;
+}
+
+/* Under a finger the row scrolls sideways, so a few pictures do not stack up over the keyboard. */
+@media (pointer: coarse) {
+  .attachments {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .attachments > * {
+    flex: none;
+  }
+}
+
+/* Under the pictures, before they go: the model they go to cannot see them. */
+.thumbs-note {
+  margin: 0;
+  padding: 6px 14px 0;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
 }
 
 .thumb {
@@ -335,30 +784,58 @@
 }
 
 .thumb img {
-  width: 56px;
-  height: 56px;
+  display: block;
+  width: 48px;
+  height: 48px;
   object-fit: cover;
   border-radius: var(--r-md);
   border: 1px solid var(--rule);
 }
 
-/* A small plate on the picture's corner, light as the rest of the composer; it darkens under the pointer. */
-.thumb-remove {
+/* Remove, inside each one's top right corner: on the one under the pointer or the keys, always under a finger. */
+.thumb-remove,
+.pointed-remove {
   position: absolute;
-  top: -6px;
-  right: -6px;
+  top: 4px;
+  right: 4px;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: var(--r-xs);
   border: 1px solid var(--rule-strong);
   background: var(--sheet);
   color: var(--ink-2);
-  box-shadow: var(--shadow-1);
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
 }
 
-.thumb-remove:hover {
+.thumb:hover .thumb-remove,
+.thumb:focus-within .thumb-remove,
+.pointed-chip:hover .pointed-remove,
+.pointed-chip:focus-within .pointed-remove {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .thumb-remove,
+  .pointed-remove {
+    opacity: 1;
+  }
+}
+
+/* Under a finger the mark takes a tap from a little around it as well. */
+@media (pointer: coarse) {
+  .thumb-remove::after,
+  .pointed-remove::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+}
+
+.thumb-remove:hover,
+.pointed-remove:hover {
   color: var(--ink);
   border-color: var(--ink-4);
 }
@@ -367,26 +844,11 @@
   .composer.is-dock {
     margin-bottom: 0;
   }
-
-  .model-select .select-value {
-    max-width: 110px;
-  }
 }
 
-/* A narrow composer keeps every control on one line: the mode and the permissions show their icons alone (their
-   names are in the tips and read aloud), the model and the effort their values alone. */
-@media (max-width: 560px) {
-  .mode-select .select-value,
-  .guard-select .select-value {
-    display: none;
-  }
-}
-
+/* On a phone the controls sit closer and the ruler is shorter. Which words show depends on the room the row has, as
+   on the computer (composerFit.ts). */
 @media (max-width: 460px) {
-  .gauge-value {
-    display: none;
-  }
-
   .gauge-track {
     width: 32px;
   }
@@ -396,26 +858,9 @@
     padding: 0 6px;
   }
 
-  .model-select > svg:first-child,
-  .effort-select > svg:first-child {
-    display: none;
-  }
-
-  .model-select .select-value {
-    max-width: 96px;
-  }
-
-  /* The model's name is the one thing here that has to stay readable: it was squeezed to a letter on a phone. It
-     keeps its caret and a width of its own, and the three beside it give up theirs. */
-  .model-select {
-    flex: 0 1 auto;
-    min-width: 64px;
-  }
-
-  .effort-select .select-caret,
-  .mode-select .select-caret,
-  .guard-select .select-caret {
-    display: none;
+  .composer-bar .effort {
+    gap: 4px;
+    padding: 0 6px 0 4px;
   }
 }
 
@@ -426,11 +871,13 @@
     gap: 4px;
   }
 
-  .composer-bar .select {
+  .composer-bar .select,
+  .composer-bar .effort {
     position: relative;
   }
 
-  .composer-bar .select::after {
+  .composer-bar .select::after,
+  .composer-bar .effort::after {
     content: '';
     position: absolute;
     inset: -7px -2px;
@@ -439,7 +886,8 @@
 
 /* Small phones: the controls sit closer and the gauge is shorter, so a short model name still shows whole. */
 @media (max-width: 380px) {
-  .composer-bar .select {
+  .composer-bar .select,
+  .composer-bar .effort {
     padding: 0 4px;
   }
 
@@ -448,34 +896,21 @@
   }
 }
 
-/* The narrowest phones: the context gauge goes before the model's name does. */
-@media (max-width: 350px) {
-  .composer-bar .gauge {
-    display: none;
-  }
-}
-
-/* Elements pointed at in the preview, waiting to go with the next message: a chip each, its tag and words. */
-.pointed {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 12px 14px 0;
-}
-
-/* As quiet as a file named in a message: only the crosshair says where it came from. */
+/* A long paste or an element pointed at in the preview, as tall as a picture beside it: its icon, its name, and under
+   the name its length or its tag. As quiet as a file named in a message: only the crosshair says where it came from.
+   The right side keeps room for the remove mark, so the words never run under it and nothing moves when it shows. */
 .pointed-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  height: 26px;
-  padding: 0 4px 0 8px;
-  border: 1px solid var(--rule-strong);
-  border-radius: var(--r-sm);
+  gap: 10px;
+  max-width: 260px;
+  height: 48px;
+  padding: 0 28px 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
   background: var(--sheet-2);
   color: var(--ink);
-  font-size: var(--fs-sm);
 }
 
 .pointed-chip > svg {
@@ -483,29 +918,33 @@
   color: var(--accent);
 }
 
-.pointed-chip bdi {
+.chip-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: 500;
 }
 
-.pointed-remove {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--r-xs);
+.chip-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink-3);
+  font-size: var(--fs-xs);
 }
 
-.pointed-remove:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-/* A long paste waiting to go with the message: its number and its length. The name opens it to read. */
+/* A paste opens to be read: the whole card is the button. */
 .pointed-chip.is-paste {
-  padding-left: 0;
+  padding: 0;
 }
 
 .pointed-chip.is-open {
@@ -513,15 +952,32 @@
   background: var(--sheet-3);
 }
 
+/* One that goes again as it was sent, in the editor of a sent message: a file the terminal attached, or a piece of a
+   message whose pieces cannot be told apart. No remove mark, so no room kept for one. */
+.pointed-chip.is-kept:not(.is-paste),
+.pointed-chip.is-kept .paste-open {
+  padding-right: 12px;
+}
+
+/* A picture a sent message carried that the page cannot show: an outline where it stood, its name, and why. */
+.pointed-chip.is-gone {
+  border-style: dashed;
+  border-color: var(--rule-strong);
+  background: transparent;
+}
+
+.pointed-chip.is-gone > svg {
+  color: var(--ink-3);
+}
+
 .paste-open {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
   height: 100%;
-  padding: 0 2px 0 8px;
-  border-radius: var(--r-sm) 0 0 var(--r-sm);
-  white-space: nowrap;
+  padding: 0 28px 0 12px;
+  border-radius: inherit;
 }
 
 .paste-open > svg {
@@ -529,18 +985,14 @@
   color: var(--ink-3);
 }
 
-.paste-open:hover > span:first-of-type {
+.paste-open:hover .chip-name {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-.paste-lines {
-  color: var(--ink-3);
-}
-
 /* The opened paste: a well like any other text that is read and not typed, and the way back to plain text. */
 .paste-view {
-  margin: 8px 14px 0;
+  margin: 8px 16px 0;
   animation: enter var(--fast) var(--ease);
   border: 1px solid var(--rule);
   border-radius: var(--r-md);

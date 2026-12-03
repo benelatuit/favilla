@@ -34,6 +34,8 @@ import { EFFORTS } from '../lib/modes';
 import { DEFAULT_THEME } from '../lib/themes';
 import { undoLastTurn } from '../lib/undo';
 import { NARROW, layoutChoice, setLayout } from '../lib/layout';
+import { firstStep, useReturnFocus } from '../lib/focus';
+import '../styles/command-palette.css';
 
 interface Command {
   id: string;
@@ -68,8 +70,10 @@ function score(query: string, text: string): number | null {
 export function CommandPalette() {
   const t = useT();
   const open = useStore((s) => s.ui.palette);
+  useReturnFocus(!!open);
   const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
+  // The row the keys or the pointer are on: none until a query or an arrow lights one, so the caret is the one focus.
+  const [active, setActive] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const sessions = useStore((s) => s.sessions);
@@ -83,7 +87,7 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) return;
     setQuery('');
-    setActive(0);
+    setActive(-1);
     requestAnimationFrame(() => input.current?.focus());
   }, [open]);
 
@@ -204,7 +208,7 @@ export function CommandPalette() {
       .slice(0, 60);
   }, [commands, query, t]);
 
-  useEffect(() => setActive(0), [query]);
+  useEffect(() => setActive(query.trim() ? 0 : -1), [query]);
   useEffect(() => {
     list.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
   }, [active]);
@@ -226,8 +230,8 @@ export function CommandPalette() {
             placeholder={t('Type a command, a session or a model')}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') e.preventDefault(), setActive((a) => Math.min(a + 1, shown.length - 1));
-              else if (e.key === 'ArrowUp') e.preventDefault(), setActive((a) => Math.max(a - 1, 0));
+              if (e.key === 'ArrowDown') e.preventDefault(), setActive((a) => firstStep(a, 1, shown.length, -1));
+              else if (e.key === 'ArrowUp') e.preventDefault(), setActive((a) => firstStep(a, -1, shown.length, -1));
               else if (e.key === 'Enter') e.preventDefault(), runAt(active);
               else if (e.key === 'Escape') e.preventDefault(), setUi({ palette: false });
             }}

@@ -106,9 +106,9 @@ describe('what a failed request is taken for', () => {
   });
 
   it('names a refused connection once', () => {
-    const e = networkError(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:3634' } }), 'Happy');
-    expect(e.message).toBe('Happy: connect ECONNREFUSED 127.0.0.1:3634');
-    expect(networkError(Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } }), 'Happy').message).toBe('Happy: UND_ERR_SOCKET other side closed');
+    const e = networkError(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:3634' } }), 'Acme');
+    expect(e.message).toBe('Acme: connect ECONNREFUSED 127.0.0.1:3634');
+    expect(networkError(Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } }), 'Acme').message).toBe('Acme: UND_ERR_SOCKET other side closed');
   });
 });
 

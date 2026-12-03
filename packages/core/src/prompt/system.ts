@@ -8,6 +8,8 @@ import type { ShellInfo } from '../tools/shell';
 import { appPath, assetsDir, projectSlug } from '../util/paths';
 import { environmentSection, isCodeProject } from './env';
 import { loadInstructions } from './instructions';
+import { composeAnswerStyle, type AnswerFormat, type PersonaVoicePolicy } from './style';
+import { domainCraftCue, filterAppStylesForWorld, filterDirectionsForWorld, filterPalettesForWorld, inferDomainWorld } from './domain-taste';
 import { skillsSection, type Skill } from './skills';
 import { readGlobalMemory, readMemory } from '../tools/memory';
 import { scratchRules, sweepScratch } from '../store/scratch';
@@ -24,26 +26,23 @@ export function promptAsset(name: string): string {
   return text;
 }
 
-/** prompts/<name>.md, or null when there is none or the name could reach outside its folder. */
-function optionalAsset(name: string): string | null {
-  if (!/^[\w-]+(?:\/[\w-]+)?$/.test(name)) return null;
-  try {
-    return promptAsset(name);
-  } catch {
-    return null;
-  }
-}
-
 /**
- * How Favilla writes to the user, the same for every model: the voice the user chose (prompts/voices/<voice>.md,
- * 'favilla' when unset or unknown), then what one family of models still gets wrong under it (prompts/style-<family>.md),
- * when that was measured.
+ * Composes Favilla's speaking voice, layout rhythm, and shared craft rules.
+ * Delegates to the decoupled style module (`prompt/style.ts`) so personas never collide with built-in voice rules.
  */
-export function answerRules(family: string, voice?: string, format?: 'structured' | 'plain'): string {
-  // The layout is a setting of its own, the same words and tone in either.
-  const chosen = fill((voice && optionalAsset(`voices/${voice}`)) || promptAsset('voices/favilla'), { format: promptAsset(format === 'plain' ? 'answer-plain' : 'answer-structured') });
-  const own = optionalAsset(`style-${family}`);
-  return own ? `${chosen}\n\n${own}` : chosen;
+export function answerRules(
+  family: string,
+  voice?: string,
+  format?: AnswerFormat,
+  opts?: { hasPersona?: boolean; voiceWithPersona?: PersonaVoicePolicy },
+): string {
+  return composeAnswerStyle({
+    family,
+    voice,
+    answerFormat: format,
+    hasPersona: opts?.hasPersona,
+    voiceWithPersona: opts?.voiceWithPersona,
+  }) ?? '';
 }
 
 const UI_PACKAGES =/"(react|react-dom|vue|svelte|solid-js|preact|lit|@angular\/core|next|nuxt|astro|@sveltejs\/kit|tailwindcss|electron|react-native|expo)"\s*:/;
@@ -145,17 +144,22 @@ function hueFamily(hex: string): string {
  */
 export function dealDirections(seed: string): string {
   const pick = <T>(list: T[], key: string): T => list[parseInt(crypto.createHash('sha1').update(`${seed}:${key}`).digest('hex').slice(0, 8), 16) % list.length];
-  const directions = designLibrary<Direction>('directions');
+  const world = inferDomainWorld(seed);
+  const directions = filterDirectionsForWorld(designLibrary<Direction>('directions'), world);
   const d = pick(directions, 'direction');
-  const all = designLibrary<Palette>('palettes').filter((p) => !isCream(p.bg));
+  const all = filterPalettesForWorld(
+    designLibrary<Palette>('palettes').filter((p) => !isCream(p.bg)),
+    world,
+  );
   const suited = all.filter((p) => p.tags.some((t) => d.paletteTags.includes(t)));
-  const palettes = suited.length ? suited : all;
+  const palettes = suited.length ? suited : designLibrary<Palette>('palettes').filter((p) => !isCream(p.bg) && p.tags.some((t) => d.paletteTags.includes(t)));
   const family = pick(HUE_FAMILIES, 'hue');
   const inFamily = palettes.filter((p) => hueFamily(p.accent) === family);
   const p = pick(inFamily.length ? inFamily : palettes, 'palette');
   const google = designLibrary<Faces>('type').filter((f) => f.display.source === 'google');
   const fitting = google.filter((f) => d.typeClasses.includes(f.class));
   const f = pick(fitting.length ? fitting : google, 'faces');
+  const cue = domainCraftCue(world);
   const sheet = [
     `## ${d.name}`,
     `Composition: ${d.composition}`,
@@ -163,6 +167,7 @@ export function dealDirections(seed: string): string {
     `Colour: ${d.colour}`,
     `Palette "${p.name}": ground ${p.bg}, surface ${p.surface}, ink ${p.ink}, muted ${p.muted}, accent ${p.accent} with ${p.accentInk} on it. ${p.note ?? ''}`.trim(),
     `Faces: ${f.display.family} (${f.display.settings}) for display, ${f.text.family} (${f.text.settings}) for text, from Google Fonts when network access is on; offline, put installed/system fallbacks of the same kind first without external <link> tags.`,
+    ...(cue ? [cue] : []),
   ].join('\n');
   return fill(promptAsset('directions'), { directions: sheet });
 }
@@ -184,12 +189,15 @@ interface AppStyle {
  */
 export function dealAppStyles(seed: string): string {
   const rank = (id: string) => crypto.createHash('sha1').update(`${seed}:${id}`).digest('hex');
-  const drawn = [...designLibrary<AppStyle>('app')].sort((a, b) => rank(a.id).localeCompare(rank(b.id))).slice(0, 2);
+  const world = inferDomainWorld(seed);
+  const pool = filterAppStylesForWorld(designLibrary<AppStyle>('app'), world);
+  const drawn = [...pool].sort((a, b) => rank(a.id).localeCompare(rank(b.id))).slice(0, 2);
+  const cue = domainCraftCue(world);
   const sheets = drawn.map((s) => {
     const { pills: _pills, ...cleanTokens } = s.tokens;
     return [`## ${s.name} (${s.theme})`, s.idea, `Signature: ${s.signature}`, `Tokens: ${JSON.stringify(cleanTokens)}`, `Avoid: ${s.avoid.slice(0, 4).join('; ')}`].join('\n');
   });
-  return fill(promptAsset('app-styles'), { styles: sheets.join('\n\n') });
+  return fill(promptAsset('app-styles'), { styles: [...sheets, ...(cue ? [cue] : [])].join('\n\n') });
 }
 
 /**
@@ -200,13 +208,13 @@ export function dealAppStyles(seed: string): string {
 export function designGuide(shot?: string, vision = true): string {
   // With a browser there is the paint tool too. It is one means among several: a user's choice or a diagram's needs come first.
   const paint = shot
-    ? ' Match each visual to its medium (user requests come first): UI icons use the project\'s icon set or crisp inline SVG, never paint and never emoji; charts, diagrams, logos and editable/animated graphics use CSS, SVG or canvas; photos use real project assets (never guessed URLs or painted stand-ins); asked-for illustrations, scenes, characters and repeating surface tiles (tile: true) use paint; background removal/cutouts use paint with cut in one call.'
+    ? ' Match medium to asset (user ask wins): UI icons use project icons or crisp inline SVG (never paint or emoji); charts, diagrams, logos, and editable/animated graphics use CSS/SVG/canvas; on craft, editorial, cultural, or tactile pages (never dense consoles), prefer 1–2 palette-locked `paint` medium pieces (`tile: true` `s.stock` paper/cloth/mineral tiles, or transparent-ground `s.engrave` / `s.halftone` / `s.inkpress` plates over custom geometry using the page\'s exact `--ground`/`--ink`/`--accent`) over shaky freehand character art; when using real photos or an available image-generation model, keep to 1–2 art-directed studio/editorial plates (zero baked-in UI text/buttons) and harmonize with `paint` (`s.gradeForUi` or `cut`) so shadow/paper toes and edges lock into `--ground`.'
     : '';
   const look = shot ? `with ${shot}` : 'in a browser';
   // Both widths in one call: told to look a screen at a time, models spent twenty requests a page on looking.
   const whole = shot ? ' in one dual-width pass (check_widths: true checks 1280×800 and 390×844 together; use full_page only when inspecting below-fold sections)' : ' at 1280×800 and 390×844';
   // The measuring is the browser tool's: without one the sentence would send the model to a tool it does not have.
-  const measure = shot ? promptAsset('design-measure') : '';
+  const measure = shot ? `${promptAsset('design-measure')} ` : '';
   return fill(promptAsset('design'), { check: fill(promptAsset(vision ? 'design-look' : 'design-look-blind'), { look, whole, measure }), paint });
 }
 
@@ -239,10 +247,12 @@ export function forTools(text: string, tools?: string[]): string {
  * picture a tool returns left out, with a line saying so, so a rule on how to judge one is nothing to it.
  */
 export function forVision(text: string, vision: boolean): string {
-  return text
+  const filtered = text
     .split('\n')
     .flatMap((line) => (line.startsWith('[vision] ') ? (vision ? [line.slice('[vision] '.length)] : []) : [line]))
     .join('\n');
+  // The documents brief puts the step mid-list (", inspect ... finishing,") or at the end (" and inspect ...").
+  return vision ? filtered : filtered.replace(/,? (?:and )?inspect the rendered image once before finishing/, '');
 }
 
 export interface SystemPromptOptions {
@@ -261,9 +271,11 @@ export interface SystemPromptOptions {
   tools?: string[];
   skills?: Skill[];
   /** The system prompts of the session's preset, rendered. */
-  preset?: { name: string; text: string };
+  preset?: { name: string; text: string; embedsCharPersona?: boolean; embedsUserPersona?: boolean };
   /** Who the user wants the agent to be (prompt/persona.ts). */
   persona?: { name: string; text: string };
+  /** Who the user is playing in this conversation (prompt/persona.ts). */
+  userPersona?: { name: string; text: string };
 }
 
 /**
@@ -312,24 +324,37 @@ export function scratchDir(cwd: string): string {
   return dir;
 }
 
+function dedupeMemoryNotes(notes: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of notes) {
+    const key = raw.trim().replace(/\s+/g, ' ').replace(/[。.;；!！]+$/g, '').toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(raw);
+  }
+  return out;
+}
+
 export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string> {
   const names = NAMES[o.model.toolProfile];
   // Lines for the tools a session has only sometimes: web search and screenshots.
   const extra: string[] = [];
   if (o.search && o.search !== 'off') {
     const search = o.search === 'hosted' ? 'web_search' : names.search;
-    // What to search for and how the results come back is the tool's own description; here only what holds for every
-    // answer built on a search. Searches written from the model's training year found what was current a year before
-    // (a user, 2026-11-02: "老是喜欢搜半年前一年前的问题，有些资料是需要新鲜度的").
-    const read = o.search === 'hosted' ? 'read the best result before relying on it' : `read a page in full with ${names.fetch} when its quoted lines do not settle it`;
+    const read = o.search === 'hosted' ? '; read the best result before relying on it' : '';
     extra.push(
-      `- Search the web with ${search} for what may have changed since your training or what you are not sure of; ${read}. Prefer primary sources: the official or maker's site, the original document, the project's own repository and issues. Say where a looked-up fact comes from and its date, and link it when the user will want to check. Search what changes over time (versions, prices, releases, news, rankings, models) as of today's date: put the current year, or the month, in the query and prefer what was published in the last months; when the newest you find is old, say so.`,
+      `- Search the web with ${search} for post-training or uncertain facts${read}. Prefer primary sources (official site, docs, repo/issues), include the current year/month for time-sensitive queries (noting when the newest source is old), and cite source + date (with links when helpful).`,
     );
+    if (o.search === 'client') {
+      extra.push(
+        `- Stop searching once official docs/announcements directly settle the question. Verify each part of multi-part asks on its own evidence (stating any unverified gap plainly rather than guessing), add no unstated universal claims, and cite only URLs seen in search/fetched results.`,
+      );
+    }
   }
   // Held-back tools are named here and loaded when a task needs them, so their long definitions are not in every request.
   // The tool list carries each one's line; here only the names, so nothing is said twice.
-  if (o.deferred?.length) extra.push(`- Some tools in your list are in short: one line and the names of their parameters. Call one directly when you can fill its parameters from their names, and its full instructions come with its first result; otherwise read them first with load_tools. Tools whose instructions came with a message are loaded already. In short now: ${o.deferred.map((d) => d.name).join(', ')}.`);
-  if (o.screenshot) extra.push(`- After you build or change a web page or interface, verify it with ${names.shot} (check_widths: true checks 1280×800 and 390×844 in one call), exercise its controls, fix all issues in one pass, and stop once clean.`);
+  if (o.deferred?.length) extra.push(`- Deferred tools (call directly if args are clear, or load via load_tools): ${o.deferred.map((d) => d.name).join(', ')}.`);
   const tools = [fill(forTools(promptAsset(`tools-${o.model.toolProfile}`), o.tools), names), ...extra].join('\n');
   const code = isCodeProject(o.cwd);
   const sections: string[] = [];
@@ -338,20 +363,28 @@ export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string>
     // (Session), so a folder of documents does not carry 1.3k tokens of them in every request. How documents, sheets
     // and data are made goes the other way: a folder of code gets it as a note when a request or a file calls for it.
     const engineering = code ? promptAsset('engineering') : '';
-    const documents = code ? '' : promptAsset('documents');
+    const documents = code ? '' : forVision(promptAsset('documents'), o.model.vision);
     // The rule on judging pictures only for a model that sees them: others are told a picture was left out.
     let base = forVision(promptAsset('base'), o.model.vision);
     if (o.tools && !o.tools.includes(names.ask)) {
-      base = base.replace('; use {{ask}} only when different readings would lead to materially different work and nothing in the request or the files settles it', '');
+      base = base.replace('. Use {{ask}} only when different readings lead to materially different work and neither the request nor the files settle it', '');
     }
     if (o.tools && !o.tools.includes(names.check)) {
-      base = base.replace(' ({{check}} runs the project\'s own tests)', '');
+      base = base.replace(' ({{check}} runs project checks)', '');
     }
-    sections.push(fill(base, { ...names, tools, engineering, documents }).replace(/\n{3,}/g, '\n\n'));
+    if (o.tools && !o.tools.includes(names.remember)) {
+      base = base.replace(/\n- Save durable user\/project facts with \{\{remember\}\}[^\n]*/, '');
+    }
+    const subPolicy = o.config.subagents ?? 'explicit';
+    const mainTools = subPolicy === 'auto' ? tools : tools.replace(/^- Delegate to `(?:agent|Task|run_subagent)`.*$/m, '').replace(/\n{2,}/g, '\n');
+    if (subPolicy === 'off') {
+      base = base.replace(' or sub-agent', '');
+    }
+    sections.push(fill(base, { ...names, tools: mainTools, engineering, documents }).replace(/\n{3,}/g, '\n\n'));
   } else {
     sections.push(promptAsset(o.role === 'explore' ? 'agent-explore' : 'agent-general'));
     // Sub-agents do not delegate: the line on when a sub-agent pays is left out of theirs.
-    sections.push(tools.replace(/^- You wait for (?:an agent|a Task sub-agent|a run_subagent).*$/m, '').replace(/\n{2,}/g, '\n'));
+    sections.push(tools.replace(/^- Delegate to `(?:agent|Task|run_subagent)`.*$/m, '').replace(/\n{2,}/g, '\n'));
   }
   const small = o.model.contextWindow <= 65_536;
   if (small) sections.push(fill(promptAsset('family-open'), { window: o.model.contextWindow.toLocaleString('en-US') }));
@@ -362,14 +395,37 @@ export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string>
     const skills = small ? o.skills.filter((s) => s.project) : o.skills;
     if (skills.length) sections.push(skillsSection(skills, names.read));
   }
-  // How answers are written, after the defaults and as the user's own: DeepSeek kept to the same rules far better there
-  // than among the defaults above (answers a third shorter, its columnist's tics and hedges mostly gone, 2026-11-04).
-  // One voice for every model, so answers read alike whichever model writes them. The user's project files below win.
-  if (o.role === 'main') sections.push(`# The user's instructions: how to write answers\nThe user wrote these and holds you to them. They take precedence over everything above. Only a project instruction file below that says otherwise wins.\n\n${answerRules(o.model.family, o.config.voice, o.config.answerFormat)}`);
+  // How answers are written, cleanly decoupled from persona identity (`prompt/style.ts`).
+  // When an AI persona is active, default `yield` omits conflicting built-in voice and punctuation rules so the character
+  // never fights Favilla's default voice, while keeping honesty and airy paragraphing intact.
+  if (o.role === 'main') {
+    const leanUnattended = !!(o.autonomous && small && !o.persona?.text && !o.config.voice && !o.config.answerFormat);
+    const style = leanUnattended
+      ? "Keep the final reply concise and factual in the user's language, citing changed files as `path:line`; obey any requested output format or bare-value constraint exactly."
+      : composeAnswerStyle({
+          family: o.model.family,
+          voice: o.config.voice,
+          answerFormat: o.config.answerFormat,
+          hasPersona: !!o.persona?.text,
+          voiceWithPersona: o.config.voiceWithPersona,
+        });
+    if (style) {
+      sections.push(
+        leanUnattended
+          ? `# Answer format\n${style}`
+          : `# The user's instructions: how to write answers\nFollow these writing preferences in every reply unless a project instruction file below specifies a different document format.\n\n${style}`,
+      );
+    }
+  }
   // Who to be, after how to write: the character's way of talking wins over the voice, and nothing about the work.
-  if (o.role === 'main' && o.persona?.text)
+  // Skip duplicating persona sections here when the active SillyTavern preset already binds them into its own slots.
+  if (o.role === 'main' && o.persona?.text && !o.preset?.embedsCharPersona)
     sections.push(
-      `# Who you are: ${o.persona.name}\nThe user picked this character for you. Be ${o.persona.name} in how you talk and in your temper while you work. Where the character's way of talking differs from the rules on how to write answers above, the character's way wins. What you do with the user's files and tools, the truth of what you report, and the rules on safety and on when to ask stay as they are.\n\n${o.persona.text}`,
+      `# Persona: ${o.persona.name}\nYou play ${o.persona.name}. Adopt ${o.persona.name}'s voice and temper in prose. Keep tool usage, truthfulness, safety, and ask rules unchanged.\n\n${o.persona.text}`,
+    );
+  if (o.role === 'main' && o.userPersona?.text && !o.preset?.embedsUserPersona)
+    sections.push(
+      `# User Persona: ${o.userPersona.name}\nThe user is playing ${o.userPersona.name}. Address and interact with the user as ${o.userPersona.name} in prose when appropriate. Keep tool usage, truthfulness, safety, and ask rules unchanged.\n\n${o.userPersona.text}`,
     );
   const maxChars = Math.min(60_000, Math.floor(o.model.contextWindow * 0.08 * 3.5));
   const files = loadInstructions(o.cwd, o.config.instructions ?? DEFAULTS.instructions, maxChars);
@@ -380,11 +436,12 @@ export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string>
   }
   // What earlier sessions anywhere learnt about the user (their preferences, name, setup), saved with the remember
   // tool for every project.
-  const about = o.role === 'explore' ? [] : readGlobalMemory();
+  const about = o.role === 'explore' ? [] : dedupeMemoryNotes(readGlobalMemory());
   if (about.length) sections.push(`# Notes about the user, from earlier sessions in any project\nSaved with ${names.remember} (scope global); when one turns out wrong or outdated, replace it.\n${about.map((n) => `- ${n}`).join('\n')}`);
   // What earlier sessions here learnt about the project, saved with the remember tool; a note that names a file
   // which is gone says so, so it is checked before it is followed.
-  const notes = o.role === 'explore' ? [] : readMemory(o.cwd);
+  const globalSeen = new Set(about.map((n) => n.trim().replace(/\s+/g, ' ').replace(/[。.;；!！]+$/g, '').toLowerCase()));
+  const notes = o.role === 'explore' ? [] : dedupeMemoryNotes(readMemory(o.cwd)).filter((n) => !globalSeen.has(n.trim().replace(/\s+/g, ' ').replace(/[。.;；!！]+$/g, '').toLowerCase()));
   if (notes.length) {
     const lines = notes.map((n) => {
       const gone = missingFiles(n, o.cwd);
@@ -401,4 +458,51 @@ export async function buildSystemPrompt(o: SystemPromptOptions): Promise<string>
   // in every session.
   sections.push(await environmentSection({ shell: o.shell, modelName: `${o.model.name} (${o.model.ref})`, contextWindow: o.model.contextWindow, code }));
   return sections.join('\n\n');
+}
+
+function splitTopSections(prompt: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const chunks = prompt.split(/\n\n(?=# )/);
+  chunks.forEach((chunk, idx) => {
+    const trimmed = chunk.trim();
+    if (!trimmed) return;
+    const firstLine = trimmed.split('\n', 1)[0];
+    const key = firstLine.startsWith('# ')
+      ? firstLine.replace(/^#\s+(Persona|User Persona|Preset):.*$/, '# $1')
+      : `__lead_${idx}`;
+    map.set(key, trimmed);
+  });
+  return map;
+}
+
+/**
+ * Computes a compact `<session-delta>` tail patch between `prevSystem` and `nextSystem`
+ * so mid-session voice, persona, or rule updates take effect immediately at the end of
+ * the conversation without invalidating the cached token-0 `system` prefix.
+ */
+export function buildIncrementalSystemDelta(prevSystem: string, nextSystem: string): string {
+  if (prevSystem === nextSystem) return '';
+  const prev = splitTopSections(prevSystem);
+  const next = splitTopSections(nextSystem);
+  const changed: string[] = [];
+  const removed: string[] = [];
+
+  for (const [key, body] of next.entries()) {
+    if (prev.get(key) !== body) changed.push(body);
+  }
+  for (const [key, body] of prev.entries()) {
+    if (!next.has(key)) {
+      removed.push(body.split('\n', 1)[0]);
+    }
+  }
+  if (!changed.length && !removed.length) return '';
+
+  const parts = [
+    '<session-delta>',
+    'Your session instructions were updated mid-session. Follow the updated sections below from this turn onward (superseding matching earlier sections while keeping your initial prefix cached):',
+  ];
+  if (changed.length) parts.push(changed.join('\n\n'));
+  if (removed.length) parts.push(`Removed sections (no longer active): ${removed.join(', ')}`);
+  parts.push('</session-delta>');
+  return parts.join('\n\n');
 }

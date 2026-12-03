@@ -47,7 +47,7 @@ export function ChecksView({ results, found, cwd }: { results: CheckResult[]; fo
             </ul>
           )}
           {!r.ok && r.logPath && (
-            <div className="term-note mono" data-ctx="file" data-path={r.logPath} title={r.logPath}>
+            <div className="term-note mono" data-ctx="file" data-path={r.logPath} data-tip-path={r.logPath}>
               {t('Full log')}: {fileName(r.logPath)}
             </div>
           )}

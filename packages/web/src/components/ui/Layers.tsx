@@ -1,18 +1,76 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { dismissToast, setUi, useStore } from '../../lib/store';
+import { dismissToast, getState, setUi, useStore } from '../../lib/store';
+import { cleanPath, isAbsolutePath } from '../../lib/paths';
 import { useT } from '../../lib/i18n';
 import { CheckCircle, Info as InfoIcon, Warning, WarningOctagon, X } from '../icons';
 import { Keys } from './Keys';
 import { MenuList } from './Menu';
 import { anchorOf, place, Popover, type Anchor } from './Popover';
+import { useReturnFocus } from '../../lib/focus';
+
+/**
+ * Bound raw tooltip text before mounting into the DOM so an unbounded path, script, or error string
+ * never turns into a full-screen tooltip or leaves hidden overflow lines below a CSS line clamp.
+ */
+export function clampTooltip(text: string, lines = false): string {
+  if (lines) {
+    // Three lines at most: past three, two rows and how many more.
+    const rows = text.split(/\r?\n/).filter((row) => row.trim());
+    const kept = (rows.length > TIP_LINES ? rows.slice(0, TIP_LINES - 1) : rows).map((row) => (row.length > 64 ? `${row.slice(0, 63).trimEnd()}…` : row));
+    if (rows.length > TIP_LINES) kept.push(`+${rows.length - TIP_LINES + 1}`);
+    return kept.join('\n');
+  }
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= TIP_CHARS) return clean;
+  const slice = clean.slice(0, TIP_CHARS - 1);
+  const cut = Math.max(slice.lastIndexOf(' '), slice.lastIndexOf('/'), slice.lastIndexOf('\\'));
+  return `${(cut > TIP_CHARS * 0.6 ? slice.slice(0, cut) : slice).trimEnd()}…`;
+}
+
+/** A tip is a few words: three lines of its width at most, and about what fits in them. */
+const TIP_LINES = 3;
+const TIP_CHARS = 140;
+/** A pointer rests this long before the first tip; while tips are being read, the next comes sooner. */
+export const TIP_DELAY_MS = 500;
+export const TIP_WARM_MS = 220;
+const TIP_WARM_WINDOW_MS = 600;
+
+/** What draws a tip: its own words, words for when it is cut short, or a path to clean when it shows. */
+const TIP_SOURCES = '[data-tip],[data-tip-cut],[data-tip-path]';
+
+/** Whether an element or one of its first descendants is cut short by its box (an ellipsis, a hidden overflow). */
+export function isCut(el: Element): boolean {
+  const boxes = [el, ...Array.from(el.querySelectorAll('*')).slice(0, 8)];
+  return boxes.some((b) => b.clientWidth > 0 && b.scrollWidth > b.clientWidth + 1);
+}
+
+/**
+ * The words of an element's tip, or null for none. `data-tip` always shows; `data-tip-cut` only when the element is
+ * cut short, so a line that shows its words whole has no tip repeating them; `data-tip-path` is a path, cleaned for
+ * the open session's folder, shown only when that says more than the element does.
+ */
+export function tipText(el: Element): string | null {
+  const own = el.getAttribute('data-tip');
+  if (own) return own;
+  const s = getState();
+  const clean = (p: string) => cleanPath(p, s.session?.meta.cwd ?? s.folder, s.info?.home ?? '');
+  const cut = el.getAttribute('data-tip-cut');
+  // A whole path is cleaned for the open session's folder; words, and a path already cleaned, show as they are.
+  if (cut && isCut(el)) return isAbsolutePath(cut) ? clean(cut) : cut;
+  const path = el.getAttribute('data-tip-path');
+  if (!path) return null;
+  const cleaned = clean(path);
+  const shown = (el.textContent ?? '').replace(/\s+/g, '').replace(/:\d+(?:[–-]\d+)?$/, '');
+  return cleaned && cleaned.replace(/\s+/g, '') !== shown ? cleaned : null;
+}
 
 /**
  * Tooltips for every element with data-tip (and optional data-keys for a shortcut). One layer serves the
  * whole app, so no element needs the browser's own title tooltip.
  */
 export function TooltipLayer() {
-  const [tip, setTip] = useState<{ text: string; keys?: string; anchor: Anchor } | null>(null);
+  const [tip, setTip] = useState<{ text: string; keys?: string; lines?: boolean; anchor: Anchor } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -27,24 +85,27 @@ export function TooltipLayer() {
       setTip(null);
     };
     const show = (el: Element) => {
-      const text = el.getAttribute('data-tip');
-      if (!text || !el.isConnected) return;
-      setTip({ text, keys: el.getAttribute('data-keys') ?? undefined, anchor: anchorOf(el) });
+      const raw = el.isConnected ? tipText(el) : null;
+      if (!raw) return;
+      const lines = el.hasAttribute('data-tip-lines');
+      const text = clampTooltip(raw, lines);
+      if (!text) return;
+      setTip({ text, keys: el.getAttribute('data-keys') ?? undefined, lines, anchor: anchorOf(el) });
     };
     const arm = (el: Element | null) => {
       if (el === current) return;
       clearTimeout(timer);
       setTip(null);
       current = el;
-      if (el) timer = setTimeout(() => show(el), Date.now() - warm < 600 ? 60 : 450);
+      if (el) timer = setTimeout(() => show(el), Date.now() - warm < TIP_WARM_WINDOW_MS ? TIP_WARM_MS : TIP_DELAY_MS);
     };
     const over = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
-      arm((e.target as Element).closest?.('[data-tip]') ?? null);
+      arm((e.target as Element).closest?.(TIP_SOURCES) ?? null);
     };
     const focus = (e: FocusEvent) => {
       const el = e.target as Element;
-      if (el.matches?.(':focus-visible')) arm(el.closest('[data-tip]'));
+      if (el.matches?.(':focus-visible')) arm(el.closest(TIP_SOURCES));
     };
     document.addEventListener('pointerover', over);
     document.addEventListener('focusin', focus);
@@ -52,9 +113,12 @@ export function TooltipLayer() {
     document.addEventListener('pointerdown', hide, true);
     document.addEventListener('keydown', hide, true);
     window.addEventListener('scroll', hide, true);
+    // A turned wheel hides the tip before the scroll it starts: nothing hangs over moving text.
+    window.addEventListener('wheel', hide, { capture: true, passive: true });
     window.addEventListener('blur', hide);
     return () => {
       clearTimeout(timer);
+      window.removeEventListener('wheel', hide, true);
       document.removeEventListener('pointerover', over);
       document.removeEventListener('focusin', focus);
       document.removeEventListener('focusout', hide);
@@ -74,7 +138,7 @@ export function TooltipLayer() {
 
   if (!tip) return null;
   return createPortal(
-    <div ref={box} className="tooltip" role="tooltip" style={pos ?? { left: -9999, top: 0, visibility: 'hidden' }}>
+    <div ref={box} className={`tooltip ${tip.lines ? 'is-lines' : ''}`} role="tooltip" style={pos ?? { left: -9999, top: 0, visibility: 'hidden' }}>
       <span>{tip.text}</span>
       {tip.keys && <Keys combo={tip.keys} />}
     </div>,
@@ -96,6 +160,7 @@ export function ContextMenuLayer() {
 /** Confirmation dialog: Enter confirms, Escape cancels; the destructive choice is never the default focus. */
 export function DialogLayer() {
   const dialog = useStore((s) => s.ui.dialog);
+  useReturnFocus(!!dialog);
   const cancel = useRef<HTMLButtonElement>(null);
   const ok = useRef<HTMLButtonElement>(null);
   useEffect(() => {

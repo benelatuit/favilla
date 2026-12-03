@@ -1,6 +1,7 @@
 import type { ImagePart, Message, Part, TextPart, ToolCallPart, ToolDisplay, ToolResultPart } from '../types';
 import type { BlobStore } from './blobs';
 import { imageHeaderSize } from '../util/tokens';
+import { rawLines } from './jsonl';
 
 /** Longer tool results (and their UI views) than this leave memory once they fall before the active context. */
 const RELEASE_AT = 2000;
@@ -38,6 +39,7 @@ function inputFromRaw(p: ToolCallPart): Record<string, unknown> | undefined {
  */
 export function forDisk(m: Message, blobs: BlobStore): Message {
   let changed = false;
+  let redundant: Set<ToolCallPart> | undefined;
   for (const p of m.parts) {
     for (const img of images(p)) {
       if (img.data && (!img.blob || !img.width || !img.height)) {
@@ -53,7 +55,10 @@ export function forDisk(m: Message, blobs: BlobStore): Message {
       }
       if (img.blob && img.data) changed = true;
     }
-    if (p.type === 'tool_call' && p.input && sameJson(inputFromRaw(p), p.input)) changed = true;
+    if (p.type === 'tool_call' && p.input && sameJson(inputFromRaw(p), p.input)) {
+      (redundant ??= new Set()).add(p);
+      changed = true;
+    }
   }
   if (!changed) return m;
   const strip = (img: ImagePart): ImagePart => (img.blob ? { ...img, data: '' } : img);
@@ -62,7 +67,7 @@ export function forDisk(m: Message, blobs: BlobStore): Message {
     parts: m.parts.map((p): Part => {
       if (p.type === 'image') return strip(p);
       if (p.type === 'tool_result' && p.images) return { ...p, images: p.images.map(strip) };
-      if (p.type === 'tool_call' && p.input && sameJson(inputFromRaw(p), p.input)) {
+      if (p.type === 'tool_call' && redundant?.has(p)) {
         const { input: _, ...rest } = p;
         return rest as ToolCallPart;
       }
@@ -82,15 +87,24 @@ export function fromDisk(m: Message): Message {
 }
 
 /** Load images back from the blob store (messages the model will see again, or all of them when editing in the UI). */
-export function withImages(m: Message, blobs: BlobStore, includeStripped = false): Message {
+function* missingImages(m: Message, includeStripped: boolean) {
   for (const p of m.parts) {
     // Pruned output keeps its images out of the context.
     if (p.type === 'tool_result' && p.pruned && !includeStripped) continue;
     for (const img of images(p)) {
       if (img.stripped && !includeStripped) continue;
-      if (!img.data && img.blob) img.data = blobs.get(img.blob)?.toString('base64') ?? '';
+      if (!img.data && img.blob) yield { img, id: img.blob };
     }
   }
+}
+
+export function withImages(m: Message, blobs: BlobStore, includeStripped = false): Message {
+  for (const { img, id } of missingImages(m, includeStripped)) img.data = blobs.get(id)?.toString('base64') ?? '';
+  return m;
+}
+
+export async function withImagesAsync(m: Message, blobs: BlobStore, includeStripped = false): Promise<Message> {
+  for (const { img, id } of missingImages(m, includeStripped)) img.data = (await blobs.getAsync(id))?.toString('base64') ?? '';
   return m;
 }
 
@@ -101,9 +115,8 @@ export function withImages(m: Message, blobs: BlobStore, includeStripped = false
  * that do not parse are kept as they are; `released` lines go, since the message lines name those blobs now.
  */
 export async function repack(text: string, blobs: BlobStore): Promise<string> {
-  const lines = text.split('\n').filter((l) => l.trim());
   let active = 0;
-  for (const l of lines) {
+  for (const l of rawLines(text)) {
     if (!l.startsWith('{"t":"compact"')) continue;
     try {
       active = JSON.parse(l).start;
@@ -113,7 +126,8 @@ export async function repack(text: string, blobs: BlobStore): Promise<string> {
   }
   let index = 0;
   const out: string[] = [];
-  for (const l of lines) {
+  for (const l of rawLines(text)) {
+    if (!l.trim()) continue;
     let line: { t?: string; m?: Message; messages?: number };
     try {
       line = JSON.parse(l);
@@ -156,6 +170,7 @@ export function release(m: Message, blobs: BlobStore): void {
 
 // Keep the publication order identical when a background pack can yield to compress its larger text blobs.
 function* releaseTexts(m: Message, blobs: BlobStore): Generator<string, void, string> {
+  lightViews.delete(m);
   for (const p of m.parts) {
     if (p.type === 'text') {
       if (p.textBlob && p.text.length > PREVIEW_CHARS) p.text = `${p.text.slice(0, PREVIEW_CHARS)}…`;
@@ -277,10 +292,10 @@ function lightCall(p: ToolCallPart): ToolCallPart {
 /** Where the UI fetches a blob (an image, a full tool result). */
 export type BlobUrl = (id: string) => string;
 
-function lightImage(img: ImagePart, blobs: BlobStore, blobUrl: BlobUrl): ImagePart {
+export function lightImage(img: ImagePart, blobs: BlobStore, blobUrl: BlobUrl): ImagePart {
   const blob = img.blob ?? (img.data ? blobs.put(Buffer.from(img.data, 'base64'), false) : undefined);
   if (blob) img.blob = blob;
-  return { type: 'image', mediaType: img.mediaType, name: img.name, data: '', blob, url: blob ? blobUrl(blob) : undefined };
+  return { type: 'image', id: img.id, queueId: img.queueId, mediaType: img.mediaType, name: img.name, width: img.width, height: img.height, data: '', blob, url: blob ? blobUrl(blob) : undefined };
 }
 
 const previewContent = (text: string) => text.slice(0, PREVIEW_CHARS + 1);
@@ -318,8 +333,26 @@ export function lightResult(p: ToolResultPart, blobs: BlobStore, blobUrl: BlobUr
  * The view of a message the UI gets: images as links to the blob store instead of data, long tool results
  * as previews, and nothing that only matters when replaying to a provider (signatures, encrypted reasoning).
  */
+const lightViews = new WeakMap<Message, { blobs: BlobStore; url: BlobUrl; out: Message; valid: ((p: Part) => boolean)[] }>();
+
+function unchanged(part: Part): (current: Part) => boolean {
+  if (part.type === 'tool_result') {
+    const { content, contentBlob, displayBlob, display, pruned, images } = part;
+    return p => p === part && p.content === content && p.contentBlob === contentBlob && p.displayBlob === displayBlob
+      && p.display === display && p.pruned === pruned && p.images === images;
+  }
+  if (part.type === 'text') {
+    const { text, said, textBlob, saidBlob } = part;
+    return p => p === part && p.text === text && p.said === said && p.textBlob === textBlob && p.saidBlob === saidBlob;
+  }
+  return p => p === part;
+}
+
 export function lighten(m: Message, blobs: BlobStore, blobUrl: BlobUrl): Message {
-  return {
+  const cached = lightViews.get(m);
+  if (cached && cached.blobs === blobs && cached.url === blobUrl && cached.valid.length === m.parts.length
+      && cached.valid.every((check, i) => check(m.parts[i]))) return cached.out;
+  const out = {
     ...m,
     parts: m.parts.map((p): Part => {
       switch (p.type) {
@@ -343,4 +376,6 @@ export function lighten(m: Message, blobs: BlobStore, blobUrl: BlobUrl): Message
       }
     }),
   };
+  lightViews.set(m, { blobs, url: blobUrl, out, valid: m.parts.map(unchanged) });
+  return out;
 }

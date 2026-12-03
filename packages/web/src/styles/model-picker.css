@@ -1,0 +1,469 @@
+/* The model picker (ModelPicker.tsx), loaded with it. The plate's own size (.popover.model-pop) stays in
+   controls.css with the other popovers. */
+
+.model-pop .pop-search {
+  flex: none;
+  height: 40px;
+  padding: 0 12px;
+}
+
+.model-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Positioned, so a row's offsetTop is read from the list's own top when only the rows in sight are drawn. */
+.model-pop .model-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: none;
+  padding: 4px;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+
+/* The providers down the left, on the paper under the plate; the one shown is lifted onto the plate's own sheet, as
+   the segmented control lifts its choice, so it reads as one piece with the list beside it. */
+.model-rail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 152px;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--paper);
+  border-right: 1px solid var(--rule);
+}
+
+.model-rail-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  text-align: left;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.model-rail-item:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.model-rail-item.is-on {
+  background: var(--sheet);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: var(--highlight), 0 0 0 1px var(--rule-strong);
+}
+
+/* The models picked lately stand apart from the providers under them by a rule. */
+.model-rail-item.is-recent {
+  position: relative;
+  margin-bottom: 9px;
+}
+
+.model-rail-item.is-recent::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -5px;
+  height: 1px;
+  background: var(--rule);
+}
+
+.model-rail-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-rail-count {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--ink-4);
+}
+
+.model-rail-item.is-on .model-rail-count {
+  color: var(--ink-3);
+}
+
+/* A provider's state where its count would stand: a square spark, the pixel the app's other dots are drawn in. */
+.model-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-radius: 1px;
+  background: var(--ink-4);
+}
+
+.model-dot[data-tone='failed'] {
+  background: var(--fault);
+}
+
+.model-dot[data-tone='warn'] {
+  background: var(--warn);
+}
+
+/* A row is one line: the check, the name, the id only where it says more than the name, and on the right the
+   provider where the rows mix them and the window. Group headings stand on the names' edge. */
+.model-pop .menu-item.model-row {
+  gap: 0;
+  min-height: 30px;
+  padding: 0 10px 0 4px;
+  border-radius: var(--r-sm);
+}
+
+.model-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  color: var(--accent);
+}
+
+.model-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-row[aria-selected='true'] .model-name {
+  font-weight: 500;
+}
+
+.model-id {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-4);
+}
+
+/* Short of room, the provider's name gives way before the model's, and the window never does. */
+.model-meta {
+  flex: 0 3 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: baseline;
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.model-from {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-meta .num {
+  flex: none;
+}
+
+/* The dot between the provider and the window stands outside the provider's name, so a name cut short keeps it. */
+.model-from + .num::before {
+  content: '·';
+  margin: 0 5px;
+  color: var(--ink-4);
+}
+
+.model-pop .menu-label {
+  padding: 8px 8px 4px 24px;
+}
+
+.model-group + .model-group {
+  margin-top: 4px;
+}
+
+.model-option-shell {
+  height: var(--model-option-height, 30px);
+}
+
+/* A row and its star: the line is what lights up, so the star reads as part of the row it marks. Its position stays
+   the list's, so the rows' offsets are read from the list's top as before. */
+.model-line {
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-sm);
+}
+
+.model-line > .model-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.model-line:has(> .model-row.is-active) {
+  background: var(--sheet-2);
+}
+
+.model-line > .model-row.is-active {
+  background: none;
+}
+
+/* Quiet until the row is under the pointer or the keys, and always there once starred. */
+.model-star {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 3px;
+  border-radius: var(--r-sm);
+  color: var(--ink-4);
+  opacity: 0;
+}
+
+.model-line:hover .model-star,
+.model-line:has(> .model-row.is-active) .model-star,
+.model-star:focus-visible {
+  opacity: 1;
+}
+
+.model-star:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.model-line.is-starred .model-star {
+  opacity: 1;
+  color: var(--accent);
+}
+
+/* A provider kept from working, over its models: what is wrong, in the fault's quiet ink, and the way to its settings. */
+.model-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  margin-bottom: 4px;
+  padding: 0 10px 0 24px;
+  border-radius: var(--r-sm);
+  background: var(--fault-wash);
+  color: var(--fault-ink);
+  font-size: var(--fs-xs);
+  text-align: left;
+  transition: background var(--fast) var(--ease);
+}
+
+.model-note[data-tone='warn'] {
+  background: var(--warn-wash);
+  color: var(--warn);
+}
+
+.model-note:hover {
+  background: color-mix(in oklab, var(--fault) 12%, transparent);
+}
+
+.model-note[data-tone='warn']:hover {
+  background: color-mix(in oklab, var(--warn) 14%, transparent);
+}
+
+.model-note-state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-note-go {
+  flex: none;
+  font-weight: 500;
+}
+
+/* A provider with no models to show, in their place. */
+.model-blank {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 12px 12px 24px;
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+}
+
+.model-blank-why {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--fault-ink);
+}
+
+.model-blank .btn {
+  margin-top: 2px;
+}
+
+/* A state in the picker in its own ink: the fault's for a provider kept from working, never the removal's red. */
+.model-pop .is-failed {
+  color: var(--fault);
+}
+
+.model-pop .is-warn {
+  color: var(--warn);
+}
+
+.model-note .is-failed,
+.model-note .is-warn {
+  color: inherit;
+}
+
+.model-pop .is-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-3);
+}
+
+/* With one provider, the others set up and kept from working stand under the list: each line opens its settings. */
+.pop-stuck {
+  flex: none;
+  max-height: 96px;
+  overflow-y: auto;
+  border-top: 1px solid var(--rule);
+  padding: 4px;
+}
+
+.pop-stuck-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 10px 0 24px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+  transition:
+    color var(--fast) var(--ease),
+    background var(--fast) var(--ease);
+}
+
+.pop-stuck-row:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.pop-stuck-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pop-stuck-state {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+}
+
+.pop-stuck-caret {
+  flex: none;
+  color: var(--ink-4);
+}
+
+/* Reading the lists again and the providers' settings: two quiet words at the ends of one line under a rule. */
+.pop-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 4px;
+  border-top: 1px solid var(--rule);
+}
+
+.pop-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--ink-3);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.pop-foot-btn:not(:disabled):hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.pop-foot-btn:disabled {
+  cursor: default;
+  color: var(--ink-4);
+}
+
+/* The model button over a provider that turns its requests down. */
+.model-hurt {
+  flex: none;
+  color: var(--fault);
+}
+
+/* A finger needs taller rows; a narrow window a narrower rail. */
+@media (pointer: coarse) {
+  .model-pop .menu-item.model-row,
+  .model-rail-item,
+  .model-note,
+  .pop-stuck-row {
+    min-height: 38px;
+  }
+
+  .model-option-shell {
+    height: var(--model-option-height, 38px);
+  }
+
+  /* No pointer to hover with: every star stays in sight, at a finger's size. */
+  .model-star {
+    width: 32px;
+    height: 32px;
+    opacity: 1;
+  }
+
+  .model-pop .pop-search {
+    height: 44px;
+  }
+
+  .model-pop .pop-search input {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .model-rail {
+    width: 132px;
+  }
+}

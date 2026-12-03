@@ -21,22 +21,81 @@ export function pitchName(n: number, flats = false): string {
   return `${(flats ? FLATS : SHARPS)[((n % 12) + 12) % 12]}${Math.floor(n / 12) - 1}`;
 }
 
+export type ScaleKind =
+  | 'major'
+  | 'minor'
+  | 'harmonic minor'
+  | 'melodic minor'
+  | 'dorian'
+  | 'phrygian'
+  | 'lydian'
+  | 'mixolydian'
+  | 'pentatonic'
+  | 'minor pentatonic';
+
+const SCALE_STEPS: Record<ScaleKind, { steps: number[]; minor: boolean }> = {
+  major: { steps: [0, 2, 4, 5, 7, 9, 11], minor: false },
+  minor: { steps: [0, 2, 3, 5, 7, 8, 10], minor: true },
+  'harmonic minor': { steps: [0, 2, 3, 5, 7, 8, 11], minor: true },
+  'melodic minor': { steps: [0, 2, 3, 5, 7, 9, 11], minor: true },
+  dorian: { steps: [0, 2, 3, 5, 7, 9, 10], minor: true },
+  phrygian: { steps: [0, 1, 3, 5, 7, 8, 10], minor: true },
+  lydian: { steps: [0, 2, 4, 6, 7, 9, 11], minor: false },
+  mixolydian: { steps: [0, 2, 4, 5, 7, 9, 10], minor: false },
+  pentatonic: { steps: [0, 2, 4, 7, 9], minor: false },
+  'minor pentatonic': { steps: [0, 3, 5, 7, 10], minor: true },
+};
+
 export interface Key {
   tonic: number;
   minor: boolean;
+  scale?: ScaleKind;
   /** The scale's pitch classes. */
   pcs: number[];
   flats: boolean;
 }
 
 export function parseKey(s: string): Key {
-  const m = /^\s*([A-G])([#b]?)\s*(major|minor|maj|min|m)?\s*$/i.exec(s);
-  if (!m) throw new Error(`"${s}" is not a key (D major, F# minor)`);
+  const m = /^\s*([A-G])([#b]?)(?:\s+(major|ionian|natural\s+minor|harmonic\s+minor|melodic\s+minor|minor\s+pentatonic|major\s+pentatonic|pentatonic|dorian|phrygian|lydian|mixolydian|aeolian|minor|maj|min)|m)?\s*$/i.exec(s);
+  if (!m) throw new Error(`"${s}" is not a key (D major, F# minor, E harmonic minor, D dorian, A minor pentatonic)`);
   const tonic = (LETTER[m[1].toUpperCase()] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) + 12) % 12;
-  const minor = /^(minor|min|m)$/i.test(m[3] ?? '');
-  const steps = minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
+  const rawQual = (m[3] ?? (/\bm$/i.test(s.trim()) && s.trim().length >= 2 && /[A-G][#b]?m$/i.test(s.trim()) ? 'minor' : 'major')).toLowerCase().replace(/\s+/g, ' ');
+  const alias: Record<string, ScaleKind> = {
+    major: 'major', maj: 'major', ionian: 'major',
+    minor: 'minor', min: 'minor', m: 'minor', aeolian: 'minor', 'natural minor': 'minor',
+    'harmonic minor': 'harmonic minor', 'melodic minor': 'melodic minor',
+    dorian: 'dorian', phrygian: 'phrygian', lydian: 'lydian', mixolydian: 'mixolydian',
+    pentatonic: 'pentatonic', 'major pentatonic': 'pentatonic', 'minor pentatonic': 'minor pentatonic',
+  };
+  const scale = alias[rawQual] ?? 'major';
+  const { steps, minor } = SCALE_STEPS[scale];
   const flats = m[2] === 'b' || (!minor && [5, 10, 3, 8, 1].includes(tonic)) || (minor && [2, 7, 0, 5, 10].includes(tonic));
-  return { tonic, minor, pcs: steps.map((x) => (x + tonic) % 12), flats };
+  return { tonic, minor, scale, pcs: steps.map((x) => (x + tonic) % 12), flats };
+}
+
+/** Diatonically transpose `midi` by `deltaSteps` scale steps in `key`. */
+export function transposeInKey(midi: number, deltaSteps: number, key: Key): number {
+  if (deltaSteps === 0) return midi;
+  const steps = SCALE_STEPS[key.scale ?? (key.minor ? 'minor' : 'major')].steps;
+  const ladder: number[] = [];
+  for (let oct = -1; oct <= 9; oct++) {
+    const base = (oct + 1) * 12 + key.tonic;
+    for (const st of steps) {
+      const p = base + st;
+      if (p >= 0 && p <= 127) ladder.push(p);
+    }
+  }
+  ladder.sort((a, b) => a - b);
+  let best = 0;
+  let dist = Infinity;
+  for (let i = 0; i < ladder.length; i++) {
+    const d = Math.abs(ladder[i] - midi);
+    if (d < dist || (d === dist && deltaSteps > 0)) {
+      dist = d;
+      best = i;
+    }
+  }
+  return ladder[Math.max(0, Math.min(ladder.length - 1, best + deltaSteps))];
 }
 
 export interface Chord {
@@ -47,15 +106,25 @@ export interface Chord {
   intervals: number[];
   /** Tones a voicing must keep: the third (or the suspension), the seventh and the colours. */
   needed: number[];
+  /** True for N.C. / rest spans where accompaniment drops out. */
+  silent?: boolean;
 }
 
-/** A chord symbol: Dmaj9, Bm7, A7sus4, Cadd9, Gmaj7#11, F#m7b5, Gm6, Bb/D, E7b9, Csus2, Ddim7, Faug. */
+/** A chord symbol: Dmaj9, Bm7, A7sus4, Cadd9, Gmaj7#11, F#m7b5, Gm6, Bb/D, E7b9, Csus2, Ddim7, Faug, or N.C. */
 export function parseChord(symbol: string): Chord | null {
-  const m = /^([A-G])([#b]?)([^/]*)(?:\/([A-G][#b]?))?$/.exec(symbol.trim());
+  const trimmed = symbol.trim();
+  if (/^(?:n\.?c\.?|rest|-)$/i.test(trimmed)) {
+    return { symbol: 'N.C.', root: 0, bass: 0, intervals: [], needed: [], silent: true };
+  }
+  const m = /^([A-G])([#b]?)([^/]*)(?:\/([A-G][#b]?))?$/.exec(trimmed);
   if (!m) return null;
   const root = (LETTER[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) + 12) % 12;
   let q = m[3];
   const iv = new Set<number>();
+  if (q.trim() === '5') {
+    const bass = m[4] ? (LETTER[m[4][0]] + (m[4][1] === '#' ? 1 : m[4][1] === 'b' ? -1 : 0) + 12) % 12 : root;
+    return { symbol: symbol.trim(), root, bass, intervals: [0, 12, 7], needed: [7] };
+  }
   let third = 4;
   let fifth = 7;
   let seventh: number | null = null;
@@ -131,7 +200,8 @@ export interface Voicing {
  * tones first (then the root, then the fifth), at least a fifth over the bass, no third below C3, neighbours 2-7
  * semitones apart, the top at most `top`; of the candidates, the one that moves least from `prev`.
  */
-export function voice(c: Chord, opts: { top: number; voices: number; prev?: Voicing; low?: number; avoid?: number[] }): Voicing {
+export function voice(c: Chord, opts: { top: number; voices: number; prev?: Voicing; low?: number; avoid?: number[]; open?: boolean }): Voicing {
+  if (c.silent || !c.intervals.length) return { bass: opts.prev?.bass ?? 40, upper: [] };
   const prevBass = opts.prev?.bass ?? 40;
   let bass = 28 + ((c.bass - 28 + 1200) % 12);
   while (bass + 12 <= 52 && Math.abs(bass + 12 - prevBass) < Math.abs(bass - prevBass)) bass += 12;
@@ -162,7 +232,10 @@ export function voice(c: Chord, opts: { top: number; voices: number; prev?: Voic
       for (let k = 1; k < v.length; k++) {
         const gap = v[k] - v[k - 1];
         if (gap === 1) s += 12;
-        if (gap > 7) s += (gap - 7) * 2;
+        if (opts.open) {
+          if (gap < 4) s += (4 - gap) * 3;
+          if (gap > 11) s += (gap - 11) * 2;
+        } else if (gap > 7) s += (gap - 7) * 2;
         if (gap <= 4 && v[k - 1] < 48) s += 20;
       }
       if (v[0] - bass < 7) s += 30;

@@ -1,5 +1,5 @@
 import pkg from '../../package.json';
-import type { ImagePart, Message, Part } from '../types';
+import type { ImagePart, Message, Part, ToolCallPart } from '../types';
 
 /**
  * Favilla's User-Agent for model servers, before the provider's own headers so a user can set another. Without one
@@ -30,6 +30,24 @@ export function textOf(parts: Part[]): string {
     .filter((p): p is Extract<Part, { type: 'text' }> => p.type === 'text')
     .map((p) => p.text)
     .join('');
+}
+
+/**
+ * Serialize a tool call's arguments for protocols whose wire format requires a valid JSON object string
+ * (OpenAI Chat Completions & Responses; llama.cpp/vLLM/SGLang parse historical arguments with strict JSON).
+ * Preserves `c.raw` byte-for-byte when it is already a valid JSON object so prompt caches stay exact;
+ * falls back to `JSON.stringify(c.input ?? {})` when `c.raw` was truncated mid-stream or invalid JSON.
+ */
+export function wireToolArguments(c: Pick<ToolCallPart, 'raw' | 'input' | 'cut' | 'parseError'>): string {
+  if (c.raw && !c.cut && !c.parseError) {
+    try {
+      const parsed = JSON.parse(c.raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return c.raw;
+    } catch {
+      // Repair or truncation made raw non-JSON; emit serialized object below.
+    }
+  }
+  return JSON.stringify(c.input ?? {});
 }
 
 /** JSON Schema keywords Gemini's OpenAPI-style schema understands. */

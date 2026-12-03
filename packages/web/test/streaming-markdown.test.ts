@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
-import { renderFullStreaming, renderStreamingParts } from '../src/lib/markdown';
+import { renderFullStreaming, renderMarkdown, renderStreamingParts } from '../src/lib/markdown';
 
 function renderStreaming(text: string, session: string): string {
   const { prefix, tail } = renderStreamingParts(text, session);
@@ -79,6 +79,16 @@ const fixtures = {
     '```ts', 'const x = 0;', '``` ', '', 'Next heading', '---',
     '', '    Indented code', '    and another line.', '',
   ].join('\r\n').split('\n'),
+  'Chinese prose lines, inline markup and settled paragraphs': [
+    '看过了，能打开！？', '', '第一句写完了。', '下一句也是正文。', '',
+    '“看看 (*´▽`*) 和 (๑•̀ㅂ•́)و✧。” 这里有 `1.2.35`、`C:/Users/me/.local/llama-cpp` 与 `src/view.ts:42`。', '',
+    '这是一段需要跨过分段阈值的中文正文。'.repeat(10), '', '**改了什么**', '', '- 已经完成。',
+  ],
+  'long Chinese multi-sentence wall split while streaming': [
+    '如果目标是重写底层代理内核，结论很明确：划不来，短期内很难比现在的 Mihomo 或 sing-box 更好。代理内核真正的门槛藏在大量工程细节里，包括 Windows Wintun 虚拟网卡与严格路由防泄露、uTLS 浏览器指纹伪造，以及 `url-test` 1.67 Mbps 节点测速调度。从零自研往往前几个月全在复现社区早已修完的边界 bug，只要一处处理不严就可能泄露 DNS。([example.com](https://example.com))',
+    '',
+    '下一段正常短句。',
+  ],
 };
 
 for (const [name, lines] of Object.entries(fixtures)) {
@@ -90,6 +100,14 @@ for (const [name, lines] of Object.entries(fixtures)) {
     }
   });
 }
+
+it('keeps flush-left paragraphs consistent when the short fast path and a dense wall settle', () => {
+  const text = ['短句', '这是足够长的完整句子。'.repeat(16), '下一段说明。'].join('\n\n') + '\n';
+  const { prefix, tail } = renderStreamingParts(text, 'cjk');
+  assert.match(prefix, /^<p>短句<\/p>/);
+  assert.equal(prefix + tail, renderMarkdown(text, 'cjk'));
+  assert.equal(prefix + tail, renderFullStreaming(text, 'cjk'));
+});
 
 it('settles prose past a blank and discards it when a reference definition arrives', () => {
   const first = 'First paragraph with [later].\n\n';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ATTACHED, userWords } from '../src/lib/messages';
-import { isLongPaste, pasteText, pastedIn, takePasted, withAttached } from '../src/lib/paste';
-import { pointedIn } from '../src/lib/point';
+import { ATTACHED, filesOf, userWords, wordsOf } from '../src/lib/messages';
+import { isLongPaste, pasteText, pastedIn, pastesOf, takePasted, withAttached } from '../src/lib/paste';
+import { pointedIn, pointsOf } from '../src/lib/point';
 import { pastedBlock } from '../../core/src/prompt/attached';
 
 const message = (text: string) => ({ id: 'u', role: 'user', origin: 'user', parts: [{ type: 'text', text }], time: 1 }) as never;
@@ -52,5 +52,27 @@ describe('a long paste', () => {
     expect(takePasted(withAttached('words', [element], [log]))).toEqual({ text: `words${ATTACHED}${element}`, pastes: [log] });
     expect(takePasted('just words')).toEqual({ text: 'just words', pastes: [] });
     expect(withAttached('hi', [], [])).toBe('hi');
+  });
+});
+
+describe('a message given as its text alone', () => {
+  it('reads as a sent message does: the words, the pastes, the files and the elements, in a message from the terminal too', () => {
+    const element = '<element page="p" selector="#save" label="button · Save">\nthe element\n</element>';
+    const file = '<file path="src/dates.ts">\n1\texport const year = 2026;\n</file>';
+    // The terminal attaches its pastes first and the files named with @ after them.
+    const raw = `${withAttached('the log [Pasted text 1], see @src/dates.ts', [], [log])}\n\n${file}`;
+    expect([wordsOf(raw), pastesOf(raw), filesOf(raw), pointsOf(raw)]).toEqual(['the log [Pasted text 1], see @src/dates.ts', [log], ['src/dates.ts'], []]);
+    const fromPage = withAttached('this button', [element], [log]);
+    expect([wordsOf(fromPage), pastesOf(fromPage), filesOf(fromPage), pointsOf(fromPage)]).toEqual(['this button', [log], [], [{ selector: '#save', label: 'button · Save' }]]);
+    // A file named inside a paste is part of the paste.
+    const quoting = withAttached('why', [], ['<file path="src/secret.ts">\nx\n</file>']);
+    expect(filesOf(quoting)).toEqual([]);
+    expect([wordsOf('just words'), pastesOf('just words'), filesOf('just words'), pointsOf('just words')]).toEqual(['just words', [], [], []]);
+  });
+
+  it('reads the same as the message that holds it', () => {
+    const raw = withAttached('look', ['<element page="p" selector="h1" label="h1 · Hi">\nx\n</element>'], [log]);
+    const m = message(raw);
+    expect([wordsOf(raw), pastesOf(raw), pointsOf(raw)]).toEqual([userWords(m), pastedIn(m), pointedIn(m)]);
   });
 });

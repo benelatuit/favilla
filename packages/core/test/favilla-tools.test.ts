@@ -55,6 +55,38 @@ beforeAll(() => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe("Favilla's own tools", () => {
+  it('coerces safe parameters and reports values that cannot be used', () => {
+    const tools = buildTools('favilla', { shell: ctx.shell, cwd: root, timeoutMs: 1000, vision: true, role: 'main', search: 'off', screenshot: true });
+    const norm = (tool: string, args: Record<string, unknown>) => tools.find(b => b.spec.name === tool)!.normalize(args);
+    expect(norm('paint', { opacity: '0.5', undo: '2', soft: '1', tolerance: '25', flood: ' FALSE ', trim: 'True', look: '[0,0,8,8]', size: '[8,8]' })).toMatchObject({ opacity: 0.5, undo: 2, soft: 1, tolerance: 25, flood: false, trim: true, look: [0,0,8,8], size: [8,8] });
+    expect(norm('music', { path: 'a.yaml', plan: 'true', doc: { tempo: 96 } })).toMatchObject({ plan: true, doc: '{"tempo":96}' });
+    expect(norm('watch', { path: 'a.mp4', at: '3.5' })).toMatchObject({ at: 3.5 });
+    expect(norm('recall', { from: '2000', message: '#2' })).toMatchObject({ from: 2000, message: 2 });
+    expect(norm('criteria', { done: '[1,2]' })).toMatchObject({ done: [1,2] });
+    expect(norm('criteria', { done: '1' })).toMatchObject({ done: [1] });
+    expect(norm('browser', { observe: 'false', actions: '[{"wait":1}]' })).toMatchObject({ observe: false, actions: [{ wait: 1 }] });
+    expect(norm('edit', { path: 'a', edits: [{ old_string: 'a', new_string: '', replace_all: 'true' }] })).toMatchObject({ edits: [{ old: 'a', new: '', all: true }] });
+    expect(() => norm('edit', { path: 'a', old_string: 'b', replacement: 'c' })).toThrow(/new_string.*replacement/);
+    for (const [name, args, bad] of [['recall', { message: 'call_abc' }, 'call_abc'], ['paint', { opacity: true }, 'true'], ['paint', { size: '[1,null]' }, 'null'], ['criteria', { done: '[2.5]' }, '2.5'], ['browser', { observe: 'perhaps' }, 'perhaps']] as const)
+      expect(() => norm(name, args)).toThrow(bad);
+  });
+
+  it.each(['favilla', 'claude', 'codex'] as const)('keeps media schemas and supplies standalone instructions with skills off on %s', (profile) => {
+    const pc: ProfileContext = { shell: ctx.shell, cwd: root, timeoutMs: 1000, vision: true, role: 'main', search: 'off', screenshot: true };
+    const media = (skills?: boolean) => buildTools(profile, { ...pc, skills }).map((b) => b.spec).filter((s) => ['film', 'music', 'paint'].includes(s.name));
+    const on = media(true), off = media(false);
+    expect(on).toEqual(media());
+    expect(off.map((s) => s.name).sort()).toEqual(['film', 'music', 'paint']);
+    for (const spec of off) {
+      const enabled = on.find((s) => s.name === spec.name)!;
+      const guide = { film: 'motion or pixel', music: 'music', paint: 'paint' }[spec.name as 'film' | 'music' | 'paint'];
+      expect(enabled.description).toContain(`Read ${guide} skill`);
+      if (spec.name === 'paint') expect(enabled.description).toMatch(/read pixel skill/i);
+      expect(spec.description).not.toMatch(/read .*skill/i);
+      expect(spec.parameters).toEqual(enabled.parameters);
+    }
+  });
+
   it('lists exact byte sizes and bounded line counts without changing the paths for the UI', async () => {
     const folder = path.join(root, 'sizes');
     fs.mkdirSync(folder);
@@ -97,8 +129,40 @@ describe("Favilla's own tools", () => {
       expect(whole.content).toMatch(/^\s*1\t0\n/);
       expect(whole.content).toMatch(/2120\t2119$/);
     }
-    expect((await readManyTool.execute({ paths: [file, 'notes.md'], full: true }, local)).isError).toBe(true);
+    fs.writeFileSync(path.join(root, 'labels.csv'), Array.from({ length: 600 }, (_, i) => `label${i}`).join('\n'));
+    const batch = await readManyTool.execute({ paths: [file, 'labels.csv'], full: true }, local);
+    expect(batch.content).toContain('2120\t2119');
+    expect(batch.content).toContain('600\tlabel599');
     expect((await readManyTool.execute({ paths: [file + ':-0'] }, local)).isError).toBe(true);
+  });
+
+  it('uses the batch default only on paths without their own selector', async () => {
+    const r = await readManyTool.execute({ paths: ['notes.md:full', 'src/a.ts:2-2', 'src/b.ts'], tail: 1 }, ctx);
+    expect(r.content).toContain('1\t# Notes');
+    expect(r.content).toContain('2\texport const a2');
+    expect(r.content).not.toContain('a3 =');
+    expect(r.content).toContain('4\t}');
+    expect(r.content).not.toContain('return a1');
+    const tail = await readManyTool.execute({ paths: ['src/a.ts:-1'], full: true }, ctx);
+    expect(tail.content).toMatch(/^\s*50\texport const a50/);
+  });
+
+  it('stops before an explicit file that will not fit and leaves the remaining paths unread', async () => {
+    const files = new FileTracker();
+    const big = 'batch-limit.txt';
+    fs.writeFileSync(path.join(root, big), '123456789\n'.repeat(30));
+    const r = await readManyTool.execute({ paths: ['notes.md', big, 'src/a.ts:-1'], full: true }, { ...ctx, files, outputChars: 120 });
+    expect(r.content).toContain('2\tnothing here');
+    expect(r.content).not.toContain('123456789');
+    expect(r.content).toContain('Read 1 of 3 files (output limit reached)');
+    expect(r.content).toContain('Remaining: batch-limit.txt, src/a.ts:-1');
+    expect(r.content.length).toBeLessThanOrEqual(360);
+    expect(files.recent()).toEqual([path.join(root, 'notes.md')]);
+    const none = new FileTracker();
+    const tight = await readManyTool.execute({ paths: ['notes.md', big], full: true }, { ...ctx, files: none, outputChars: 36 });
+    expect(tight.content).toContain('Read 0 of 2 files');
+    expect(tight.content.length).toBeLessThanOrEqual(108);
+    expect(none.recent()).toEqual([]);
   });
 
   it('samples large record files by default and reads explicit ranges exactly', async () => {
@@ -109,13 +173,14 @@ describe("Favilla's own tools", () => {
     fs.writeFileSync(path.join(root, 'records.csv'), csv.join('\n'));
     fs.writeFileSync(path.join(root, 'items.ndjson'), jsonl.join('\n'));
     const { content } = await readManyTool.execute({ paths: ['records.csv', 'items.ndjson'] }, wide);
-    expect(content.length).toBeLessThan(2000);
-    expect(content.length).toMatchInlineSnapshot(`1194`);
+    expect(content.length).toBeLessThan(2600);
+    expect(content).toContain('[Data profile: 2499 rows, 2 columns');
+    expect(content).toContain('[Data profile: 11311 rows');
     expect(content).toContain(csv[0]);
     expect(content).toContain(jsonl[3]);
     expect(content).not.toContain(jsonl[15]);
     expect(content).toContain('11311');
-    expect(files.coverage().map((c) => c.ranges)).toEqual([[[1, 8]], [[1, 8]]]);
+    expect(files.coverage().map((c) => c.ranges)).toEqual([[[1, 10], [2498, 2500]], [[1, 10], [11309, 11311]]]);
     const range = await readManyTool.execute({ paths: ['records.csv:2499-2500', 'items.ndjson:11311'] }, wide);
     expect(range.content).toContain(csv.at(-1));
     expect(range.content).toContain(jsonl.at(-1));
@@ -123,8 +188,8 @@ describe("Favilla's own tools", () => {
     expect((await readManyTool.execute({ paths: ['short.tsv'] }, wide)).content).toContain('3\t4');
     fs.writeFileSync(path.join(root, 'wide.jsonl'), jsonl.map((l, i) => i ? l : JSON.stringify('z'.repeat(20000))).join('\n'));
     const largeLine = await readManyTool.execute({ paths: ['wide.jsonl'] }, wide);
-    expect(largeLine.content.length).toBeLessThan(2400);
-    expect(files.coverage().find((c) => c.path.endsWith('wide.jsonl'))?.ranges ?? []).toEqual([]);
+    expect(largeLine.content.length).toBeLessThan(3000);
+    expect(files.coverage().find((c) => c.path.endsWith('wide.jsonl'))?.ranges).toEqual([[11309, 11311]]);
     expect((await readManyTool.execute({ paths: ['wide.jsonl:1-1'] }, wide)).content).toContain('z'.repeat(20000));
   });
 
@@ -348,7 +413,8 @@ describe("Favilla's own tools", () => {
   it('builds one surface with the same names for every model', () => {
     const base: ProfileContext = { shell: ctx.shell, cwd: root, timeoutMs: 1000, vision: true, role: 'main', search: 'client', screenshot: true };
     const names = buildTools('favilla', base).map((b) => b.spec.name);
-    expect(names).toEqual(['shell', 'job', 'read', 'search', 'edit', 'write', 'apply_patch', 'web_fetch', 'check', 'web_search', 'browser', 'paint', 'music', 'film', 'attempts', 'symbols', 'watch', 'agent', 'ask', 'present_plan', 'criteria', 'review', 'brief', 'remember', 'recall']);
+    expect(names).toEqual(['shell', 'job', 'read', 'search', 'edit', 'write', 'apply_patch', 'web_fetch', 'check', 'web_search', 'browser', 'paint', 'music', 'film', 'attempts', 'symbols', 'watch', 'agent', 'ask', 'present_plan', 'criteria', 'review', 'brief', 'remember', 'recall', 'checkpoint']);
+    for (const family of ['claude', 'codex'] as const) expect(buildTools(family, base).some(b => b.spec.name === 'checkpoint')).toBe(true);
     expect(buildTools('favilla', { ...base, notebooks: true }).map((b) => b.spec.name)).toContain('notebook_edit');
     expect(buildTools('favilla', { ...base, role: 'explore' }).map((b) => b.spec.name)).toEqual(['shell', 'job', 'read', 'search', 'web_fetch', 'web_search', 'browser', 'symbols', 'watch']);
     const read = buildTools('favilla', base).find((b) => b.spec.name === 'read')!;
@@ -360,7 +426,7 @@ describe("Favilla's own tools", () => {
       for (const kind of ['bash', 'pwsh', 'cmd'] as const) {
         const base: ProfileContext = { shell: { ...ctx.shell, kind }, cwd: root, timeoutMs: 1000, vision: false, role: 'main', search: 'off', screenshot: false };
         const description = buildTools(profile, base).find((b) => b.def.kind === 'shell')!.spec.description;
-        expect(description).toContain('Avoid packing them into python -c');
+        expect(description).toContain('not python -c');
         expect(description).toContain(kind === 'bash' ? "python - <<'PY'" : kind === 'pwsh' ? "'@ | python -" : 'script file in the scratch folder');
         if (kind !== 'bash') expect(description).not.toContain("<<'PY'");
       }

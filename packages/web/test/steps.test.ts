@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { commandFailed, failuresLeft, markRanges, parseMatches, stepFailed, stepPaths, toolTarget, toolTitle, viewCommand } from '../src/lib/steps';
+import { commandFailed, failuresLeft, markRanges, nameCommand, parseMatches, sameFolder, stepFailed, stepOutcome, stepPaths, stepWhat, toolTarget, toolTitle, viewCommand } from '../src/lib/steps';
+import type { ToolDisplay } from '../src/lib/types';
 
 describe('commands as steps show them', () => {
-  it('drops a cd to the working folder, keeps one elsewhere, and picks out a heredoc script', () => {
+  it('drops a cd to the working folder, keeps one elsewhere whole, and picks out a heredoc script', () => {
     const cmd = "cd C:/work/app && python - <<'EOF'\nimport json\nprint(1)\nEOF";
     const here = viewCommand(cmd, 'C:\\work\\app\\');
     expect(here.dir).toBeUndefined();
     expect(here.script).toMatchObject({ tool: 'python', as: 'script.py', body: 'import json\nprint(1)', lines: 2, before: "python - <<'EOF'", after: 'EOF' });
-    expect(viewCommand(cmd, 'C:/work').dir).toBe('work/app');
-    expect(viewCommand('cd "/c/my project/web"; npm test', '/c/other').dir).toBe('my project/web');
+    expect(viewCommand(cmd, 'C:/work').dir).toBe('C:/work/app');
+    expect(viewCommand('cd "/c/my project/web"; npm test', '/c/other').dir).toBe('/c/my project/web');
+    expect(viewCommand('cd /d D:\\data\\exports && dir', 'C:/work')).toMatchObject({ dir: 'D:\\data\\exports', head: 'dir' });
+    expect(viewCommand('pushd ../site-next && npm run dev', 'C:/work')).toMatchObject({ dir: '../site-next', head: 'npm run dev' });
+    expect(viewCommand("Set-Location -Path 'C:/work/other/'; npm test", 'C:/work')).toMatchObject({ dir: 'C:/work/other', head: 'npm test' });
+  });
+
+  it('takes two spellings of one folder as one', () => {
+    expect(sameFolder('C:\\work\\app\\', 'c:/work/app')).toBe(true);
+    expect(sameFolder('/c/work/app', 'C:/work/app')).toBe(true);
+    expect(sameFolder('C:/work/app', 'C:/work/app-next')).toBe(false);
   });
 
   it('names the file a cat heredoc writes, and counts the lines of a plain command', () => {
@@ -26,9 +36,74 @@ describe('a script that opens with how it runs', () => {
     expect(viewCommand('#!/usr/bin/env bash\n# stop the old one\nset -e\nexport NODE_ENV=production\nnode server.js').head).toBe('node server.js');
     expect(viewCommand("$ErrorActionPreference = 'Stop'\nGet-Process relay | Stop-Process").head).toBe('Get-Process relay | Stop-Process');
     // A cd on a line of its own says where, as one in front does.
-    expect(viewCommand('cd /c/work/app\nnpm test', '/c/other')).toMatchObject({ dir: 'work/app', head: 'npm test' });
+    expect(viewCommand('cd /c/work/app\nnpm test', '/c/other')).toMatchObject({ dir: '/c/work/app', head: 'npm test' });
     // Nothing but setup: the first line stands.
     expect(viewCommand('set -e').head).toBe('set -e');
+  });
+});
+
+describe('a command by name, on every line that names one', () => {
+  const WIN = 'C:/src/ledger';
+  const NIX = '/home/ana/code';
+  const head = (command: string, cwd = WIN) => nameCommand(command, cwd).head;
+
+  it('names each long path by its file or folder wherever it is, and the session’s folder as .', () => {
+    expect(head('node C:/Users/ana/.favilla/scratch/s1/run-r8.mjs')).toBe('node run-r8.mjs');
+    expect(head('node C:/src/ledger/evals/run.ts --tasks all')).toBe('node run.ts --tasks all');
+    expect(head('pnpm --dir C:\\src\\ledger\\packages\\web dev')).toBe('pnpm --dir web dev');
+    expect(head('python -m http.server --directory C:/src/ledger')).toBe('python -m http.server --directory .');
+    expect(head('node C:/src/ledger/build.mjs --out=C:/src/ledger/dist/app')).toBe('node build.mjs --out=app');
+    expect(head('python C:/src/ledger/数据/清洗.py')).toBe('python 清洗.py');
+    expect(head('tsx packages/core/src/agent/session.ts')).toBe('tsx session.ts');
+    expect(head('node C:/src/ledger-next/evals/perf/run.ts toolchain')).toBe('node run.ts toolchain');
+    expect(head('cat \\\\nas\\share\\exports\\2026\\big.csv')).toBe('cat big.csv');
+    expect(head('node ~/.favilla/scratch/s1/run.mjs')).toBe('node run.mjs');
+    expect(head('python $HOME/tools/bench/serve.py')).toBe('python serve.py');
+    expect(head('vite --root /home/ana/code/packages/web', NIX)).toBe('vite --root web');
+    expect(head('python /home/ana/models/qwen/serve.py', NIX)).toBe('python serve.py');
+    expect(head('tail -f /var/log/nginx/access.log', NIX)).toBe('tail -f access.log');
+    // The program the line runs, wherever it sits, by its name.
+    expect(head('./node_modules/.bin/vitest run', NIX)).toBe('vitest run');
+    expect(head('/usr/local/bin/node server.js', NIX)).toBe('node server.js');
+  });
+
+  it('takes quotes off a whole path once its name needs none, and keeps those that hold more', () => {
+    expect(head('"C:/Program Files/nodejs/node.exe" C:/src/ledger/tools/bench/serve.js')).toBe('node.exe serve.js');
+    expect(head('cat "C:/Users/ana/My Documents/notes/todo list.md"')).toBe('cat "todo list.md"');
+    expect(head(`python -c "open('C:/Users/ana/data/bench/r9.json').read()"`)).toBe(`python -c "open('r9.json').read()"`);
+  });
+
+  it('leaves short paths, addresses, patterns, branches and images as they are', () => {
+    for (const command of [
+      'ls /tmp',
+      'node evals/run.ts',
+      'curl http://127.0.0.1:5173/api/jobs/list',
+      'curl localhost:5173/api/jobs/list/all',
+      'grep -rn "/api/v1/users" src',
+      "sed -n '/start/,/end/p' log.txt",
+      "sed -i 's/foo.js/bar.js/' a.txt",
+      'git push origin feature/jobs/line',
+      'rg -g "src/**/*.ts" nameCommand',
+      'docker run ghcr.io/ana/ledger/api:latest',
+      'echo $(pwd)/out/a/b.js',
+      'npm run dev -- --port 5173',
+    ]) {
+      expect(head(command, NIX), command).toBe(command);
+    }
+  });
+
+  it('leaves where it runs and its setup out of the line, counts the lines after, and names a script', () => {
+    expect(nameCommand('cd C:/src/other/site && npm run dev', WIN)).toEqual({ head: 'npm run dev', more: 0, script: undefined });
+    expect(nameCommand('Set-Location C:\\src\\other; npm test', WIN).head).toBe('npm test');
+    expect(nameCommand('cd /d C:\\src\\other && npm test', WIN).head).toBe('npm test');
+    expect(nameCommand('set -e\npnpm --dir C:/src/ledger/packages/web build\npnpm preview', WIN)).toMatchObject({ head: 'pnpm --dir web build', more: 2 });
+    expect(nameCommand("cat > C:/src/ledger/tools/gen/make.py <<'EOF'\nprint(1)\nEOF", WIN).script).toEqual({ tool: 'make.py', writes: 'make.py', lines: 1 });
+    expect(nameCommand("python - <<'EOF'\nimport json\nprint(1)\nEOF", WIN).script).toEqual({ tool: 'python', writes: undefined, lines: 2 });
+  });
+
+  it('is the shell step’s words when the model said none', () => {
+    expect(stepWhat('shell', '', { command: 'node C:/Users/ana/.favilla/scratch/s1/run-r8.mjs' })).toBe('node run-r8.mjs');
+    expect(stepWhat('shell', '', { command: 'node C:/Users/ana/.favilla/scratch/s1/run-r8.mjs', description: ' Run round 8 ' })).toBe('Run round 8');
   });
 });
 
@@ -47,6 +122,15 @@ describe('a command that failed', () => {
     expect(stepFailed(ran('rg x', 1, { timedOut: true }))).toBe(true);
     expect(stepFailed({ isError: true })).toBe(true);
     expect(stepFailed(ran('node a.js', 0))).toBe(false);
+  });
+
+  it('is stopped, not failed, when its view says the user stopped it, whatever its exit code', () => {
+    // Its result reaches the page without the words that said so: only the view can.
+    const stopped = { name: 'shell', result: { isError: true, display: { ...ran('node scripts/test.mjs', 1).display, stopped: true } as ToolDisplay } };
+    expect(stepOutcome(stopped)).toBe('cancelled');
+    expect(stepOutcome({ name: 'shell', result: { isError: true, display: { ...ran('node scripts/test.mjs', null).display, stopped: true } as ToolDisplay } })).toBe('cancelled');
+    expect(stepOutcome({ name: 'shell', result: ran('node scripts/test.mjs', 1) })).toBe('failed');
+    expect(failuresLeft([stopped])).toEqual([]);
   });
 });
 
